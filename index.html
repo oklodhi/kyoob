@@ -278,6 +278,30 @@ body.day .pop{color:#0a8f3a}
 #fxbar svg{width:20px;height:20px;transform:rotate(-90deg)}#fxbar .r{fill:none;stroke:var(--c);stroke-width:3;stroke-dasharray:50.3;stroke-linecap:round}
 #fxbar .t{color:var(--sub);font-variant-numeric:tabular-nums}#fxbar .low{animation:fxlow .5s steps(2) infinite}
 @keyframes fxin{from{transform:scale(.4);opacity:0}}@keyframes fxlow{50%{opacity:.4}}
+/* v1.2: skill cloud, achievement icons, variant dots; celebrations never take taps */
+#lvlup,#lvlup .card{pointer-events:none!important}
+.cloudwrap{position:relative;overflow:auto;height:min(34vh,340px);margin:10px -4px 0;border-radius:18px;background:radial-gradient(60% 60% at 50% 50%,rgba(255,255,255,.05),transparent);touch-action:pan-x pan-y;cursor:grab;-webkit-overflow-scrolling:touch}
+.cloud{position:relative;margin:30px}
+.cloud svg{position:absolute;inset:0;pointer-events:none}
+.cloud line{stroke:rgba(255,255,255,.12);stroke-width:2;stroke-linecap:round}.cloud line.half{stroke:rgba(255,255,255,.3);stroke-dasharray:4 4}.cloud line.on{stroke:var(--gold);stroke-width:3}
+body.day .cloud line{stroke:rgba(20,20,40,.14)}body.day .cloud line.half{stroke:rgba(20,20,40,.35)}
+.cloud .node{position:absolute;width:48px;height:48px}
+.cloud .node svg.r{width:48px;height:48px}
+.cloud .node.key{border-radius:14px;box-shadow:0 0 0 2px var(--gold) inset}
+.cloud .node .gl{font-size:13px;letter-spacing:-.02em}
+.achi{width:40px;height:40px;flex:none;filter:grayscale(1) opacity(.55)}.ach-row.done .achi{filter:none}
+.achseg{margin:0 0 8px}
+.vdots{display:flex;gap:3px;justify-content:center;margin:2px 0}.vdots i{width:7px;height:7px;border-radius:50%;box-shadow:inset 0 0 0 1px var(--tert)}
+body.live-under .sheet,body.live-under #sheet,body.live-under #modalBox{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;background:rgba(18,18,28,.94)}
+body.day.live-under #sheet,body.day.live-under #modalBox{background:rgba(250,250,255,.96)}
+/* worlds inside a sea, a lava sea or a gas: the whole sky changes */
+body[data-env=water] #sky{background:radial-gradient(70% 40% at 30% -5%,rgba(150,220,255,.35),transparent 70%),linear-gradient(180deg,#0e4a7a 0%,#0a2f55 45%,#04152a 100%)}
+body[data-env=water] #stars,body[data-env=lava] #stars,body[data-env=gas] #stars{opacity:0}
+body[data-env=water] #sky::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(105deg,transparent 0 60px,rgba(170,230,255,.05) 60px 90px,transparent 90px 170px);animation:rays 14s ease-in-out infinite alternate;pointer-events:none}
+body.calm[data-env=water] #sky::before{animation:none}
+@keyframes rays{to{transform:translateX(60px)}}
+body[data-env=lava] #sky{background:radial-gradient(80% 50% at 50% 110%,rgba(255,120,40,.55),transparent 70%),linear-gradient(180deg,#2a0806 0%,#4a1008 60%,#7a2208 100%)}
+body[data-env=gas] #sky{background:radial-gradient(70% 60% at 60% 40%,rgba(160,200,80,.28),transparent 70%),radial-gradient(60% 50% at 20% 80%,rgba(190,110,230,.22),transparent 70%),linear-gradient(180deg,#1a2410,#0c1208)}
 </style>
 </head>
 <body>
@@ -539,7 +563,8 @@ body.day .pop{color:#0a8f3a}
 
   // ---------- core game numbers ----------
   const GAME = {
-    planet: 32,            // planet edge length in blocks (16, 24 or 32 are good values)
+    planet: 32,            // largest planet edge length in blocks
+    planetSizes: [[0, 16], [9, 24], [30, 32]], // [from world index, edge]: planets grow as the run goes on
     gate: 0.90,            // share of the planet the player must dig to open the Core
     star2: 0.95, star3: 1.0,
     crewRateScale: 1.0,    // multiplies every crew break rate below
@@ -549,70 +574,87 @@ body.day .pop{color:#0a8f3a}
     trackXpBase: 4000, trackXpExp: 1.45,  // Journey Track tiers
     luckyChance: 1 / 45,   // chance that a manual block is a lucky block
   };
-
   // Crew break rate: blocks per second for ONE unit of each worker type (index matches WORKERS in data.js).
-  // The crew also needs enough damage: a hard block takes longer. Skills and relics multiply the rate.
-  const CREW_RATES = [3, 4, 6, 8, 11, 15, 21, 30];
+  // Low on purpose: you see each worker swing and each block crack. Skills, pickups and brews raise it.
+  const CREW_RATES = [0.35, 0.55, 0.9, 1.4, 2.1, 3.0, 4.2, 6.0];
 
-  // ---------- skill tree ----------
-  // branch: column. row: position in the column. req: ids that need at least 1 rank first.
-  // fx: stat bonus per rank. Stats: swing, luck, lucky, area, streak, crewRate, auto, discount, startCrew,
-  // milestone, yield, emerald, oreValue, petMult, pestMult, gateGems, atk, hp, parry, weak, revive, slots, compPower, tameDisc.
+  // ---------- skill cloud ----------
+  // Not lines: a cloud. Each node sits on a grid (x, y). You can learn a node when the root is learned or when
+  // any node next to it (8 neighbors) has a rank. So many paths and mixes are possible.
+  // fx: stat change per rank (negative = a cost). Stats: swing, luck, lucky, area, streak, vein, crewRate, auto,
+  // discount, startCrew, milestone, yield, emerald, oreValue, petMult, pestMult, gateGems, atk, hp, parry, weak,
+  // revive, slots, compPower, tameDisc, xp. kind: 'key' marks a keystone (big effect with a cost).
+  const N = (id, x, y, branch, name, desc, max, fx, kind) => ({ id, x, y, branch, name, desc, max, fx, kind: kind || '' });
   const SKILLS = [
-    { id: 'm_swing', branch: 'Mining', row: 0, name: 'Swift Swing', desc: '+10% swing speed', max: 5, req: [], fx: { swing: 0.10 } },
-    { id: 'm_crit', branch: 'Mining', row: 1, name: 'Keen Eye', desc: '+2% critical hit chance', max: 5, req: ['m_swing'], fx: { luck: 0.02 } },
-    { id: 'm_area', branch: 'Mining', row: 2, name: 'Wide Swing', desc: '+12% chance to also break a neighbor', max: 3, req: ['m_swing'], fx: { area: 0.12 } },
-    { id: 'm_lucky', branch: 'Mining', row: 3, name: 'Fortune Strike', desc: '+30% lucky block chance', max: 3, req: ['m_crit'], fx: { lucky: 0.30 } },
-    { id: 'm_streak', branch: 'Mining', row: 4, name: 'Momentum', desc: 'Streak bonus can reach +50% more', max: 2, req: ['m_area'], fx: { streak: 0.5 } },
-    { id: 'm_vein', branch: 'Mining', row: 5, name: 'Vein Miner', desc: 'Ore and gem blocks break with their neighbors', max: 1, req: ['m_lucky', 'm_streak'], fx: { vein: 1 } },
-
-    { id: 'c_rate', branch: 'Crew', row: 0, name: 'Hustle', desc: '+12% crew break rate', max: 5, req: [], fx: { crewRate: 0.12 } },
-    { id: 'c_power', branch: 'Crew', row: 1, name: 'Hard Hats', desc: '+12% crew damage', max: 5, req: ['c_rate'], fx: { auto: 0.12 } },
-    { id: 'c_cost', branch: 'Crew', row: 2, name: 'Union Deal', desc: 'Crew costs 4% less', max: 5, req: ['c_rate'], fx: { discount: 0.04 } },
-    { id: 'c_start', branch: 'Crew', row: 3, name: 'Veteran Crew', desc: '+3 free Villajars in every world', max: 3, req: ['c_cost'], fx: { startCrew: 3 } },
-    { id: 'c_ms', branch: 'Crew', row: 4, name: 'Foreman', desc: 'Milestones multiply by +0.2 more', max: 3, req: ['c_power'], fx: { milestone: 0.1 } },
-    { id: 'c_master', branch: 'Crew', row: 5, name: 'Master Builder', desc: '+25% crew break rate', max: 1, req: ['c_start', 'c_ms'], fx: { crewRate: 0.25 } },
-
-    { id: 'f_shards', branch: 'Fortune', row: 0, name: 'Prospector', desc: '+8% shards', max: 5, req: [], fx: { yield: 0.08 } },
-    { id: 'f_gems', branch: 'Fortune', row: 1, name: 'Gem Sense', desc: '+8% gems', max: 5, req: ['f_shards'], fx: { emerald: 0.08 } },
-    { id: 'f_ore', branch: 'Fortune', row: 2, name: 'Rich Seams', desc: '+15% ore value', max: 3, req: ['f_shards'], fx: { oreValue: 0.15 } },
-    { id: 'f_pet', branch: 'Fortune', row: 3, name: 'Animal Friend', desc: 'Petting gives +50%', max: 2, req: ['f_ore'], fx: { petMult: 0.5 } },
-    { id: 'f_pest', branch: 'Fortune', row: 4, name: 'Bounty Hunter', desc: 'Pests drop +30% loot', max: 3, req: ['f_pet'], fx: { pestMult: 0.3 } },
-    { id: 'f_stars', branch: 'Fortune', row: 5, name: 'Perfectionist', desc: '+10% gems when a world closes', max: 3, req: ['f_gems'], fx: { gateGems: 0.1 } },
-
-    { id: 'w_atk', branch: 'Combat', row: 0, name: 'Sharpened', desc: '+8% attack', max: 5, req: [], fx: { atk: 0.08 } },
-    { id: 'w_hp', branch: 'Combat', row: 1, name: 'Tough Skin', desc: '+10% health', max: 5, req: ['w_atk'], fx: { hp: 0.10 } },
-    { id: 'w_weak', branch: 'Combat', row: 2, name: 'Punisher', desc: 'Weak windows deal +0.5x more', max: 2, req: ['w_atk'], fx: { weak: 0.5 } },
-    { id: 'w_parry', branch: 'Combat', row: 3, name: 'Quick Hands', desc: 'Longer parry window', max: 2, req: ['w_hp'], fx: { parry: 0.15 } },
-    { id: 'w_revive', branch: 'Combat', row: 4, name: 'Second Wind', desc: 'Revive once in every fight', max: 1, req: ['w_parry', 'w_weak'], fx: { revive: 1 } },
-
-    { id: 'p_power', branch: 'Bond', row: 0, name: 'Bond', desc: '+10% companion effects', max: 5, req: [], fx: { compPower: 0.10 } },
-    { id: 'p_tame', branch: 'Bond', row: 1, name: 'Whisperer', desc: 'Taming costs 15% less', max: 3, req: ['p_power'], fx: { tameDisc: 0.15 } },
-    { id: 'p_slot', branch: 'Bond', row: 2, name: 'Pack Leader', desc: '+1 companion slot', max: 2, req: ['p_power'], fx: { slots: 1 } },
+    N('root', 0, 0, 'Core', 'Spark', '+5% shards. Your first step.', 1, { yield: 0.05 }),
+    N('m_swing', 0, -1, 'Mining', 'Swift Swing', '+8% swing speed', 5, { swing: 0.08 }),
+    N('h_tempo', 1, -1, 'Mixed', 'Tempo', '+4% swing, +5% crew rate', 3, { swing: 0.04, crewRate: 0.05 }),
+    N('c_rate', 1, 0, 'Crew', 'Hustle', '+10% crew rate', 5, { crewRate: 0.10 }),
+    N('f_shards', 1, 1, 'Fortune', 'Prospector', '+8% shards', 5, { yield: 0.08 }),
+    N('p_power', 0, 1, 'Bond', 'Bond', '+8% companion effects', 5, { compPower: 0.08 }),
+    N('h_kin', -1, 1, 'Mixed', 'Kinship', '+5% companions, +5% health', 3, { compPower: 0.05, hp: 0.05 }),
+    N('w_atk', -1, 0, 'Combat', 'Sharpened', '+8% attack', 5, { atk: 0.08 }),
+    N('h_brawl', -1, -1, 'Mixed', 'Brawler', '+5% attack, +4% swing', 3, { atk: 0.05, swing: 0.04 }),
+    N('m_crit', 0, -2, 'Mining', 'Keen Eye', '+1.5% crit chance', 5, { luck: 0.015 }),
+    N('m_area', 1, -2, 'Mining', 'Wide Swing', '+10% chance to break a neighbor too', 3, { area: 0.10 }),
+    N('m_streak', -1, -2, 'Mining', 'Momentum', 'Streak can reach +50% more', 2, { streak: 0.5 }),
+    N('h_overseer', 2, -2, 'Mixed', 'Overseer', '+8% crew rate, milestones +0.1', 2, { crewRate: 0.08, milestone: 0.05 }),
+    N('h_berserk', -2, -2, 'Combat', 'Berserker', '+40% attack, +15% swing, −20% health', 1, { atk: 0.4, swing: 0.15, hp: -0.2 }, 'key'),
+    N('c_power', 2, -1, 'Crew', 'Hard Hats', '+10% crew damage', 5, { auto: 0.10 }),
+    N('c_cost', 2, 0, 'Crew', 'Union Deal', 'Crew costs 4% less', 5, { discount: 0.04 }),
+    N('c_ms', 2, 1, 'Crew', 'Foreman', 'Milestones +0.2', 3, { milestone: 0.1 }),
+    N('h_market', 2, 2, 'Mixed', 'Market Sense', '+6% shards, crew 2% cheaper', 3, { yield: 0.06, discount: 0.02 }),
+    N('f_gems', 1, 2, 'Fortune', 'Gem Sense', '+8% gems', 5, { emerald: 0.08 }),
+    N('p_tame', 0, 2, 'Bond', 'Whisperer', 'Taming costs 12% less, more offers', 3, { tameDisc: 0.12 }),
+    N('p_pet', -1, 2, 'Bond', 'Animal Friend', 'Petting gives +40%', 3, { petMult: 0.4 }),
+    N('h_hunter', -2, 2, 'Mixed', 'Hunter', 'Pests drop +25%, +4% attack', 3, { pestMult: 0.25, atk: 0.04 }),
+    N('w_hp', -2, 1, 'Combat', 'Tough Skin', '+10% health', 5, { hp: 0.10 }),
+    N('w_weak', -2, 0, 'Combat', 'Punisher', 'Weak hits +0.5×', 2, { weak: 0.5 }),
+    N('w_parry', -2, -1, 'Combat', 'Quick Hands', 'Longer parry window', 2, { parry: 0.12 }),
+    N('m_lucky', 0, -3, 'Mining', 'Fortune Strike', '+25% lucky blocks', 3, { lucky: 0.25 }),
+    N('m_vein', 1, -3, 'Mining', 'Vein Miner', 'Ore and gems break with their vein', 1, { vein: 1 }),
+    N('m_deep', -1, -3, 'Mining', 'Deep Delver', '+10% ore value, +1% crit', 3, { oreValue: 0.10, luck: 0.01 }),
+    N('c_start', 3, -1, 'Crew', 'Veteran Crew', '+2 free Villajars each world', 3, { startCrew: 2 }),
+    N('c_master', 3, 0, 'Crew', 'Master Builder', '+20% crew rate', 1, { crewRate: 0.2 }),
+    N('c_night', 3, 1, 'Crew', 'Night Shift', '+45% crew rate, −20% swing', 1, { crewRate: 0.45, swing: -0.2 }, 'key'),
+    N('f_ore', 2, 3, 'Fortune', 'Rich Seams', '+12% ore value', 3, { oreValue: 0.12 }),
+    N('f_stars', 1, 3, 'Fortune', 'Perfectionist', '+10% world-close gems', 3, { gateGems: 0.1 }),
+    N('f_greed', 3, 2, 'Fortune', 'Greed', '+55% shards, −30% gems', 1, { yield: 0.55, emerald: -0.3 }, 'key'),
+    N('p_slot', 0, 3, 'Bond', 'Pack Leader', '+1 companion slot', 2, { slots: 1 }),
+    N('p_heart', -1, 3, 'Bond', 'Big Heart', '+10% companions, taming 8% cheaper', 2, { compPower: 0.1, tameDisc: 0.08 }),
+    N('w_revive', -3, 0, 'Combat', 'Second Wind', 'Revive once each fight', 1, { revive: 1 }),
+    N('w_guard', -3, 1, 'Combat', 'Bulwark', '+25% health, −10% attack', 2, { hp: 0.25, atk: -0.1 }),
+    N('w_glass', -3, -1, 'Combat', 'Glass Cannon', '+60% attack, −35% health', 1, { atk: 0.6, hp: -0.35 }, 'key'),
+    N('h_wild', -2, 3, 'Mixed', 'Wild Heart', '+20% lucky blocks, petting +20%', 2, { lucky: 0.2, petMult: 0.2 }),
+    N('m_quake', 0, -4, 'Mining', 'Earthshaker', 'Wide swings +25%, swing +15%, crew −15%', 1, { area: 0.25, swing: 0.15, crewRate: -0.15 }, 'key'),
+    N('c_empire', 4, 0, 'Crew', 'Empire', '+25% crew rate, crew 5% cheaper', 2, { crewRate: 0.25, discount: 0.05 }),
+    N('p_soul', 0, 4, 'Bond', 'Soulbound', '+1 slot, +10% companions', 1, { slots: 1, compPower: 0.1 }, 'key'),
+    N('w_legend', -4, 0, 'Combat', 'Legend', '+15% attack and health', 2, { atk: 0.15, hp: 0.15 }),
+    N('f_midas', 3, 3, 'Fortune', 'Midas Touch', '+15% shards and gems, +20% lucky', 1, { yield: 0.15, emerald: 0.15, lucky: 0.2 }, 'key'),
+    N('h_scholar', 2, -3, 'Mixed', 'Scholar', '+15% XP', 3, { xp: 0.15 }),
+    N('h_sage', -2, -3, 'Mixed', 'Sage', '+25% XP, −10% shards', 1, { xp: 0.25, yield: -0.1 }, 'key'),
   ];
 
   // ---------- achievements ----------
-  // stat: blocks, taps, wins, bossWins, worlds, companions, relics, pick, level, streak, pests, pets, lucky.
-  const ACHIEVEMENTS = [
-    { id: 'a_dig1', name: 'First Dirt', desc: 'Dig 100 blocks', stat: 'blocks', goal: 100, gems: 5 },
-    { id: 'a_dig2', name: 'Landscaper', desc: 'Dig 10,000 blocks', stat: 'blocks', goal: 1e4, gems: 40 },
-    { id: 'a_dig3', name: 'Planet Eater', desc: 'Dig 500,000 blocks', stat: 'blocks', goal: 5e5, gems: 400 },
-    { id: 'a_tap', name: 'Elbow Grease', desc: 'Swing 2,000 times', stat: 'taps', goal: 2000, gems: 20 },
-    { id: 'a_world1', name: 'Off We Go', desc: 'Close 1 world', stat: 'worlds', goal: 1, gems: 10 },
-    { id: 'a_world2', name: 'Globetrotter', desc: 'Close 20 worlds', stat: 'worlds', goal: 20, gems: 150 },
-    { id: 'a_world3', name: 'Cartographer', desc: 'Close 65 worlds', stat: 'worlds', goal: 65, gems: 2000 },
-    { id: 'a_boss1', name: 'Giant Slayer', desc: 'Defeat a guardian', stat: 'bossWins', goal: 1, gems: 30 },
-    { id: 'a_boss2', name: 'Legend', desc: 'Defeat 8 guardians', stat: 'bossWins', goal: 8, gems: 1500 },
-    { id: 'a_comp1', name: 'New Friend', desc: 'Tame 1 companion', stat: 'companions', goal: 1, gems: 10 },
-    { id: 'a_comp2', name: 'Menagerie', desc: 'Tame 20 companions', stat: 'companions', goal: 20, gems: 300 },
-    { id: 'a_relic', name: 'Collector', desc: 'Find 10 relics', stat: 'relics', goal: 10, gems: 200 },
-    { id: 'a_pick', name: 'Diamond Hands', desc: 'Forge the Dimond Pik', stat: 'pick', goal: 5, gems: 250 },
-    { id: 'a_lvl', name: 'Seasoned', desc: 'Reach player level 25', stat: 'level', goal: 25, gems: 300 },
-    { id: 'a_streak', name: 'Regular', desc: 'Keep a 7-day streak', stat: 'streak', goal: 7, gems: 100 },
-    { id: 'a_pest', name: 'Pest Control', desc: 'Defeat 50 pests', stat: 'pests', goal: 50, gems: 120 },
-    { id: 'a_pet', name: 'Good Boy', desc: 'Pet 100 creatures', stat: 'pets', goal: 100, gems: 60 },
-    { id: 'a_lucky', name: 'Four Leaf', desc: 'Find 25 lucky blocks', stat: 'lucky', goal: 25, gems: 150 },
-  ];
+  // Each: id, name, desc, stat, goal, gems, xp, icon. Many are made by the loops in ACH_BUILD below, from the game lists,
+  // so new companions, bosses, buildings, weather or block kinds get their own achievements on their own.
+  // stat forms: a number stat (blocks, taps, worlds, bossWins, chests, eggs, pickups, items, pests, pets, lucky, level,
+  // shardsTotal, emeraldsTotal, skills, streak, caves, clouds, splashes, shakes, knocks, birds),
+  // 'has:<list>.<key>' (1 when seen), 'count:<list>' (how many seen), 'comp:<id>', 'compLevel' (best companion level),
+  // 'compsAt:<level>' (companions at that level), 'variants:<id>' (variants of one companion), 'variantsAll', 'achCount'.
+  // icon: { k: 'comp' | 'boss' | 'block' | 'struct' | 'wx' | 'glyph', id }.
+  const ACHIEVEMENTS = [];
+  const ACH_TIERS = { blocks: [100, 1000, 1e4, 5e4, 2e5, 1e6], taps: [500, 5000, 50000], shardsTotal: [1e4, 1e6, 1e8, 1e10, 1e12, 1e14], emeraldsTotal: [100, 1000, 1e4, 1e5],
+    worlds: [1, 5, 10, 20, 40, 66], bossWins: [1, 4, 8], chests: [1, 10, 50, 200], pickups: [1, 25, 150], items: [1, 20, 100], pests: [10, 100, 1000], pets: [10, 100, 1000],
+    lucky: [5, 50, 250], level: [5, 15, 30, 60, 100], skills: [5, 20, 45], streak: [3, 7, 30], caves: [1, 25, 150], clouds: [5, 100], splashes: [10, 200], shakes: [10, 200], knocks: [5, 100], birds: [10, 100] };
+  const ACH_NAMES = { blocks: ['First Dirt', 'Shovel Ready', 'Landscaper', 'Excavator', 'Planet Eater', 'World Breaker'], taps: ['Elbow Grease', 'Iron Wrist', 'Unstoppable'],
+    shardsTotal: ['Pocket Change', 'Shard Hoard', 'Shard Baron', 'Shard Mogul', 'Shard Tycoon', 'Shard Deity'], emeraldsTotal: ['Shiny', 'Gem Pouch', 'Gem Vault', 'Gem Dragon'],
+    worlds: ['Off We Go', 'Wanderer', 'Explorer', 'Globetrotter', 'Voyager', 'Every Realm'], bossWins: ['Giant Slayer', 'Guardian Breaker', 'Legend'], chests: ['Treasure!', 'Loot Goblin', 'Chest Master', 'Dragon Hoard'],
+    pickups: ['Power Up', 'Collector', 'Arcade Ace'], items: ['First Sip', 'Brewmaster', 'Alchemist'], pests: ['Pest Control', 'Exterminator', 'Night Watch'], pets: ['Good Boy', 'Animal Lover', 'Zookeeper'],
+    lucky: ['Four Leaf', 'Lucky Streak', 'Fortune Favored'], level: ['Seasoned', 'Veteran', 'Master', 'Grandmaster', 'Mythic'], skills: ['Sprout', 'Branching Out', 'Full Bloom'], streak: ['Regular', 'Devoted', 'Lifer'],
+    caves: ['Spelunker', 'Cave Diver', 'Deep Dweller'], clouds: ['Head in the Clouds', 'Cloud Herder'], splashes: ['Splash!', 'Pond Skipper'], shakes: ['Tree Hugger', 'Forest Friend'], knocks: ['Knock Knock', 'House Caller'], birds: ['Bird Watcher', 'Ornithologist'] };
+  const ACH_ICON = { blocks: 'block', taps: 'pick', shardsTotal: 'shard', emeraldsTotal: 'gem', worlds: 'planet', bossWins: 'crown', chests: 'chest', pickups: 'token', items: 'potion', pests: 'sword', pets: 'heart', lucky: 'clover', level: 'star', skills: 'tree', streak: 'flame', caves: 'cave', clouds: 'cloud', splashes: 'drop', shakes: 'tree', knocks: 'house', birds: 'bird' };
+
 
   // ---------- buildings (voxel templates, units = blocks; origin = center of the footprint on the ground) ----------
   const W = 'c8a070', R = '8a3a2a', S = '9a9a9a', D = '5a3a22', L = 'ffcf6a';
@@ -660,8 +702,33 @@ body.day .pop{color:#0a8f3a}
       ash: { dim: 0.7, fog: 0.25, clouds: 10, fall: 'ash', cloudTint: '5a4a4a', fogTint: '8a4a3a' },
       spores: { dim: 0.9, fog: 0.12, clouds: 8, fall: 'spores', fogTint: 'a8e8a0' },
       starfall: { dim: 0.95, fog: 0.05, clouds: 3, fall: 'stars' },
+      embers: { dim: 0.8, fog: 0.15, clouds: 6, fall: 'embers', fogTint: 'ff7a3a' },
+      heatwave: { dim: 1.05, fog: 0.2, clouds: 2, fall: null, fogTint: 'ffb070' },
+      voidmist: { dim: 0.8, fog: 0.3, clouds: 4, fall: 'spores', fogTint: 'b07aff' },
+      petals: { dim: 1.0, fog: 0.05, clouds: 6, fall: 'petals' },
+      current: { dim: 0.85, fog: 0.3, clouds: 0, fall: 'bubbles', fogTint: '2a6ab0' },
+      bloom: { dim: 0.8, fog: 0.32, clouds: 0, fall: 'plankton', fogTint: '2a8a9a' },
+      murk: { dim: 0.6, fog: 0.5, clouds: 0, fall: 'bubbles', fogTint: '1a3a5a' },
+      clearwater: { dim: 0.95, fog: 0.22, clouds: 0, fall: 'bubbles', fogTint: '4a9ae0' },
+      smog: { dim: 0.7, fog: 0.45, clouds: 0, fall: 'spores', fogTint: '9ab04a' },
+      haze: { dim: 0.85, fog: 0.35, clouds: 0, fall: null, fogTint: 'c890e0' },
     },
-    tiers: [['clear', 'cloudy', 'rain', 'clear', 'storm'], ['clear', 'fog', 'rain', 'cloudy', 'storm'], ['clear', 'sandstorm', 'clear', 'cloudy'], ['snow', 'clear', 'aurora', 'fog', 'snow'], ['clear', 'rain', 'storm', 'fog'], ['fog', 'spores', 'clear'], ['ash', 'clear', 'ash', 'fog'], ['starfall', 'clear', 'fog'], ['starfall', 'clear']],
+    // Weather per FACE: every 5 minutes each face of the planet rolls its own weather from its biome's list.
+    // Each entry is [weather, weight]; a higher weight is more likely. 'biomes' overrides a family list.
+    tiers: [
+      [['clear', 50], ['cloudy', 25], ['rain', 15], ['storm', 5], ['fog', 5]],
+      [['clear', 35], ['fog', 20], ['rain', 25], ['cloudy', 12], ['storm', 8]],
+      [['clear', 50], ['sandstorm', 25], ['cloudy', 15], ['ash', 0], ['fog', 10]],
+      [['snow', 40], ['clear', 25], ['aurora', 10], ['fog', 15], ['cloudy', 10]],
+      [['clear', 40], ['rain', 25], ['storm', 10], ['fog', 15], ['cloudy', 10]],
+      [['fog', 35], ['spores', 30], ['clear', 35]],
+      [['ash', 45], ['clear', 25], ['embers', 20], ['fog', 10]],
+      [['starfall', 30], ['clear', 50], ['fog', 20]],
+      [['starfall', 40], ['clear', 40], ['voidmist', 20]],
+    ],
+    // liquid and gas worlds use their own skies (see BIOME_ENV)
+    env: { water: [['current', 40], ['bloom', 25], ['murk', 20], ['clearwater', 15]], lava: [['embers', 45], ['ash', 35], ['heatwave', 20]], gas: [['smog', 40], ['spores', 30], ['haze', 30]] },
+    biomes: { dessert: [['clear', 55], ['sandstorm', 35], ['heatwave', 10]], swomp: [['fog', 40], ['rain', 40], ['spores', 20]], cherri: [['petals', 40], ['clear', 45], ['rain', 15]], mushfieldz: [['spores', 50], ['fog', 25], ['clear', 25]] },
   };
 
   // ---------- liquids and gas ----------
@@ -756,7 +823,78 @@ body.day .pop{color:#0a8f3a}
     { id: 'wild', name: 'Wild', buff: ['luck', 0.006, 0.02], nerf: ['lucky', -0.4, -0.15] },
   ];
 
-  CR.Content = { LOOT, EGGS, PICKUPS, CONSUMABLES, QUIRKS, GAME, CREW_RATES, SKILLS, ACHIEVEMENTS, STRUCTURES, BIOME_STRUCTURES, WEATHER, LIQUIDS, BIOME_LIQUID, BIOME_GAS, WILDLIFE, MUSIC };
+
+  // ---------- worlds inside a liquid or a gas ----------
+  // water: the planet floats in a sea (blue haze, bubbles, swimmers around it). lava: a sea of fire. gas: a toxic cloud.
+  const BIOME_ENV = { oshun: 'water', warmoshun: 'water', lukeoshun: 'water', coldoshun: 'water', frozenoshun: 'water', deeposhun: 'water', deeplukeoshun: 'water', deepcoldoshun: 'water', deepfrozenoshun: 'water',
+    lushcavez: 'water', basalt: 'lava', netherwastez: 'lava', sulfurcavez: 'gas', soulvalli: 'gas', voyd: 'gas' };
+  const ENV = { water: { fog: 0.28, fogc: '2a6ab0', motes: 'bubble', swim: true }, lava: { fog: 0.22, fogc: 'c8401a', motes: 'ember', swim: false }, gas: { fog: 0.3, fogc: '8ab04a', motes: 'spore', swim: false } };
+
+  // ---------- rarity: how often creatures appear, and the chance that one offers to join you ----------
+  // weight: spawn weight on the planet. offer: chance that petting one gives a companion offer.
+  const RARITY = { common: { weight: 60, offer: 0.20, color: 'b0b0b8' }, uncommon: { weight: 25, offer: 0.12, color: '30d158' }, rare: { weight: 10, offer: 0.07, color: '0a84ff' }, epic: { weight: 4, offer: 0.04, color: 'bf5af2' }, legendary: { weight: 1, offer: 0.02, color: 'ffd60a' } };
+  // Companion rarity (any not listed is 'common').
+  const COMP_RARITY = { horsey: 'uncommon', foxx: 'uncommon', parrit: 'uncommon', ocelotto: 'uncommon', goatee: 'uncommon', turtel: 'uncommon', camelo: 'uncommon',
+    pandy: 'rare', polarbare: 'rare', dolfin: 'rare', axolittle: 'rare', mushmoo: 'rare', glimmerwing: 'rare', snifferoo: 'rare', strutter: 'rare',
+    naughtylus: 'epic', glosquib: 'epic', happygust: 'epic', sulfurcubey: 'epic', chorusmoth: 'epic', echowisp: 'epic',
+    skellyhorsey: 'legendary', zombyhorsey: 'legendary', camelohusk: 'legendary', zombynaughtylus: 'legendary' };
+  // Variants: every creature can appear in these looks. Collect them all for achievements.
+  // tint: color mixed into the body (eyes stay). glow: body glow.
+  const VARIANTS = [
+    { id: 'normal', name: '', rarity: 'common' },
+    { id: 'spotted', name: 'Spotted', rarity: 'uncommon', tint: 'ffffff', mix: 0.25, spots: true },
+    { id: 'frost', name: 'Frost', rarity: 'rare', tint: 'bfe6ff', mix: 0.5 },
+    { id: 'ember', name: 'Ember', rarity: 'rare', tint: 'ff7a3a', mix: 0.45 },
+    { id: 'golden', name: 'Golden', rarity: 'epic', tint: 'ffd23f', mix: 0.6, glow: 0.35 },
+    { id: 'shadow', name: 'Shadow', rarity: 'legendary', tint: '2a1a3a', mix: 0.7, glow: 0.2, eyes: 'ff4aff' },
+  ];
+
+  // ---------- pick hardness: the pick you need for each block ----------
+  // need = floor(biome tier × perTier) + hard[block type]. With a weaker pick, a block takes much longer and pays less.
+  const PICK_NEED = { perTier: 0.75, hard: { top: 0, soil: 0, stone: 0, deep: 1, ore: 1, emer: 2 }, slowPerTier: 0.35, payWeak: 0.5 };
+
+  // ---------- underground ----------
+  // Caves are carved when a world is made. Breaking into one reveals all of it.
+  const CAVES = { worms: [3, 6], length: [16, 34], caverns: [1, 2], cavernRadius: [2.2, 3.4], pockets: 0.012, mouthChance: 0.35, chestNearCave: 0.5 };
+
+  // ---------- materials: sound and achievements per kind of block ----------
+  // The top and soil materials follow the biome; deep layers are the same everywhere.
+  const MATERIALS = { grass: 'Grass', sand: 'Sand', snow: 'Snow', mud: 'Mud', moss: 'Moss', netherrack: 'Netherrack', endstone: 'End Stone', dirt: 'Dirt', stone: 'Stone', deepslate: 'Deepslate', ore: 'Ore', gem: 'Gem', ice: 'Ice', wood: 'Wood', leaves: 'Leaves', water: 'Water', lava: 'Lava', goo: 'Goo', cloud: 'Cloud', brick: 'Building' };
+
+  // ---------- achievement builder ----------
+  function ACH_BUILD() {
+    const A = ACHIEVEMENTS, D = CR.Data; A.length = 0;
+    const add = (o) => { o.gems = o.gems || 10; o.xp = o.xp || 100; A.push(o); };
+    for (const stat in ACH_TIERS) ACH_TIERS[stat].forEach((g, k) => add({ id: 'a_' + stat + k, name: ACH_NAMES[stat][k] || stat + ' ' + (k + 1), desc: DESC[stat](g), stat, goal: g, gems: Math.round(8 * Math.pow(2.2, k)), xp: Math.round(150 * Math.pow(2.5, k)), icon: { k: 'glyph', id: ACH_ICON[stat] } }));
+    if (D) {
+      D.COMPANIONS.forEach(c => add({ id: 'a_comp_' + c.id, name: 'Friend: ' + c.name, desc: 'Tame a ' + c.name, stat: 'comp:' + c.id, goal: 1, gems: 15, xp: 300, icon: { k: 'comp', id: c.id } }));
+      D.COMPANIONS.forEach(c => add({ id: 'a_var_' + c.id, name: 'Every ' + c.name, desc: 'Collect all ' + VARIANTS.length + ' looks of ' + c.name, stat: 'variants:' + c.id, goal: VARIANTS.length, gems: 120, xp: 2500, icon: { k: 'comp', id: c.id, v: 'golden' } }));
+      D.BOSSES.forEach((b, i) => add({ id: 'a_boss_' + i, name: 'Felled: ' + b.name, desc: 'Defeat ' + b.name, stat: 'has:bosses.' + i, goal: 1, gems: 60 + 40 * i, xp: 2000 + 1500 * i, icon: { k: 'boss', id: i } }));
+    }
+    Object.keys(MATERIALS).forEach(m => add({ id: 'a_mat_' + m, name: 'Touch: ' + MATERIALS[m], desc: 'Hit ' + MATERIALS[m].toLowerCase(), stat: 'has:mats.' + m, goal: 1, gems: 5, xp: 60, icon: { k: 'block', id: m } }));
+    add({ id: 'a_mat_all', name: 'Material World', desc: 'Hit every kind of block', stat: 'count:mats', goal: Object.keys(MATERIALS).length, gems: 200, xp: 5000, icon: { k: 'glyph', id: 'block' } });
+    Object.keys(STRUCTURES).forEach(st => add({ id: 'a_st_' + st, name: 'Visit: ' + st[0].toUpperCase() + st.slice(1), desc: 'Knock on a ' + st, stat: 'has:structs.' + st, goal: 1, gems: 8, xp: 120, icon: { k: 'struct', id: st } }));
+    add({ id: 'a_st_all', name: 'Tourist', desc: 'Visit every kind of building', stat: 'count:structs', goal: Object.keys(STRUCTURES).length, gems: 300, xp: 6000, icon: { k: 'glyph', id: 'house' } });
+    Object.keys(WEATHER.types).forEach(w => add({ id: 'a_wx_' + w, name: 'Weather: ' + w[0].toUpperCase() + w.slice(1), desc: 'Play in ' + w, stat: 'has:wx.' + w, goal: 1, gems: 6, xp: 80, icon: { k: 'wx', id: w } }));
+    add({ id: 'a_wx_all', name: 'Storm Chaser', desc: 'Play in every weather', stat: 'count:wx', goal: Object.keys(WEATHER.types).length, gems: 250, xp: 5000, icon: { k: 'wx', id: 'storm' } });
+    add({ id: 'a_wxt_all', name: 'All Seasons', desc: 'Play in every weather by day and by night', stat: 'count:wxt', goal: Object.keys(WEATHER.types).length * 2, gems: 500, xp: 10000, icon: { k: 'wx', id: 'aurora' } });
+    add({ id: 'a_day', name: 'Early Bird', desc: 'Play in the day', stat: 'has:time.day', goal: 1, gems: 5, xp: 50, icon: { k: 'glyph', id: 'sun' } });
+    add({ id: 'a_night', name: 'Night Owl', desc: 'Play at night', stat: 'has:time.night', goal: 1, gems: 5, xp: 50, icon: { k: 'glyph', id: 'moon' } });
+    [5, 10, 20, 30, 50].forEach((l, k) => add({ id: 'a_clv' + l, name: ['Buddy', 'Best Friend', 'Partner', 'Soulmate', 'Eternal'][k], desc: 'Level a companion to ' + l, stat: 'compLevel', goal: l, gems: 20 * (k + 1), xp: 400 * (k + 1), icon: { k: 'glyph', id: 'heart' } }));
+    [[3, 10], [10, 10], [5, 25]].forEach(([n, l]) => add({ id: 'a_cat' + n + '_' + l, name: n + ' at ' + l, desc: 'Have ' + n + ' companions at level ' + l, stat: 'compsAt:' + l, goal: n, gems: 60 * n, xp: 900 * n, icon: { k: 'glyph', id: 'paw' } }));
+    [1, 6, 25, 100].forEach((n, k) => add({ id: 'a_vars' + n, name: ['A New Look', 'Fashionista', 'Collector', 'Living Museum'][k], desc: 'Collect ' + n + ' creature looks', stat: 'variantsAll', goal: n, gems: 30 * (k + 1), xp: 500 * (k + 1), icon: { k: 'glyph', id: 'paw' } }));
+    add({ id: 'a_eggs_all', name: 'Egg Hunter', desc: 'Find every curio', stat: 'eggs', goal: EGGS.length, gems: 400, xp: 8000, icon: { k: 'glyph', id: 'egg' } });
+    [1, 5].forEach((n, k) => add({ id: 'a_eggs' + n, name: ['Curious', 'Curator'][k], desc: 'Find ' + n + ' curio' + (n > 1 ? 's' : ''), stat: 'eggs', goal: n, gems: 30 * (k + 1), xp: 600 * (k + 1), icon: { k: 'glyph', id: 'egg' } }));
+    add({ id: 'a_all', name: 'Completionist', desc: 'Earn every other achievement', stat: 'achCount', goal: A.length, gems: 2000, xp: 50000, icon: { k: 'glyph', id: 'crown' } });
+  }
+  const DESC = { blocks: g => 'Break ' + g.toLocaleString('en-US') + ' blocks', taps: g => 'Swing ' + g.toLocaleString('en-US') + ' times', shardsTotal: g => 'Earn ' + short(g) + ' shards', emeraldsTotal: g => 'Earn ' + short(g) + ' gems',
+    worlds: g => g >= 66 ? 'Finish all worlds' : 'Close ' + g + ' world' + (g > 1 ? 's' : ''), bossWins: g => 'Defeat ' + g + ' guardian' + (g > 1 ? 's' : ''), chests: g => 'Open ' + g + ' chest' + (g > 1 ? 's' : ''), pickups: g => 'Take ' + g + ' pickup' + (g > 1 ? 's' : ''),
+    items: g => 'Use ' + g + ' brew' + (g > 1 ? 's' : ''), pests: g => 'Defeat ' + g + ' pests', pets: g => 'Pet ' + g + ' creatures', lucky: g => 'Find ' + g + ' lucky blocks', level: g => 'Reach level ' + g, skills: g => 'Learn ' + g + ' skill ranks',
+    streak: g => 'Play ' + g + ' days in a row', caves: g => 'Break into ' + g + ' cave' + (g > 1 ? 's' : ''), clouds: g => 'Poke ' + g + ' clouds', splashes: g => 'Splash ' + g + ' times', shakes: g => 'Shake ' + g + ' trees', knocks: g => 'Knock on ' + g + ' buildings', birds: g => 'Startle ' + g + ' birds' };
+  function short(n) { const u = ['', 'K', 'M', 'B', 'T', 'Qa']; let k = 0; while (n >= 1000 && k < u.length - 1) { n /= 1000; k++; } return (Math.round(n * 10) / 10) + u[k]; }
+
+  ACH_BUILD();
+  CR.Content = { ACH_BUILD, BIOME_ENV, ENV, RARITY, COMP_RARITY, VARIANTS, PICK_NEED, CAVES, MATERIALS, LOOT, EGGS, PICKUPS, CONSUMABLES, QUIRKS, GAME, CREW_RATES, SKILLS, ACHIEVEMENTS, STRUCTURES, BIOME_STRUCTURES, WEATHER, LIQUIDS, BIOME_LIQUID, BIOME_GAS, WILDLIFE, MUSIC };
 })(typeof module !== 'undefined' ? (globalThis.CR = globalThis.CR || {}) : (window.CR = window.CR || {}));
 
 /* sim.js */
@@ -765,7 +903,7 @@ body.day .pop{color:#0a8f3a}
 (function (CR) {
   'use strict';
   const D = CR.Data, C = CR.Content;
-  const VERSION = 3;
+  const VERSION = 4;
 
   // ---------- tunables ----------
   const K = {
@@ -818,10 +956,40 @@ body.day .pop{color:#0a8f3a}
   // Two recent worlds stay cached (current level and one more). Each world is pure data from (seed, size).
   const worldCache = new Map();
   const PLANET = C.GAME.planet;
-  function sizeFor() { return C.GAME.planet; } // content.js GAME.planet (the dev build can change it live)
+  function sizeFor(i) { let S = C.GAME.planet; const t = C.GAME.planetSizes; if (t && i != null) for (const [from, e] of t) if (i >= from) S = Math.min(C.GAME.planet, e); return S; } // content.js GAME (the dev build can change it live)
   // The old, small planets set the economy. A 64-cube planet keeps the same total value and health,
   // so each crew-mined block is worth refMass/mass of an old block. Manual digging keeps full value.
   function refMass(i, bid) { const so = bid === 'voyd' ? 16 : 8 + 2 * Math.floor(i / 9); return so * so * so * 0.94; }
+  function carveCaves(seed, S, types, shell, caveId, caves) {
+    const CV = C.CAVES, r = rng('caves:' + seed + ':' + S), h = S / 2, N = S * S * S;
+    const ok = (x, y, z, mouth) => { if (x < 0 || y < 0 || z < 0 || x >= S || y >= S || z >= S) return -1; const i = x + S * (y + S * z); if (types[i] === T.CORE) return -1; if (Math.max(Math.abs(x + 0.5 - h), Math.abs(y + 0.5 - h), Math.abs(z + 0.5 - h)) < 3.5) return -1; if (shell[i] < (mouth ? 0 : 2)) return -1; return i; };
+    const carve = (cx, cy, cz, rad, mouth) => { const R = Math.ceil(rad); for (let dz = -R; dz <= R; dz++) for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) { if (dx * dx + dy * dy + dz * dz > rad * rad + 0.3) continue; const i = ok(Math.round(cx + dx), Math.round(cy + dy), Math.round(cz + dz), mouth); if (i >= 0) types[i] = 0; } };
+    const span = (a) => a[0] + r() * (a[1] - a[0]);
+    const nw = Math.round(span(CV.worms));
+    for (let k = 0; k < nw; k++) {
+      const mouth = r() < CV.mouthChance; let x, y, z;
+      if (mouth) { const a = Math.floor(r() * 3), s = r() < 0.5 ? 0 : S - 1, p = [3 + r() * (S - 6), 3 + r() * (S - 6), 3 + r() * (S - 6)]; p[a] = s; [x, y, z] = p; }
+      else { x = 3 + r() * (S - 6); y = 3 + r() * (S - 6); z = 3 + r() * (S - 6); }
+      let dx = r() - 0.5, dy = r() - 0.5, dz = r() - 0.5; const len = Math.round(span(CV.length));
+      for (let st = 0; st < len; st++) {
+        carve(x, y, z, 0.8 + r() * 0.7, mouth && st < 4);
+        dx += (r() - 0.5) * 0.7; dy += (r() - 0.5) * 0.7; dz += (r() - 0.5) * 0.7; const m = Math.hypot(dx, dy, dz) || 1; dx /= m; dy /= m; dz /= m;
+        if (mouth && st < 4) { const c = [x - h, y - h, z - h]; const a = [0, 1, 2].reduce((A, B) => Math.abs(c[A]) > Math.abs(c[B]) ? A : B); const v = [dx, dy, dz]; v[a] = -Math.sign(c[a]) * Math.abs(v[a] || 0.6); [dx, dy, dz] = v; }
+        x += dx; y += dy; z += dz;
+      }
+    }
+    const nc = Math.round(span(CV.caverns));
+    for (let k = 0; k < nc; k++) carve(5 + r() * (S - 10), 5 + r() * (S - 10), 5 + r() * (S - 10), span(CV.cavernRadius), false);
+    for (let i = 0; i < N; i++) if (types[i] !== 0 && types[i] !== T.CORE && shell[i] >= 2 && shell[i] <= 6 && r() < CV.pockets) { const x = i % S, y = Math.floor(i / S) % S, z = Math.floor(i / (S * S)); if (ok(x, y, z, false) >= 0) types[i] = 0; }
+    // connected cave pieces: each is revealed at once when a dig opens it
+    for (let i = 0; i < N; i++) {
+      if (types[i] !== 0 || caveId[i] >= 0 || shell[i] === 0) continue;
+      const id = caves.length, cells = [], q = [i]; caveId[i] = id; let open = false;
+      while (q.length) { const j = q.pop(); cells.push(j); const x = j % S, y = Math.floor(j / S) % S, z = Math.floor(j / (S * S));
+        for (const [ax, ay, az] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) { const X = x + ax, Y = y + ay, Z = z + az; if (X < 0 || Y < 0 || Z < 0 || X >= S || Y >= S || Z >= S) { open = true; continue; } const k = X + S * (Y + S * Z); if (types[k] !== 0) continue; if (shell[k] === 0) { open = true; continue; } if (caveId[k] < 0) { caveId[k] = id; q.push(k); } } }
+      caves.push({ cells, open });
+    }
+  }
   function genWorld(seed, S, pit) {
     pit = pit == null ? 0.14 : pit;
     const key = seed + ':' + S + ':' + pit;
@@ -850,10 +1018,14 @@ body.day .pop{color:#0a8f3a}
       }
       types[i] = t;
     }
-    // Crew dig order: open-pit quarries. Two dig sites per face; a cell's key is its surface distance to the
-    // nearest site plus 1.2 x its depth, so pits grow as cones and most of the surface stays alive for longer.
+    // Underground: worm caves, caverns and small pockets. A cave stays hidden until a dig breaks into it.
+    const caveId = new Int32Array(N).fill(-1), caves = [];
+    if (S >= 16) carveCaves(seed, S, types, shell, caveId, caves);
+    // Crew dig order: dig sites at random spots (1 to 3 per face) that open at random times. A cell's key is its
+    // distance to the nearest site + its depth + lumpy noise, so each world strips in its own irregular way.
     const sites = [];
-    for (let a2 = 0; a2 < 3; a2++) for (const sg of [-1, 1]) for (let k = 0; k < 2; k++) sites.push({ a: a2, s: sg, u: 6 + r() * (S - 12), v: 6 + r() * (S - 12) });
+    for (let a2 = 0; a2 < 3; a2++) for (const sg of [-1, 1]) { const n = 1 + Math.floor(r() * 3); for (let k = 0; k < n; k++) sites.push({ a: a2, s: sg, u: 4 + r() * (S - 8), v: 4 + r() * (S - 8), off: k === 0 && r() < 0.3 ? 0 : r() * 16, w: 0.8 + r() * 0.5 }); }
+    const nz = (x, y, z) => ((Math.imul((x >> 1) * 73856093 ^ (y >> 1) * 19349663 ^ (z >> 1) * 83492791 ^ seed, 2654435761) >>> 0) % 1000) / 1000;
     const idx = new Int32Array(N); let m = 0;
     for (let i = 0; i < N; i++) if (types[i] !== T.CORE && types[i] !== 0) idx[m++] = i;
     const live = idx.subarray(0, m); shuffle(live, r);
@@ -865,8 +1037,8 @@ body.day .pop{color:#0a8f3a}
       for (let q = 0; q < 6; q++) if (dist[q] < best) { best = dist[q]; fa = q >> 1; fs = q & 1 ? 1 : -1; }
       const ua = (fa + 1) % 3, va = (fa + 2) % 3;
       let d = Infinity;
-      for (const st of sites) if (st.a === fa && st.s === fs) d = Math.min(d, Math.max(Math.abs(c[ua] - st.u), Math.abs(c[va] - st.v)));
-      const key = Math.round((d + 1.2 * shell[i]) * Q);
+      for (const st of sites) if (st.a === fa && st.s === fs) d = Math.min(d, Math.hypot(c[ua] - st.u, c[va] - st.v) * st.w + st.off);
+      const key = Math.max(0, Math.round((d + 1.2 * shell[i] + nz(c[0], c[1], c[2]) * 4 + r() * 1.2) * Q));
       keys[j] = key; if (key > kmax) kmax = key;
     }
     const cnt = new Int32Array(kmax + 2);
@@ -875,7 +1047,7 @@ body.day .pop{color:#0a8f3a}
     const order = new Int32Array(m);
     for (let j = 0; j < m; j++) order[cnt[keys[j]]++] = live[j];
     let hpSum = 0; for (let j = 0; j < m; j++) hpSum += HPT[types[order[j]]];
-    const w = { S, N, types, shell, order, mass: m, hpSum, sites };
+    const w = { S, N, types, shell, order, mass: m, hpSum, sites, caveId, caves };
     worldCache.set(key, w); if (worldCache.size > 2) worldCache.delete(worldCache.keys().next().value);
     return w;
   }
@@ -927,7 +1099,7 @@ body.day .pop{color:#0a8f3a}
     const S = sizeFor(i, bid);
     const w = genWorld(seed, S, pitFor(bid));
     const b = biomeById[bid];
-    const tames = b.fauna.slice(0, 2).map((id, k) => ({ id, at: K.tameMarks[k], st: 'hidden' }));
+    const tames = []; // companions now offer themselves when you meet and pet them (see encounter)
     const lv = {
       i, bid, seed, reroll: reroll || 0, S,
       dug: new Uint8Array(w.N), dugCount: 0, ptr: 0, hurt: {},
@@ -949,10 +1121,10 @@ body.day .pop{color:#0a8f3a}
     const state = {
       v: VERSION,
       run: { seed, order: null, gates: null, voidCycle: 0, complete: false, startedAt: now || 0 },
-      persist: { emeralds: 0, pick: 0, comps: {}, active: [], relics: [], bound: [], skills: {}, xp: 0, eggs: [], inv: {}, quirks: {} },
+      persist: { emeralds: 0, pick: 0, comps: {}, active: [], relics: [], bound: [], skills: {}, xp: 0, eggs: [], inv: {}, quirks: {}, variants: {} },
       meta: freshMeta(),
       level: null, checkpoint: null, lastSeen: now || 0,
-      stats: { blocks: 0, taps: 0, fights: 0, wins: 0, bossWins: 0, shardsTotal: 0, emeraldsTotal: 0, playSec: 0, worlds: 0, pests: 0, pets: 0, lucky: 0 },
+      stats: { blocks: 0, taps: 0, fights: 0, wins: 0, bossWins: 0, shardsTotal: 0, emeraldsTotal: 0, playSec: 0, worlds: 0, pests: 0, pets: 0, lucky: 0, chests: 0, pickups: 0, items: 0, caves: 0, clouds: 0, splashes: 0, shakes: 0, knocks: 0, birds: 0 },
       fight: null,
     };
     state.run.order = buildOrder(seed); state.run.gates = buildGates(seed, state.run.order);
@@ -964,8 +1136,8 @@ body.day .pop{color:#0a8f3a}
     return {
       streak: 0, lastDay: null, freezes: 0, bestStreak: 0,
       quests: { day: null, list: [] }, xp: 0, trackClaimed: 0, auras: ['biome'],
-      tipIdx: 0, credits: false, ach: {},
-      settings: { combatMode: 'auto', fps: 144, music: true, sfx: true, shadows: true, haptics: true, reduceMotion: false, contrast: false, textScale: 1, env: 'auto', spin: true, saver: false },
+      tipIdx: 0, credits: false, ach: {}, seen: {},
+      settings: { combatMode: 'auto', fps: 144, music: true, sfx: true, shadows: true, haptics: true, reduceMotion: false, contrast: false, textScale: 1, env: 'auto', menuWorld: 'pause', spin: true, saver: false },
     };
   }
   function randomSeedString() {
@@ -1009,7 +1181,7 @@ body.day .pop{color:#0a8f3a}
     s.yieldMult = 1 + s.yield;
     s.emeraldMult = (1 + s.emerald) * (1 + Math.min(0.3, 0.02 * (state.meta.streak || 0)));
     s.autoDps = 0; s.crewBreak = 0;
-    if (lv) D.WORKERS.forEach((w, k) => { s.autoDps += workerDps(s, k, lv.workers[k]); s.crewBreak += lv.workers[k] * C.CREW_RATES[k]; });
+    if (lv) D.WORKERS.forEach((w, k) => { s.autoDps += workerDps(s, k, lv.workers[k]); s.crewBreak += lv.workers[k] * C.CREW_RATES[k] * Math.sqrt(milestoneMult(lv.workers[k], s.milestone)); });
     // Crew break limit: each unit can break only so many blocks per second, whatever its damage.
     s.crewBreak *= C.GAME.crewRateScale * (1 + s.crewRate);
     s.swingRate = C.GAME.swingsPerSecond * (1 + s.swing);
@@ -1110,12 +1282,15 @@ body.day .pop{color:#0a8f3a}
     if (idx < 0 || idx >= w.N || lv.dug[idx] || w.types[idx] === T.CORE || w.types[idx] === 0 || state.fight) return null;
     const s = stats(state);
     const crit = roll < s.luck;
-    const frac = s.tapPow / HPT[w.types[idx]] * (crit ? s.critMult : 1) * (mult > 1 ? Math.min(mult, 2 + s.streak) : 1); // one swing; streak bonus caps at x2 (Momentum raises it)
+    // The pick must match the block: a weaker pick chips slowly and the block pays less (like the wrong tool).
+    const short = Math.max(0, pickNeed(state, w.types[idx]) - state.persist.pick), P = C.PICK_NEED;
+    const frac = s.tapPow / HPT[w.types[idx]] * (crit ? s.critMult : 1) * (mult > 1 ? Math.min(mult, 2 + s.streak) : 1) * Math.pow(1 - P.slowPerTier, short); // one swing; streak bonus caps at x2 (Momentum raises it)
     state.stats.taps++; questBump(state, 'tap', 1);
+    see(state, 'mats', matOf(state, idx));
     const cur = (lv.hurt[idx] || 0) + frac;
-    if (cur >= 1 - 1e-9) { s.valBase = vScale(lv.i) * s.yieldMult; const out = { blocks: 0, shards: 0, emeralds: 0 }; digBlock(state, idx, s, out, true, 1); return { dug: true, crit, shards: out.shards, emeralds: out.emeralds, type: w.types[idx] }; }
+    if (cur >= 1 - 1e-9) { s.valBase = vScale(lv.i) * s.yieldMult * (short ? P.payWeak : 1); const out = { blocks: 0, shards: 0, emeralds: 0 }; digBlock(state, idx, s, out, true, 1); return { dug: true, crit, shards: out.shards, emeralds: out.emeralds, type: w.types[idx], short }; }
     lv.hurt[idx] = cur;
-    return { dug: false, crit, frac: cur, type: w.types[idx] };
+    return { dug: false, crit, frac: cur, type: w.types[idx], short };
   }
 
   // A skill bonus breaks one more block outright (Wide Swing, Vein Miner). Same value as a manual break.
@@ -1148,9 +1323,12 @@ body.day .pop{color:#0a8f3a}
     if (state.persist.emeralds < c) return false;
     state.persist.emeralds -= c; state.persist.comps[id]++; questBump(state, 'feed', 1); return true;
   }
-  function addComp(state, id) {
+  function addComp(state, id, variant) {
     const p = state.persist;
-    if (p.comps[id]) { p.comps[id]++; return 'levelup'; }
+    p.variants = p.variants || {};
+    const vs = p.variants[id] || (p.variants[id] = []);
+    const v = variant || 'normal'; const newLook = !vs.includes(v); if (newLook) vs.push(v);
+    if (p.comps[id]) { p.comps[id]++; return newLook ? 'newlook' : 'levelup'; }
     p.comps[id] = 1;
     if (p.active.length < stats(state).slots) p.active.push(id);
     return 'new';
@@ -1170,7 +1348,7 @@ body.day .pop{color:#0a8f3a}
     const c = tameCost(state);
     if (state.level.shards < c) return false;
     state.level.shards -= c; t.st = 'done'; questBump(state, 'tame', 1);
-    return addComp(state, t.id);
+    return addComp(state, t.id, t.variant);
   }
 
   // ---------- gate events ----------
@@ -1249,9 +1427,13 @@ body.day .pop{color:#0a8f3a}
   function enemyFor(state, kind) {
     const L = state.level.i, tier = biomeById[state.level.bid].tier;
     const planetHp = world(state).hpSum * hScale(L) * massScale(state);
-    if (kind === 'boss') { const b = D.BOSSES[Math.min(tier, 7)]; return { name: b.name, move: b.move, color: b.color, eye: b.eye, hp: K.bossFrac * planetHp, atk: K.hitPct(tier), boss: true }; }
+    // Fights scale with you: the planet sets the health, but a fight lasts about 35 to 110 seconds of your attack
+    // (elites 15 to 50), so it never drags and never melts.
+    // base attack: forge, skills and relics still shorten fights
+    const st0 = stats(state), atk = Math.max(1e-9, st0.autoDps + K.tapAtk * st0.tapDmg), clamp = (v, a, b) => Math.max(atk * a, Math.min(atk * b, v));
+    if (kind === 'boss') { const b = D.BOSSES[Math.min(tier, 7)]; return { name: b.name, move: b.move, color: b.color, eye: b.eye, hp: clamp(K.bossFrac * planetHp, 35 + 4 * tier, 110), atk: K.hitPct(tier), boss: true }; }
     const pest = D.PESTS[tier][Math.floor(rng('elite:' + state.level.seed)() * 3)];
-    return { name: 'Captain ' + pest, move: 'Big Wallop', color: '5a8a4a', eye: 'ff3a3a', hp: K.eliteFrac * planetHp, atk: K.hitPct(tier) * 0.75, boss: false };
+    return { name: 'Captain ' + pest, move: 'Big Wallop', color: '5a8a4a', eye: 'ff3a3a', hp: clamp(K.eliteFrac * planetHp, 15 + 2 * tier, 50), atk: K.hitPct(tier) * 0.75, boss: false };
   }
   // Boss rules. Auto mode resolves every special as a full hit (same as the balance model);
   // Active mode lets the player read telegraphs, change lanes, parry pink objects and punish weak windows.
@@ -1343,7 +1525,7 @@ body.day .pop{color:#0a8f3a}
     state.fight = null;
     const lv = state.level;
     if (f.over === 'win') {
-      state.stats.wins++; if (f.kind === 'boss') state.stats.bossWins++;
+      state.stats.wins++; if (f.kind === 'boss') { state.stats.bossWins++; see(state, 'bosses', Math.min(biomeById[state.level.bid].tier, 7)); }
       questBump(state, 'win', 1);
       let bound = null;
       if (f.kind === 'elite') {
@@ -1435,7 +1617,8 @@ body.day .pop{color:#0a8f3a}
     const r = rng('loot:' + seedStr), L = C.LOOT, loot = {};
     const n = L.chestsPerPlanet[0] + Math.floor(r() * (L.chestsPerPlanet[1] - L.chestsPerPlanet[0] + 1));
     const pick = (surface) => { for (let t = 0; t < 400; t++) { const i = Math.floor(r() * w.N), ty = w.types[i]; if (ty === 0 || ty === T.CORE || loot[i] !== undefined) continue; if (surface ? w.shell[i] !== 0 : (w.shell[i] < 1 || w.shell[i] > 6)) continue; return i; } return -1; };
-    for (let k = 0; k < n; k++) { const i = pick(r() < L.surfaceShare); if (i >= 0) loot[i] = 'c:' + pickWeighted(L.chests, r).id; }
+    const nearCave = () => { if (!w.caves || !w.caves.length) return -1; for (let t = 0; t < 60; t++) { const cv = w.caves[Math.floor(r() * w.caves.length)], j = cv.cells[Math.floor(r() * cv.cells.length)], S = w.S, x = j % S, y = Math.floor(j / S) % S, z = Math.floor(j / (S * S)); for (const [ax, ay, az] of [[0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]) { const X = x + ax, Y = y + ay, Z = z + az; if (X < 0 || Y < 0 || Z < 0 || X >= S || Y >= S || Z >= S) continue; const k = X + S * (Y + S * Z); if (w.types[k] !== 0 && w.types[k] !== T.CORE && loot[k] === undefined) return k; } } return -1; };
+    for (let k = 0; k < n; k++) { const sf = r() < L.surfaceShare; let i = !sf && r() < C.CAVES.chestNearCave ? nearCave() : -1; if (i < 0) i = pick(sf); if (i >= 0) loot[i] = 'c:' + pickWeighted(L.chests, r).id; }
     if (r() < L.eggChance && C.EGGS.length) { const i = pick(false); if (i >= 0) loot[i] = 'e:' + C.EGGS[Math.floor(r() * C.EGGS.length)].id; }
     lv.loot = loot;
   }
@@ -1474,16 +1657,19 @@ body.day .pop{color:#0a8f3a}
   function useItem(state, id) { const n = state.persist.inv[id] || 0; if (!n || !consById[id]) return null; state.persist.inv[id] = n - 1; if (!state.persist.inv[id]) delete state.persist.inv[id]; return consById[id]; }
 
   // ---------- player level, skill tree, achievements ----------
-  const skillById = {}; C.SKILLS.forEach(n => { skillById[n.id] = n; });
+  const skillById = {}; function skillIndex() { for (const k in skillById) delete skillById[k]; C.SKILLS.forEach(n => { skillById[n.id] = n; }); } skillIndex();
   function xpForLevel(n) { return Math.round(C.GAME.playerXpBase * Math.pow(n, C.GAME.playerXpExp)); }
   function playerLevel(state) { const xp = state.persist.xp || 0; let n = 0; while (xp >= xpForLevel(n + 1) && n < 999) n++; return n; }
   function skillSpent(state) { let t = 0; const sk = state.persist.skills || {}; for (const k in sk) t += sk[k]; return t; }
   function skillPoints(state) { return playerLevel(state) - skillSpent(state); }
+  // The skill cloud: learn the root first; after that, any node next to a learned node (8 neighbors on the grid).
+  function skillNeighbors(n) { return C.SKILLS.filter(m => m !== n && Math.abs(m.x - n.x) <= 1 && Math.abs(m.y - n.y) <= 1); }
   function canBuySkill(state, id) {
     const n = skillById[id]; if (!n) return false;
-    const r = (state.persist.skills || {})[id] || 0;
+    const sk = state.persist.skills || {}, r = sk[id] || 0;
     if (r >= n.max || skillPoints(state) < 1) return false;
-    return n.req.every(q => ((state.persist.skills || {})[q] || 0) > 0);
+    if (n.id === 'root') return true;
+    return skillNeighbors(n).some(m => (sk[m.id] || 0) > 0);
   }
   function buySkill(state, id) {
     if (!canBuySkill(state, id)) return false;
@@ -1493,15 +1679,53 @@ body.day .pop{color:#0a8f3a}
     return true;
   }
   function achValue(state, stat) {
-    const st = state.stats, p = state.persist;
+    const st = state.stats, p = state.persist, seen = state.meta.seen || {};
+    const ci = stat.indexOf(':');
+    if (ci > 0) {
+      const kind = stat.slice(0, ci), arg = stat.slice(ci + 1);
+      if (kind === 'has') { const [l, k] = arg.split('.'); return seen[l] && seen[l][k] ? 1 : 0; }
+      if (kind === 'count') return Object.keys(seen[arg] || {}).length;
+      if (kind === 'comp') return p.comps[arg] ? 1 : 0;
+      if (kind === 'compsAt') return Object.values(p.comps).filter(l => l >= +arg).length;
+      if (kind === 'variants') return ((p.variants || {})[arg] || []).length;
+    }
     switch (stat) {
       case 'companions': return Object.keys(p.comps).length; case 'relics': return p.relics.length; case 'pick': return p.pick;
-      case 'level': return playerLevel(state); case 'streak': return state.meta.streak || 0; default: return st[stat] || 0;
+      case 'level': return playerLevel(state); case 'streak': return state.meta.streak || 0; case 'eggs': return (p.eggs || []).length;
+      case 'skills': return skillSpent(state); case 'compLevel': return Math.max(0, ...Object.values(p.comps));
+      case 'variantsAll': return Object.values(p.variants || {}).reduce((a, v) => a + v.length, 0);
+      case 'achCount': return Object.keys(state.meta.ach || {}).length;
+      default: return st[stat] || 0;
     }
+  }
+  function see(state, list, key) { if (key == null) return false; const s = state.meta.seen || (state.meta.seen = {}); const l = s[list] || (s[list] = {}); if (l[key]) return false; l[key] = 1; return true; }
+  // material of a block for sounds and achievements: top and soil follow the biome
+  function matOf(state, idx) {
+    const t = world(state).types[idx], b = biomeById[state.level.bid], id = b.id;
+    const top = b.tier === 6 ? 'netherrack' : b.tier >= 7 ? 'endstone' : b.tier === 3 ? 'snow' : ['dessert', 'badlandz', 'erodebad', 'beech', 'woodbad'].includes(id) ? 'sand' : ['swomp', 'mangroov'].includes(id) ? 'mud' : ['lushcavez', 'jungol', 'sparsjungol', 'bamboojungol', 'mossy'].includes(id) ? 'moss' : 'grass';
+    if (t === T.TOP) return top;
+    if (t === T.SOIL) return b.tier === 6 ? 'netherrack' : b.tier >= 7 ? 'endstone' : top === 'sand' ? 'sand' : 'dirt';
+    return t === T.STONE ? (['icespikez', 'frozenoshun', 'deepfrozenoshun'].includes(id) ? 'ice' : 'stone') : t === T.DEEP ? 'deepslate' : t === T.ORE ? 'ore' : t === T.EMER ? 'gem' : null;
+  }
+  function pickNeed(state, type) {
+    const P = C.PICK_NEED, nm = { 1: 'top', 2: 'soil', 3: 'stone', 4: 'deep', 5: 'ore', 6: 'emer' }[type];
+    return Math.min(D.PICKS.length - 1, Math.floor(biomeById[state.level.bid].tier * P.perTier) + (P.hard[nm] || 0));
+  }
+  // Companions offer to join when you pet one you meet; rarer creatures and rarer looks offer less often.
+  function offerChance(state, id, variant) {
+    const R = C.RARITY, cr = R[C.COMP_RARITY[id] || 'common'] || R.common, vr = C.VARIANTS.find(v => v.id === variant);
+    const vk = vr && vr.rarity !== 'common' ? 0.6 : 1;
+    return Math.min(0.9, cr.offer * vk * (1 + stats(state).tameDisc));
+  }
+  function encounter(state, id, variant, roll) {
+    if (!compById[id] || state.fight || pendingTame(state)) return false;
+    if (roll >= offerChance(state, id, variant)) return false;
+    state.level.tames.push({ id, variant: variant || 'normal', st: 'pending' });
+    return true;
   }
   function checkAchievements(state) {
     const got = []; const a = state.meta.ach = state.meta.ach || {};
-    for (const x of C.ACHIEVEMENTS) if (!a[x.id] && achValue(state, x.stat) >= x.goal) { a[x.id] = true; state.persist.emeralds += x.gems; got.push(x); }
+    for (const x of C.ACHIEVEMENTS) if (!a[x.id] && achValue(state, x.stat) >= x.goal) { a[x.id] = true; state.persist.emeralds += x.gems; state.persist.xp += x.xp || 0; got.push(x); }
     return got;
   }
 
@@ -1548,10 +1772,12 @@ body.day .pop{color:#0a8f3a}
     return JSON.stringify(o);
   }
   const MIGRATIONS = {
+    // v3 -> v4: worlds gain caves and a new dig order, so the current world is rebuilt. Earnings stay.
+    3: (o) => { MIGRATIONS[1](o); o.v = 4; o.persist.variants = o.persist.variants || {}; o.meta.seen = o.meta.seen || {}; if (o.level) o.level.tames = []; },
     // v2 -> v3: planets changed size again; skill tree and player level arrive. Earnings stay.
     2: (o) => { MIGRATIONS[1](o); o.v = 3; o.persist.skills = o.persist.skills || {}; o.persist.xp = o.persist.xp || 0; o.meta = o.meta || {}; o.meta.ach = o.meta.ach || {}; },
     // v1 -> v2: planets grew to 64 cubed. The current world restarts at the new size; everything earned stays.
-    1: (o) => { const lv = o.level; if (lv) { lv.capCarry = 0; lv.S = PLANET; lv.dug = packBits(new Uint8Array(PLANET * PLANET * PLANET)); lv.dugCount = 0; lv.ptr = 0; lv.hurt = {}; lv.gateReady = false; lv.event = null; if (Array.isArray(lv.tames)) lv.tames.forEach(t => { if (t.st === 'pending') t.st = 'hidden'; }); } if (o.checkpoint) o.checkpoint.i = lv ? lv.i : 0; if (o.v === 1) o.v = 2; },
+    1: (o) => { const lv = o.level; if (lv) { const SZ = sizeFor(lv.i || 0); lv.capCarry = 0; lv.S = SZ; lv.loot = {}; lv.dug = packBits(new Uint8Array(SZ * SZ * SZ)); lv.dugCount = 0; lv.ptr = 0; lv.hurt = {}; lv.gateReady = false; lv.event = null; if (Array.isArray(lv.tames)) lv.tames.forEach(t => { if (t.st === 'pending') t.st = 'hidden'; }); } if (o.checkpoint) o.checkpoint.i = lv ? lv.i : 0; if (o.v === 1) o.v = 2; },
   };
   function deserialize(str) {
     if (typeof str !== 'string' || str.length > 4e6) throw new Error('Save data is too large or not text.');
@@ -1566,7 +1792,7 @@ body.day .pop{color:#0a8f3a}
     o.level.dugCount = c; // recount: never trust the stored counter
     o.fight = null; // fights never survive a reload; the event restarts
     if (o.level.event && (o.level.event.kind === 'boss' || o.level.event.kind === 'elite')) o.level.event = null;
-    const fm = freshMeta(); o.meta = Object.assign(fm, o.meta); o.meta.settings = Object.assign(freshMeta().settings, o.meta.settings); delete o.meta.settings.aura; if (!['auto', 'day', 'night'].includes(o.meta.settings.env)) o.meta.settings.env = 'auto';
+    const fm = freshMeta(); o.meta = Object.assign(fm, o.meta); o.meta.settings = Object.assign(freshMeta().settings, o.meta.settings); delete o.meta.settings.aura; if (!['auto', 'day', 'night'].includes(o.meta.settings.env)) o.meta.settings.env = 'auto'; if (!['pause', 'live'].includes(o.meta.settings.menuWorld)) o.meta.settings.menuWorld = 'pause';
     return o;
   }
   function isNum(x) { return typeof x === 'number' && isFinite(x); }
@@ -1584,6 +1810,8 @@ body.day .pop{color:#0a8f3a}
     if (!Array.isArray(p.eggs)) p.eggs = []; p.eggs = p.eggs.filter(id => eggById[id]);
     if (!p.inv || typeof p.inv !== 'object') p.inv = {}; for (const k in p.inv) if (!consById[k] || !Number.isInteger(p.inv[k]) || p.inv[k] < 0) delete p.inv[k];
     if (!p.quirks || typeof p.quirks !== 'object') p.quirks = {};
+    if (!p.variants || typeof p.variants !== 'object') p.variants = {}; for (const id in p.comps) if (!Array.isArray(p.variants[id]) || !p.variants[id].length) p.variants[id] = ['normal'];
+    if (!o.meta.seen || typeof o.meta.seen !== 'object') o.meta.seen = {};
     const lv = o.level; if (!lv || !Number.isInteger(lv.i) || lv.i < 0 || lv.i >= D.BIOMES.length) bad('level');
     if (lv.bid !== o.run.order[lv.i] || !isNum(lv.seed) || !isNum(lv.S) || lv.S !== sizeFor(lv.i, lv.bid)) bad('level shape');
     if (typeof lv.dug !== 'string' || !isNum(lv.shards) || lv.shards < 0) bad('level data');
@@ -1591,16 +1819,17 @@ body.day .pop{color:#0a8f3a}
     if (!lv.forge || !D.FORGE.every(f => Number.isInteger(lv.forge[f.id]) && lv.forge[f.id] >= 0)) bad('forge');
     if (typeof lv.hurt !== 'object') lv.hurt = {};
     if (!o.stats) o.stats = { blocks: 0, taps: 0, fights: 0, wins: 0, bossWins: 0, shardsTotal: 0, emeraldsTotal: 0, playSec: 0 };
+    for (const k of ['blocks', 'taps', 'fights', 'wins', 'bossWins', 'shardsTotal', 'emeraldsTotal', 'playSec', 'worlds', 'pests', 'pets', 'lucky', 'chests', 'pickups', 'items', 'caves', 'clouds', 'splashes', 'shakes', 'knocks', 'birds']) if (!isNum(o.stats[k]) || o.stats[k] < 0) o.stats[k] = 0;
   }
 
   CR.Sim = {
     VERSION, K, T, HPT, hashStr, rng, genWorld, buildOrder, buildGates, biomeById, compById, relicById,
-    newGame, newRun, newLevel, stats, massScale, refMass, PLANET, workerCost, workerDps, milestoneMult, forgeCost, pickCost, compLevelCost, tameCost,
+    newGame, newRun, newLevel, stats, massScale, refMass, PLANET, sizeFor, workerCost, workerDps, milestoneMult, forgeCost, pickCost, compLevelCost, tameCost,
     blockHp, blockValue, world, progress, starCount, tick, offline, tap, applyAuto,
     buyWorker, buyForge, buyPick, levelComp, setActive, pendingTame, tame, addComp,
     enterCore, chooseRelic, traderTake, convertValue, finishGate, advance, voidReforge,
     startFight, fightTick, fightTap, fightDodge, fightMove, MECHS, endFight, predictFight, enemyFor,
-    luckyReward, petReward, bonusBreak, drainLoot, quirkOf, useItem, idxMaps, eggById, consById, xpForLevel, playerLevel, skillPoints, skillSpent, canBuySkill, buySkill, skillById, checkAchievements, achValue, pitFor, daily, claimQuest, questReward, trackTier, trackNeed, trackReward, claimTrack, TRACK_TIERS, pestReward,
+    luckyReward, petReward, bonusBreak, see, matOf, pickNeed, encounter, offerChance, skillNeighbors, skillIndex, carveCaves, drainLoot, quirkOf, useItem, idxMaps, eggById, consById, xpForLevel, playerLevel, skillPoints, skillSpent, canBuySkill, buySkill, skillById, checkAchievements, achValue, pitFor, daily, claimQuest, questReward, trackTier, trackNeed, trackReward, claimTrack, TRACK_TIERS, pestReward,
     restartBiome, newRun, makeCheckpoint, serialize, deserialize, isTierEnd, vScale, hScale, dayDiff,
   };
 })(typeof module !== 'undefined' ? (globalThis.CR = globalThis.CR || {}) : (window.CR = window.CR || {}));
@@ -1764,7 +1993,32 @@ body.day .pop{color:#0a8f3a}
     }
     const url = cv.toDataURL(); cache.set(ck, url); return url;
   }
-  CR.Voxel = { moveOf, ARCH, creature, pest, worker, boss, pick, gem, sword, shield, hero, iso, shade };
+  // Variant looks: mix a tint into the body; eyes keep their color unless the variant sets glowing eyes.
+  function mixHex(a, b, t) { const A = parseInt(a, 16), B = parseInt(b, 16), f = (s) => Math.round(((A >> s) & 255) * (1 - t) + ((B >> s) & 255) * t); return ((f(16) << 16) | (f(8) << 8) | f(0)).toString(16).padStart(6, '0'); }
+  function variant(boxes, vid, eye) {
+    const V0 = CR.Content && CR.Content.VARIANTS, v = V0 && V0.find(q => q.id === vid); if (!v || !v.tint) return boxes;
+    return boxes.map((b, k) => { const isEye = (b[6] === '111111' || b[6] === eye) && b[3] <= 1.4 && b[4] <= 1.4 && b[5] <= 0.4; const o = b.slice(); if (isEye) { if (v.eyes) { o[6] = v.eyes; o[7] = 1; } return o; } o[6] = mixHex(b[6], v.tint, (v.spots && k % 2) ? 0.6 : v.mix); if (v.glow) o[7] = Math.max(o[7] || 0, v.glow); return o; });
+  }
+  // Glyph models for achievement icons: small voxel scenes in the game's style
+  const G2 = {
+    block: [[-4, 0, -4, 8, 8, 8, '8a5a35'], [-4, 6, -4, 8, 2, 8, '6dbb45']], pick: null, shard: [[-1.5, 0, -1.5, 3, 7, 3, '7fd8ff', 0.5], [-3, 2, -0.5, 2, 4, 1, 'a8e8ff', 0.4]], gem: null,
+    planet: [[-4, 0, -4, 8, 8, 8, '5aa040'], [-4, 0, -4, 8, 5, 8, '8a5a35'], [-1, 8, -1, 2, 2, 2, 'ffffff']], crown: [[-4, 0, -4, 8, 3, 8, 'ffd23f', 0.3], [-4, 3, -4, 2, 3, 2, 'ffd23f', 0.3], [2, 3, -4, 2, 3, 2, 'ffd23f', 0.3], [-4, 3, 2, 2, 3, 2, 'ffd23f', 0.3], [2, 3, 2, 2, 3, 2, 'ffd23f', 0.3], [-1, 1, 3.9, 2, 1.4, 0.3, 'e83a3a', 0.6]],
+    chest: [[-4, 0, -3, 8, 5, 6, '9a6a3a'], [-4, 5, -3, 8, 2, 6, '7a4a2a'], [-0.8, 3.5, 3, 1.6, 2, 0.5, 'ffd23f', 0.6]], token: [[-3, 0, -3, 6, 6, 6, 'ff6a2a', 0.8], [-1.6, 1.4, -3.2, 3.2, 3.2, 6.4, 'ffffff', 1]],
+    potion: [[-2.5, 0, -2.5, 5, 5, 5, '30d158', 0.4], [-1, 5, -1, 2, 2, 2, 'c8e8ff'], [-1.4, 7, -1.4, 2.8, 1, 2.8, '8a5a35']], sword: null, heart: [[-4, 2, -1, 3, 4, 2, 'ff6fae', 0.4], [1, 2, -1, 3, 4, 2, 'ff6fae', 0.4], [-2.5, 0, -1, 5, 4, 2, 'ff6fae', 0.4], [-1, 5, -1, 2, 1, 2, 'ff6fae', 0.4]],
+    clover: [[-4, 3, -1, 3.5, 3.5, 2, '30d158'], [0.5, 3, -1, 3.5, 3.5, 2, '30d158'], [-1.8, 5.5, -1, 3.5, 3.5, 2, '30d158'], [-0.4, 0, -0.4, 0.8, 3.5, 0.8, '1a8a3a']], star: [[-1, 0, -1, 2, 8, 2, 'ffd23f', 0.6], [-4, 3, -1, 8, 2, 2, 'ffd23f', 0.6], [-2.5, 1, -1, 5, 5, 2, 'ffe680', 0.6]],
+    tree: [[-0.8, 0, -0.8, 1.6, 4, 1.6, '6b4a2a'], [-3.5, 4, -3.5, 7, 4, 7, '3f8f2a'], [-2, 8, -2, 4, 2, 4, '4fa83a']], flame: [[-3, 0, -3, 6, 3, 6, 'ff6a2a', 0.8], [-2, 3, -2, 4, 3, 4, 'ffb03a', 0.9], [-1, 6, -1, 2, 2, 2, 'fff07a', 1]],
+    cave: [[-4, 0, -4, 8, 8, 8, '6a6a72'], [-2, 0, 3.9, 4, 5, 0.3, '15151c'], [1, 1, 4.1, 1, 1, 0.2, 'ffd23f', 1]], cloud: [[-4, 2, -2, 8, 2.5, 4, 'f4f6ff', 0.2], [-2, 4.5, -1.5, 4, 2, 3, 'ffffff', 0.3]], drop: [[-2, 0, -2, 4, 4, 4, '3a8ae8', 0.3], [-1, 4, -1, 2, 2, 2, '6ab0ff', 0.3], [-0.5, 6, -0.5, 1, 1, 1, '9ad0ff']],
+    house: [[-3, 0, -3, 6, 4, 6, 'c8a070'], [-3.4, 4, -3.4, 6.8, 1.2, 6.8, '8a3a2a'], [-2, 5.2, -2, 4, 1.2, 4, '8a3a2a'], [-0.7, 0, 2.95, 1.4, 2.4, 0.2, '5a3a22']], bird: [[-1, 0, -1.5, 2, 1.5, 3.5, '4a8aff'], [-4, 1, -0.8, 3, 0.4, 1.8, '4a8aff'], [1, 1, -0.8, 3, 0.4, 1.8, '4a8aff'], [-0.4, 0.5, 2, 0.8, 0.5, 0.8, 'ffb03a']],
+    sun: [[-3, 0, -3, 6, 6, 6, 'ffd23f', 1], [-0.5, 6, -0.5, 1, 2, 1, 'ffe680', 1], [-0.5, -2, -0.5, 1, 2, 1, 'ffe680', 1], [3, 2.5, -0.5, 2, 1, 1, 'ffe680', 1], [-5, 2.5, -0.5, 2, 1, 1, 'ffe680', 1]], moon: [[-3, 0, -3, 6, 6, 6, 'e8ecff', 0.5], [-1, 3, 3, 2, 2, 0.2, 'b0b8d8']],
+    paw: [[-2.5, 0, -2.5, 5, 3, 4, 'c89a7a'], [-3, 3, -0.5, 1.6, 1.6, 1.6, 'c89a7a'], [-0.8, 3.5, -0.5, 1.6, 1.6, 1.6, 'c89a7a'], [1.4, 3, -0.5, 1.6, 1.6, 1.6, 'c89a7a']], egg: [[-2.5, 0, -2.5, 5, 6, 5, 'f4e8d0'], [-1.8, 6, -1.8, 3.6, 1.5, 3.6, 'f4e8d0'], [-2.6, 2, -2.6, 5.2, 0.8, 5.2, 'ff6fae']],
+  };
+  const MATC = { grass: ['6dbb45', '8a5a35'], sand: ['e3d391', 'd9c57a'], snow: ['f4f8ff', '8a6a4a'], mud: ['5a4030', '4a3020'], moss: ['4f8f3a', '6a5a3a'], netherrack: ['8a2a2a', '6a1a1a'], endstone: ['e8e4b0', 'd0cc98'], dirt: ['8a5a35', '7a4a2a'], stone: ['8a8a8a', '7a7a7a'], deepslate: ['45454c', '3a3a40'], ore: ['8a8a8a', 'e0a050'], gem: ['45454c', '2be36b'], ice: ['bfe0ff', 'a0c8f0'], wood: ['8a6a4a', '6b4a2a'], leaves: ['3f8f2a', '2f6f1a'], water: ['3a8ae8', '2a6ac8'], lava: ['ff6a1a', 'ffb03a'], goo: ['b46aff', '8a4ad8'], cloud: ['f4f6ff', 'e0e6f6'], brick: ['b05a3a', '8a3a2a'] };
+  function glyph(id) {
+    if (id === 'pick') return pick(5); if (id === 'gem') return gem('2be36b'); if (id === 'sword') return sword();
+    return G2[id] || G2.star;
+  }
+  function blockGlyph(mat) { const c = MATC[mat] || MATC.stone, e = mat === 'lava' || mat === 'gem' ? 0.6 : 0; return [[-4, 0, -4, 8, 8, 8, c[1], e], [-4, 6, -4, 8, 2, 8, c[0], e], [-2, 3, 3.9, 2, 2, 0.3, c[0], e]]; }
+  CR.Voxel = { variant, glyph, blockGlyph, moveOf, ARCH, creature, pest, worker, boss, pick, gem, sword, shield, hero, iso, shade };
 })(window.CR = window.CR || {});
 
 /* audio.js */
@@ -1806,11 +2060,11 @@ body.day .pop{color:#0a8f3a}
     const ov = (M && M.biomeOverrides && M.biomeOverrides[bid]) || {};
     return {
       root: base.root + [0, 2, -2, 3, -3, 5, -5, 1][Math.floor(R() * 8)], mode: base.mode,
-      bpm: ov.bpm || Math.round(base.bpm * (0.9 + R() * 0.2)),
+      bpm: ov.bpm || Math.round(Math.min(92, base.bpm) * (0.78 + R() * 0.12)), // calm tempo
       prog: R() < 0.4 ? base.prog : PROGS[Math.floor(R() * PROGS.length)],
-      motifs: [base.motifs[Math.floor(R() * base.motifs.length)], walk(8), walk(8)],
-      lead: ov.lead || (M ? M.leads[Math.min(t, M.leads.length - 1)] : 'square'),
-      drums: ov.drums || (M ? M.drums[Math.min(t, M.drums.length - 1)] : 'lofi'),
+      motifs: (() => { const A = base.motifs[Math.floor(R() * base.motifs.length)], B = walk(8); return [A, A, B, A]; })(), // a hook that comes back: A A B A
+      lead: ov.lead || (R() < 0.6 ? 'triangle' : 'sine'), // round, soft lead voices
+      drums: ov.drums || (M ? (M.drums[Math.min(t, M.drums.length - 1)] === 'drive' ? 'lofi' : M.drums[Math.min(t, M.drums.length - 1)] === 'lofi' ? 'soft' : M.drums[Math.min(t, M.drums.length - 1)]) : 'soft'),
       pad: R() < 0.5 ? 'triangle' : 'sine', bell: R() < 0.45,
     };
   }
@@ -1819,7 +2073,7 @@ body.day .pop{color:#0a8f3a}
     try { const A = window.AudioContext || window.webkitAudioContext; if (!A) return; ac = new A(); } catch (e) { ac = null; return; }
     master = ac.createGain(); master.gain.value = 0.8; master.connect(ac.destination);
     musicBus = ac.createGain(); musicBus.gain.value = musicOn ? 0.32 : 0;
-    lofi = ac.createBiquadFilter(); lofi.type = 'lowpass'; lofi.frequency.value = 2400; lofi.Q.value = 0.4;
+    lofi = ac.createBiquadFilter(); lofi.type = 'lowpass'; lofi.frequency.value = 1500; lofi.Q.value = 0.3; // soft and warm: no sharp highs
     musicBus.connect(lofi); lofi.connect(master);
     sfxBus = ac.createGain(); sfxBus.gain.value = sfxOn ? 0.55 : 0; sfxBus.connect(master);
     startCrackle(); startAmb(); nextTime = ac.currentTime + 0.1; schedule();
@@ -1909,34 +2163,58 @@ body.day .pop{color:#0a8f3a}
     if (song.bell && i === 7 && rnd() < 0.5) voice(musicBus, t, note(deg(song, chordDeg + 4, 2)), spb * 3, 'sine', 0.025);
     // melody: one of the song's motifs per bar, sometimes varied, sometimes resting (call and response)
     const phrase = Math.floor(s / 32);
-    if (b === 0 && i === 0) song._m = (phrase % 4 === 3) ? null : song.motifs[(phrase + (rnd() < 0.3 ? 1 : 0)) % song.motifs.length];
+    if (b === 0 && i === 0) song._m = (phrase % 8 === 7) ? null : song.motifs[phrase % song.motifs.length]; // the hook repeats so it sticks
     const m = song._m;
     if (m && m[i] != null && (!sparse || rnd() < 0.5)) {
       const vary = (b === 2 && rnd() < 0.35) ? (rnd() < 0.5 ? 2 : -1) : 0;
-      const ld = song.lead || 'square', lv = ld === 'sawtooth' ? 0.022 : ld === 'sine' ? 0.05 : 0.035;
-      voice(musicBus, t, note(deg(song, m[i] + vary, 1)), spb * 1.6, ld, lv, { vib: true });
+      const ld = song.lead || 'triangle', lv = ld === 'sawtooth' ? 0.014 : ld === 'square' ? 0.018 : ld === 'sine' ? 0.042 : 0.034;
+      voice(musicBus, t, note(deg(song, m[i] + vary, 1)), spb * 1.8, ld, lv, { vib: true, attack: 0.04 });
       voice(musicBus, t + spb * 1.5, note(deg(song, m[i] + vary, 1)), spb * 1.2, ld, lv * 0.35); // soft echo
     }
   }
 
   // ---------- sound effects ----------
-  const MAT = { 1: 'grass', 2: 'dirt', 3: 'stone', 4: 'stone', 5: 'ore', 6: 'gem', 7: 'stone' };
+  const MAT = { 1: 'grass', 2: 'dirt', 3: 'stone', 4: 'deepslate', 5: 'ore', 6: 'gem', 7: 'stone' };
+  // Self-made 8-bit sounds for each material: [noise filter Hz, noise length, noise volume, filter, tone Hz, tone wave, tone slide, extra]
+  const MS = {
+    grass: [1100, 0.07, 0.28, 'lowpass', 0, '', 1], dirt: [520, 0.08, 0.34, 'lowpass', 98, 'triangle', 0.7], sand: [2400, 0.12, 0.16, 'highpass', 0, '', 1],
+    snow: [3800, 0.08, 0.14, 'bandpass', 1320, 'triangle', 0.9], mud: [380, 0.1, 0.3, 'lowpass', 130, 'sine', 0.5], moss: [800, 0.08, 0.24, 'lowpass', 220, 'sine', 0.8],
+    netherrack: [1300, 0.06, 0.32, 'bandpass', 147, 'square', 0.6], endstone: [1600, 0.06, 0.22, 'bandpass', 330, 'sine', 1.0],
+    stone: [1900, 0.06, 0.28, 'bandpass', 0, '', 1], deepslate: [1100, 0.07, 0.32, 'bandpass', 110, 'square', 0.8], ore: [2600, 0.05, 0.2, 'bandpass', 1760, 'square', 1, 'ping'],
+    gem: [3200, 0.04, 0.16, 'highpass', 2093, 'square', 1, 'chime'], ice: [4200, 0.05, 0.14, 'highpass', 2637, 'triangle', 1.05, 'crack'],
+    wood: [600, 0.04, 0.2, 'lowpass', 196, 'triangle', 0.9], leaves: [3000, 0.12, 0.12, 'bandpass', 0, '', 1], water: [800, 0.1, 0.12, 'lowpass', 330, 'sine', 1.8, 'bloop'],
+    lava: [250, 0.25, 0.3, 'lowpass', 70, 'sine', 0.6, 'sizzle'], goo: [500, 0.12, 0.2, 'lowpass', 180, 'sine', 1.6, 'bloop'], cloud: [1200, 0.25, 0.08, 'lowpass', 523, 'sine', 1.3], brick: [900, 0.05, 0.26, 'bandpass', 175, 'square', 0.9],
+  };
+  function matSound(mat, big, tn, nz, jt) {
+    const m = MS[mat] || MS.stone, k = big ? 1.6 : 1;
+    nz(m[0] * jt, m[1] * k, m[2] * (big ? 1.25 : 1), m[3]);
+    if (m[4]) tn(m[4] * jt, (big ? 0.16 : 0.07), m[5], big ? 0.06 : 0.035, { slide: m[6] });
+    if (m[7] === 'ping') tn(m[4] * 1.5 * jt, 0.08, 'square', 0.02, { at: 0.04 });
+    if (m[7] === 'crack') nz(5200, 0.03, 0.1, 'highpass', 0.03);
+    if (m[7] === 'sizzle') nz(6000, 0.3, 0.05, 'highpass', 0.05);
+    if (m[7] === 'bloop') tn(m[4] * 1.5 * jt, 0.06, 'sine', 0.025, { at: 0.05, slide: 1.5 });
+    if (big) { // the break: a falling 8-bit tumble, then a sparkle for rich blocks
+      tn((m[4] || 260) * jt, 0.12, 'square', 0.028, { slide: 0.5, at: 0.02 });
+      if (m[7] === 'chime' || m[7] === 'ping') [1568, 2093, 2637].forEach((f, q) => tn(f * jt, 0.12, 'square', 0.03, { at: 0.06 + q * 0.05 }));
+    }
+  }
   function play(name, opts) {
     if (!ac || !sfxOn) return;
     const t = ac.currentTime + 0.005, B = sfxBus, tn = (f, d, ty, v, o) => voice(B, t + ((o && o.at) || 0), f, d, ty, v, o);
     const nz = (f, d, v, type, at) => { const s = noise(), fl = ac.createBiquadFilter(), g = ac.createGain(); fl.type = type || 'bandpass'; fl.frequency.value = f; fl.Q.value = 1; g.gain.setValueAtTime(v, t + (at || 0)); g.gain.exponentialRampToValueAtTime(0.0001, t + (at || 0) + d); s.connect(fl); fl.connect(g); g.connect(B); s.start(t + (at || 0)); s.stop(t + (at || 0) + d + 0.02); };
-    const mat = opts && opts.type != null ? MAT[opts.type] || 'stone' : 'stone';
+    const mat = (opts && opts.mat) || (opts && opts.type != null ? MAT[opts.type] || 'stone' : 'stone');
+    const jt = 0.94 + Math.random() * 0.12; // a little pitch change on each hit, so repeats never sound the same
     switch (name) {
-      case 'swing': // material-specific hit while mining
-        if (mat === 'grass' || mat === 'dirt') nz(mat === 'grass' ? 900 : 600, 0.07, 0.35, 'lowpass');
-        else if (mat === 'ore' || mat === 'gem') { nz(2600, 0.05, 0.25); tn(1800 + Math.random() * 300, 0.06, 'square', 0.03); }
-        else nz(1900 + Math.random() * 400, 0.06, 0.3);
-        break;
-      case 'break':
-        if (mat === 'grass' || mat === 'dirt') { nz(500, 0.16, 0.5, 'lowpass'); tn(110, 0.12, 'triangle', 0.08, { slide: 0.6 }); }
-        else if (mat === 'gem') { nz(3000, 0.1, 0.3); [1568, 2093, 2637].forEach((f, k) => tn(f, 0.12, 'square', 0.04, { at: k * 0.05 })); }
-        else { nz(1400, 0.16, 0.45); tn(160, 0.1, 'square', 0.05, { slide: 0.5 }); }
-        break;
+      case 'swing': matSound(mat, false, tn, nz, jt); break; // every material has its own 8-bit hit
+      case 'break': matSound(mat, true, tn, nz, jt); break;   // and its own break
+      case 'rustle': nz(3200, 0.18, 0.12, 'bandpass'); nz(1800, 0.12, 0.08, 'bandpass', 0.06); tn(660 * jt, 0.05, 'triangle', 0.02, { at: 0.04 }); break;
+      case 'knock': tn(196 * jt, 0.06, 'triangle', 0.11); nz(700, 0.05, 0.2, 'lowpass'); tn(196 * jt, 0.06, 'triangle', 0.1, { at: 0.16 }); nz(700, 0.05, 0.18, 'lowpass', 0.16); break;
+      case 'puff': nz(900, 0.35, 0.1, 'lowpass'); tn(523 * jt, 0.25, 'sine', 0.03, { slide: 1.3 }); break;
+      case 'chirp': [1760, 2093, 1976].forEach((f, k) => tn(f * jt, 0.05, 'triangle', 0.03, { at: k * 0.06, slide: 1.1 })); break;
+      case 'cheer': [392, 494, 587, 784].forEach((f, k) => tn(f, 0.09, 'triangle', 0.05, { at: k * 0.05 })); break;
+      case 'cave': tn(98, 1.2, 'sine', 0.08, { slide: 0.7 }); tn(147, 1.0, 'triangle', 0.03, { at: 0.1 }); nz(300, 0.8, 0.05, 'lowpass', 0.05); [392, 523, 659].forEach((f, k) => tn(f, 0.4, 'sine', 0.025, { at: 0.3 + k * 0.12 })); break;
+      case 'locked': tn(220, 0.08, 'square', 0.03); tn(165, 0.12, 'square', 0.03, { at: 0.07 }); break;
+      case 'offer': [523, 659, 784, 1047].forEach((f, k) => tn(f, 0.14, 'sine', 0.05, { at: k * 0.08 })); break;
       case 'tap': tn(1200, 0.03, 'square', 0.025); break;
       case 'ui': tn(880, 0.035, 'triangle', 0.05); break;
       case 'open': tn(523, 0.06, 'triangle', 0.05); tn(784, 0.08, 'triangle', 0.045, { at: 0.05 }); break;
@@ -2033,7 +2311,25 @@ body.day .pop{color:#0a8f3a}
   const V = () => CR.Voxel;
   const PEST_COL = ['5a8a4a', '6a4a8a', 'c8a060', '8ab0d8', '2a6a7a', '4a4a5a', 'c84a3a', '3a2a4a', '3a2a4a'];
   function pip() { return V().iso('pip', [[-3, 0, -3, 6, 6, 6, '3fe08a', 0.3], [-1.8, 3.2, 3, 1.2, 1.2, 0.3, '1a1033'], [0.6, 3.2, 3, 1.2, 1.2, 0.3, '1a1033'], [-0.6, 6, -0.6, 1.2, 1.4, 1.2, 'ffd23f', 1]], 64); }
-  function companion(c) { return V().iso('c:' + c.id, V().creature(c.id, c.color, c.eye), 96); }
+  function companion(c, v) { return V().iso('c:' + c.id + ':' + (v || 'normal'), V().variant(V().creature(c.id, c.color, c.eye), v || 'normal', c.eye), 96); }
+  // Achievement icons: the thing the achievement is about, as a voxel icon
+  function ach(a) {
+    const ic = a.icon || { k: 'glyph', id: 'star' }, Vx = V();
+    if (ic.k === 'comp') { const c = CR.Sim.compById[ic.id]; if (c) return companion(c, ic.v); }
+    if (ic.k === 'boss') return Vx.iso('ab:' + ic.id, Vx.boss(ic.id), 96);
+    if (ic.k === 'block') return Vx.iso('am:' + ic.id, Vx.blockGlyph(ic.id), 72);
+    if (ic.k === 'struct') { const st = CR.Content.STRUCTURES[ic.id]; if (st) return Vx.iso('as:' + ic.id, st.map(b => [b[0] * 8, b[1] * 8, b[2] * 8, b[3] * 8, b[4] * 8, b[5] * 8, b[6], b[7] || 0]), 72); }
+    if (ic.k === 'wx') return Vx.iso('aw:' + ic.id, wxGlyph(ic.id), 72);
+    return Vx.iso('ag:' + ic.id, Vx.glyph(ic.id), 72);
+  }
+  function wxGlyph(id) { const W = CR.Content.WEATHER.types[id] || {}, cl = W.cloudTint || 'f4f6ff', base = [[-4, 4, -2, 8, 2.5, 4, cl, 0.2], [-2, 6.5, -1.5, 4, 2, 3, cl, 0.2]];
+    const f = W.fall, col = { rain: '6ab0ff', snow: 'ffffff', sand: 'e0c080', ash: '6a5a5a', spores: 'a8ff90', stars: 'fff07a', embers: 'ff8a3a', petals: 'ffb0d8', bubbles: 'c8ecff', plankton: '6affd0' }[f];
+    if (id === 'clear' || id === 'heatwave') return [[-3, 0, -3, 6, 6, 6, 'ffd23f', 1], [-0.5, 6, -0.5, 1, 2, 1, 'ffe680', 1], [3, 2.5, -0.5, 2, 1, 1, 'ffe680', 1], [-5, 2.5, -0.5, 2, 1, 1, 'ffe680', 1]];
+    if (W.aurora) return [[-4, 0, -1, 8, 1.2, 2, '50ffb4', 1], [-3, 2, -1, 6, 1.2, 2, '7878ff', 1], [-2, 4, -1, 4, 1.2, 2, 'ff5ac8', 1]];
+    if (W.bolt) base.push([0, 1.5, -0.4, 1, 2.5, 0.8, 'fff07a', 1], [-1, -0.5, -0.4, 1, 2.5, 0.8, 'fff07a', 1]);
+    if (col) [[-3, 1.5], [-0.5, 0.5], [2, 1.8]].forEach(([x, y]) => base.push([x, y, -0.4, 0.8, 1.6, 0.8, col, 0.6]));
+    if (W.fog && !f) base.push([-4, 0.5, -2.5, 8, 1.2, 5, 'c8d0e0', 0.2]);
+    return base; }
   function bossIndex(f) { return Math.max(0, CR.Data.BOSSES.findIndex(b => b.name === f.name)); }
   function bossModel(f) { if (f.boss) return V().boss(bossIndex(f)); const n = String(f.name).replace('Captain ', ''); const tier = CR.Data.PESTS.findIndex(t => t.includes(n)); return V().pest(n, PEST_COL[Math.max(0, tier)]).map(b => b.slice()); }
   function boss(f) { return V().iso('b:' + f.name, bossModel(f), 192); }
@@ -2046,7 +2342,7 @@ body.day .pop{color:#0a8f3a}
   function unlock() { CR.Audio && CR.Audio.unlock(); }
   function play(name, opts) { if (CR.Audio) CR.Audio.play(name === 'dig' ? 'break' : name, opts); }
   function setEnabled(on) { CR.Audio && CR.Audio.setSfx(on); }
-  CR.Art = { critter, pip, companion, boss, bossModel, bossIndex, worker, pest, pick, item, audio: { unlock, play, setEnabled } };
+  CR.Art = { ach, critter, pip, companion, boss, bossModel, bossIndex, worker, pest, pick, item, audio: { unlock, play, setEnabled } };
 })(window.CR = window.CR || {});
 
 /* render.js */
@@ -2067,6 +2363,7 @@ body.day .pop{color:#0a8f3a}
   let abuf, acount = 0, averts = new Float32Array(FL * 36 * 600);
   let bbuf, bcount = 0, bverts = new Float32Array(FL * 36 * 80), boss = null;
   let cbuf, ccount = 0, crack = null, cverts = new Float32Array(FL * 36 * 16), crewCr = [], manCr = null;
+  let structList = [], plantMap = new Map();
   let structFoot = new Map(), lightsNow = [], liquidAt = new Map(), weather = { dim: 1, fog: 0, fogc: [0.7, 0.75, 0.85] };
   let shadow = { fb: null, tex: null, rb: null, size: 0, on: true };
   const cam = { q: [0, 0, 0, 1], dist: 3.4, targetDist: 3.4, fov: 0.62, asp: 1, slide: 0, px: 0, py: 0, tpx: 0, tpy: 0, home: 3.4, min: 1.05, max: 6 };
@@ -2091,28 +2388,31 @@ body.day .pop{color:#0a8f3a}
   }
 
   const HDR = '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n';
-  const VS = 'attribute vec3 p;attribute vec2 t;attribute vec3 n;attribute float k;attribute float e;attribute vec3 c3;uniform mat4 m;uniform mat4 mv;uniform mat3 r;uniform mat4 ls;uniform float tm;'
-    + 'varying vec2 vt;varying vec3 vn;varying float vk;varying float ve;varying vec3 vc;varying vec3 vp;varying vec4 sc;'
+  const VS = 'attribute vec3 p;attribute vec2 t;attribute vec3 n;attribute float k;attribute float e;attribute vec3 c3;uniform mat4 m;uniform mat4 mv;uniform mat3 r;uniform mat4 ls;uniform float tm;uniform vec4 fw[6];uniform vec3 fc[6];'
+    + 'varying vec2 vt;varying vec3 vn;varying float vk;varying float ve;varying vec3 vc;varying vec3 vp;varying vec4 sc;varying vec4 vw;varying vec3 vf;varying vec3 vm;'
     + 'void main(){vec3 q=p;float tu=t.x*32.0;'
     // leaves, grass and petals breathe in the wind; liquids ripple
     + 'if((tu>9.0&&tu<10.0)||(tu>13.0&&tu<14.0)||(tu>15.0&&tu<16.0)){q+=vec3(sin(tm*1.3+p.x*0.45+p.z*0.3),sin(tm*0.9+p.y*0.5)*0.4,cos(tm*1.1+p.y*0.4+p.x*0.2))*0.045;}'
     + 'if(k>2.5){q+=n*0.04*sin(tm*1.7+p.x*0.9+p.y*0.8+p.z*0.7);}'
+    + 'vec3 ap=abs(p);int fi=ap.x>=ap.y&&ap.x>=ap.z?(p.x>0.0?1:0):(ap.y>=ap.z?(p.y>0.0?3:2):(p.z>0.0?5:4));'
+    + 'for(int j=0;j<6;j++){if(j==fi){vw=fw[j];vf=fc[j];}}vm=p;'
     + 'vt=t;vn=r*n;vk=k;ve=e;vc=c3;vp=(mv*vec4(q,1.0)).xyz;sc=ls*vec4(p,1.0);gl_Position=m*vec4(q,1.0);}';
   const FS = HDR + 'uniform sampler2D a;uniform sampler2D sm;uniform vec3 L;uniform vec3 lc;uniform vec3 skc;uniform vec3 gnc;uniform vec3 rimc;uniform float g;uniform float ng;uniform float fl;uniform float useS;uniform float smt;uniform vec4 fg;uniform float tm;'
-    + 'varying vec2 vt;varying vec3 vn;varying float vk;varying float ve;varying vec3 vc;varying vec3 vp;varying vec4 sc;'
+    + 'varying vec2 vt;varying vec3 vn;varying float vk;varying float ve;varying vec3 vc;varying vec3 vp;varying vec4 sc;varying vec4 vw;varying vec3 vf;varying vec3 vm;'
     + 'float unpack(vec4 c){return dot(c,vec4(1.0,1.0/255.0,1.0/65025.0,1.0/16581375.0));}'
     + 'float shadowAt(){if(useS<0.5)return 1.0;vec3 q=sc.xyz/sc.w*0.5+0.5;if(q.x<0.0||q.x>1.0||q.y<0.0||q.y>1.0)return 1.0;float s=0.0;'
     + 'for(int i=0;i<4;i++){vec2 o=vec2(mod(float(i),2.0)-0.5,floor(float(i)/2.0)-0.5)*smt;s+=(q.z-0.0035>unpack(texture2D(sm,q.xy+o)))?0.0:1.0;}return s*0.25;}'
     + 'void main(){vec4 c=texture2D(a,vt);vec3 b=c.rgb*vc;vec3 N=normalize(vn);float d=dot(N,L);float w=clamp((d+0.1)/1.1,0.0,1.0);'
     + 'if(d>0.0)w*=mix(0.32,1.0,shadowAt());'
     + 'vec3 hemi=mix(gnc,skc,N.y*0.5+0.5);'
-    + 'vec3 col=b*(hemi+lc*w)*min(vk,1.0);'
+    + 'vec3 col=b*(hemi+lc*w*vw.x)*min(vk,1.0);'
+    + 'if(vw.z>0.0){float cs=sin(vm.x*1.7+tm*1.3)*sin(vm.z*1.9-tm*1.1)+sin(vm.y*1.5+tm*0.9);col+=b*lc*w*vw.z*max(cs,0.0)*0.22;}'
     + 'col+=b*ve*(0.25+ng*(1.0-w)*0.9);'
     + 'vec3 V=normalize(-vp);float rim=pow(1.0-max(dot(N,V),0.0),3.0);col+=rimc*rim*(0.25+0.75*(1.0-w));'
     + 'float al=c.a;if(vk>1.5&&vk<2.5){col=b*(1.0+0.7*g);}'
     + 'if(vk>2.5){al=vk-3.0;vec3 H=normalize(L+V);col+=lc*pow(max(dot(N,H),0.0),40.0)*0.9*w;col*=0.92+0.08*sin(tm*2.0+vp.x*3.0+vp.y*2.0);}'
     + 'col+=b*skc*(1.0-w)*0.35;'
-    + 'col=mix(col,fg.rgb,fg.a*(0.45+0.55*rim));'
+    + 'col=mix(col,vf,clamp(vw.y,0.0,0.85)*(0.45+0.55*rim));'
     + 'col=col*(1.0+col*0.12)/(1.0+col*0.62)*1.32;float lu=dot(col,vec3(0.299,0.587,0.114));col=mix(vec3(lu),col,1.12);'
     + 'col=mix(col,vec3(1.0),fl);gl_FragColor=vec4(col,al);}';
   const SVS = 'attribute vec3 p;uniform mat4 ls;varying float z;void main(){vec4 q=ls*vec4(p,1.0);z=q.z/q.w*0.5+0.5;gl_Position=q;}';
@@ -2136,7 +2436,7 @@ body.day .pop{color:#0a8f3a}
     prog = compile(VS, FS); sprog = compile(SVS, SFS);
     loc = {}; sloc = {};
     ['p', 't', 'n', 'k', 'e', 'c3'].forEach(x => { loc[x] = gl.getAttribLocation(prog, x); });
-    ['m', 'mv', 'r', 'ls', 'a', 'sm', 'L', 'lc', 'skc', 'gnc', 'rimc', 'g', 'ng', 'fl', 'useS', 'smt', 'fg', 'tm'].forEach(x => { loc[x] = gl.getUniformLocation(prog, x); });
+    ['m', 'mv', 'r', 'ls', 'a', 'sm', 'L', 'lc', 'skc', 'gnc', 'rimc', 'g', 'ng', 'fl', 'useS', 'smt', 'fg', 'tm', 'fw', 'fc'].forEach(x => { loc[x] = gl.getUniformLocation(prog, x); });
     sloc.p = gl.getAttribLocation(sprog, 'p'); sloc.ls = gl.getUniformLocation(sprog, 'ls');
     abuf = gl.createBuffer(); bbuf = gl.createBuffer(); cbuf = gl.createBuffer(); tex = gl.createTexture();
     shadow = { fb: null, tex: null, rb: null, size: 0, on: true };
@@ -2266,7 +2566,7 @@ body.day .pop{color:#0a8f3a}
     const w = Sim.world(state), S = w.S, h = S / 2, b = Sim.biomeById[state.level.bid], seed = state.level.seed;
     const sides = sideFlora(b, seed);
     const map = new Map(), occupied = new Set();
-    structFoot = new Map(); lightsNow = []; liquidAt = new Map();
+    structFoot = new Map(); lightsNow = []; liquidAt = new Map(); structList = []; plantMap = new Map();
     const push = (ck, d) => { if (!map.has(ck)) map.set(ck, []); map.get(ck).push(d); };
     // surface cell on a side: [u, v] -> the outermost block index along the side axis
     const cell = (a, s, u, v) => { const p = [0, 0, 0], t1 = (a + 1) % 3, t2 = (a + 2) % 3; p[a] = s > 0 ? S - 1 : 0; p[t1] = u; p[t2] = v; return p; };
@@ -2274,7 +2574,7 @@ body.day .pop{color:#0a8f3a}
     const liq = C.BIOME_LIQUID[b.id];
     if (liq) {
       for (let i = 0; i < w.N; i++) {
-        if (w.types[i] !== 0) continue;
+        if (w.types[i] !== 0 || w.shell[i] !== 0) continue; // surface pits only (caves stay dry)
         const x = i % S, y = Math.floor(i / S) % S, z = Math.floor(i / (S * S)), c = [x + 0.5 - h, y + 0.5 - h, z + 0.5 - h];
         const m = Math.max(Math.abs(c[0]), Math.abs(c[1]), Math.abs(c[2]));
         const a = Math.abs(c[0]) === m ? 0 : Math.abs(c[1]) === m ? 1 : 2, s = Math.sign(c[a]);
@@ -2310,6 +2610,8 @@ body.day .pop{color:#0a8f3a}
           for (const j of foot) { occupied.add(j); structFoot.set(j, ck); }
           const d = { i: anchor, a, s, kind: '@' + kind, dir: Math.floor(r() * 4), foot };
           push(ck, d); placed.push({ side, u, v, rad });
+          const top = [p[0] + 0.5 - h, p[1] + 0.5 - h, p[2] + 0.5 - h]; top[a] += s * 0.5;
+          structList.push({ kind, d, a, s, base: top, rad, height: Math.max(...C.STRUCTURES[kind].map(x => x[1] + x[4])) });
           const glows = C.STRUCTURES[kind].filter(x => (x[7] || 0) >= 0.8);
           if (glows.length) { const g = glows[0]; lightsNow.push({ d, a, s, c: [p[0] + 0.5 - h, p[1] + 0.5 - h, p[2] + 0.5 - h], alt: 0.5 + g[1] + g[4] / 2, col: g[6], big: kind !== lampKind }); }
           break;
@@ -2327,7 +2629,7 @@ body.day .pop{color:#0a8f3a}
         const hsh = (Math.imul(i * 31 + a * 7 + (s > 0 ? 3 : 1), 2654435761) ^ seed) >>> 0;
         if ((hsh % 1000) / 1000 >= sf.density) continue;
         const kind = sf.kinds[(hsh >>> 11) % sf.kinds.length];
-        push(chunkKeyOf(x, y, z), { i, a, s, kind, v: ((hsh >>> 4) % 100) / 100, h: Math.imul(hsh ^ 0x9e3779b9, 2246822519) >>> 0 });
+        const dp = { i, a, s, kind, v: ((hsh >>> 4) % 100) / 100, h: Math.imul(hsh ^ 0x9e3779b9, 2246822519) >>> 0 }; push(chunkKeyOf(x, y, z), dp); plantMap.set(i, dp);
       }
     }
     return { map, sides };
@@ -2338,6 +2640,7 @@ body.day .pop{color:#0a8f3a}
     level = state.level; biome = Sim.biomeById[level.bid];
     CH = level.S >= 48 ? 16 : 8; SH = CH === 16 ? 4 : 3; NC = level.S / CH;
     atlasCanvas = makeAtlas(biome, level.seed);
+    initCaves(state);
     const d = buildDecor(state); decorByChunk = d.map; sidesNow = d.sides; liqList = null;
     if (gl && !lost) uploadAtlas();
     for (const c of chunks) if (c) { gl.deleteBuffer(c.vbo); gl.deleteBuffer(c.ibo); }
@@ -2439,7 +2742,22 @@ body.day .pop{color:#0a8f3a}
   }
 
   // ---------- chunks ----------
-  function solidAt(w, dug, S, x, y, z) { if (x < 0 || y < 0 || z < 0 || x >= S || y >= S || z >= S) return false; const j = x + S * (y + S * z); return !dug[j] && w.types[j] !== 0; }
+  // A cave is solid rock to the eye until a dig opens it; then all of that cave shows at once.
+  let revealed = new Set(), reveals = [];
+  function solidAt(w, dug, S, x, y, z) { if (x < 0 || y < 0 || z < 0 || x >= S || y >= S || z >= S) return false; const j = x + S * (y + S * z); const t = w.types[j]; if (t !== 0) return !dug[j]; const c = w.caveId ? w.caveId[j] : -1; return c >= 0 && !revealed.has(c); }
+  function revealCave(w, S, id) {
+    if (revealed.has(id)) return false; revealed.add(id);
+    for (const j of w.caves[id].cells) { const x = j % S, y = Math.floor(j / S) % S, z = Math.floor(j / (S * S)); for (let k = 0; k < 7; k++) { const dd = NB7[k], X = x + dd[0], Y = y + dd[1], Z = z + dd[2]; if (X < 0 || Y < 0 || Z < 0 || X >= S || Y >= S || Z >= S) continue; dirtySet.add(chunkKeyOf(X, Y, Z)); } }
+    return true;
+  }
+  function syncCaves(state) { const old = revealed; initCaves(state); const w = Sim.world(state); for (const id of revealed) if (!old.has(id)) { reveals.push({ idx: w.caves[id].cells[0], id, size: w.caves[id].cells.length }); revealCaveDirty(w, w.S, id); } }
+  function revealCaveDirty(w, S, id) { revealed.delete(id); revealCave(w, S, id); }
+  function initCaves(state) {
+    const w = Sim.world(state), S = w.S, dug = state.level.dug; revealed = new Set(); reveals = [];
+    if (!w.caves) return;
+    w.caves.forEach((c, id) => { if (c.open) revealed.add(id); });
+    for (let i = 0; i < w.N; i++) { if (!dug[i]) continue; const x = i % S, y = Math.floor(i / S) % S, z = Math.floor(i / (S * S)); for (let k = 1; k < 7; k++) { const dd = NB7[k], X = x + dd[0], Y = y + dd[1], Z = z + dd[2]; if (X < 0 || Y < 0 || Z < 0 || X >= S || Y >= S || Z >= S) continue; const c = w.caveId[X + S * (Y + S * Z)]; if (c >= 0) revealed.add(c); } }
+  }
   const AOK = [0.5, 0.68, 0.84, 1];
   function buildChunk(state, cx, cy, cz) {
     const w = Sim.world(state), S = w.S, dug = state.level.dug, types = w.types, h = S / 2;
@@ -2535,6 +2853,7 @@ body.day .pop{color:#0a8f3a}
       dirtySet.add(chunkKeyOf(X, Y, Z));
     }
     const sk = structFoot.get(idx); if (sk != null) dirtySet.add(sk); // a building loses its ground
+    const w = Sim.world(state); if (w.caveId) for (let k = 1; k < 7; k++) { const dd = NB7[k], X = x + dd[0], Y = y + dd[1], Z = z + dd[2]; if (X < 0 || Y < 0 || Z < 0 || X >= S || Y >= S || Z >= S) continue; const c = w.caveId[X + S * (Y + S * Z)]; if (c >= 0 && revealCave(w, S, c)) reveals.push({ idx, id: c, size: w.caves[c].cells.length }); }
   }
   const NB7 = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
   function markDirty() { allDirty = true; }
@@ -2620,6 +2939,11 @@ body.day .pop{color:#0a8f3a}
     return mul4(O, mul4(V, m4(R, 0, 0, 0)));
   }
   // model-space point -> screen pixels; null when its normal faces away
+  // A fast projector for many points per frame (weather particles): the matrix is computed once.
+  function projector(state) {
+    const S = state.level.S, R = qmat(cam.q), D = fitDist() * S, t = 1 / Math.tan(cam.fov / 2), w = canvas.clientWidth, hg = canvas.clientHeight, asp = cam.asp, px = cam.px * S, py = (cam.slide + cam.py) * S, out = { x: 0, y: 0, scale: 0 };
+    return (x, y, z) => { const r0 = R[0] * x + R[3] * y + R[6] * z + px, r1 = R[1] * x + R[4] * y + R[7] * z + py, r2 = R[2] * x + R[5] * y + R[8] * z - D; if (r2 > -0.01) return null; out.x = ((r0 * t / asp) / -r2 + 1) / 2 * w; out.y = (1 - (r1 * t) / -r2) / 2 * hg; out.scale = (t / -r2) * hg / 2; return out; };
+  }
   function project(state, pt, normal) {
     const S = state.level.S, R = qmat(cam.q), D = fitDist() * S;
     const rot = (v) => [R[0] * v[0] + R[3] * v[1] + R[6] * v[2], R[1] * v[0] + R[4] * v[1] + R[7] * v[2], R[2] * v[0] + R[5] * v[1] + R[8] * v[2]];
@@ -2701,7 +3025,10 @@ body.day .pop{color:#0a8f3a}
     gl.useProgram(prog);
     const b = Sim.biomeById[state.level.bid];
     rimNow = hexf(b.pal[5]).map(v => v * skyNow.rim);
-    const dm = weather.dim, lcol = [skyNow.col[0] * dm, skyNow.col[1] * dm, skyNow.col[2] * dm], skc = skyNow.sky.map(v => v * (0.6 + 0.4 * dm));
+    const dm = 1, lcol = skyNow.col, skc = skyNow.sky;
+    // six faces, six skies: dim, fog, caustics; fog color per face (fights clear the air)
+    for (let f = 0; f < 6; f++) { const W0 = faceWx[f]; FW[f * 4] = W0.dim; FW[f * 4 + 1] = state.fight ? 0 : W0.fog * 0.55; FW[f * 4 + 2] = W0.caust || 0; FC[f * 3] = W0.fogc[0]; FC[f * 3 + 1] = W0.fogc[1]; FC[f * 3 + 2] = W0.fogc[2]; }
+    gl.uniform4fv(loc.fw, FW); gl.uniform3fv(loc.fc, FC);
     gl.uniform3fv(loc.L, LIGHT_DIR); gl.uniform3fv(loc.lc, lcol); gl.uniform3fv(loc.skc, skc); gl.uniform3fv(loc.gnc, skyNow.gnd); gl.uniform3fv(loc.rimc, rimNow);
     gl.uniform4f(loc.fg, weather.fogc[0], weather.fogc[1], weather.fogc[2], state.fight ? 0 : weather.fog * 0.55); gl.uniform1f(loc.tm, (time / 1000) % 1000);
     gl.uniform1f(loc.g, pulse); gl.uniform1f(loc.ng, skyNow.glow); gl.uniform1f(loc.fl, 0);
@@ -2759,6 +3086,9 @@ body.day .pop{color:#0a8f3a}
   }
   function resetView() { cam.targetDist = cam.home; cam.tpx = cam.tpy = 0; }
   function setWeather(wx) { weather = wx; }
+  const FW = new Float32Array(24), FC = new Float32Array(18);
+  let faceWx = [0, 1, 2, 3, 4, 5].map(() => ({ dim: 1, fog: 0, fogc: [0.7, 0.75, 0.85], caust: 0 }));
+  function setFaceWeather(list) { faceWx = list; }
   const G_amb = () => !!(CR.Game && CR.Game.ambient);
   function viewDir() { const R = qmat(cam.q); return [R[2], R[5], R[8]]; }
   let liqList = null;
@@ -2770,7 +3100,7 @@ body.day .pop{color:#0a8f3a}
   }
 
   // ---------- picking: ray into model space, then voxel DDA ----------
-  function pick(state, clientX, clientY) {
+  function pick(state, clientX, clientY, out) {
     const rect = canvas.getBoundingClientRect();
     const nx = ((clientX - rect.left) / rect.width) * 2 - 1, ny = 1 - ((clientY - rect.top) / rect.height) * 2;
     const S = state.level.S, R = qmat(cam.q), D = fitDist() * S, tf = Math.tan(cam.fov / 2), asp = rect.width / rect.height;
@@ -2793,6 +3123,7 @@ body.day .pop{color:#0a8f3a}
       if (c[0] < 0 || c[1] < 0 || c[2] < 0 || c[0] >= S || c[1] >= S || c[2] >= S) return -1;
       const i = c[0] + S * (c[1] + S * c[2]);
       if (!dug[i] && types[i] !== 0) return i;
+      if (out && out.liquid == null && types[i] === 0 && liquidAt.has(i)) out.liquid = i;
       const a = tM[0] < tM[1] ? (tM[0] < tM[2] ? 0 : 2) : (tM[1] < tM[2] ? 1 : 2);
       c[a] += step[a]; tM[a] += tD[a];
     }
@@ -2805,7 +3136,7 @@ body.day .pop{color:#0a8f3a}
     return c;
   }
 
-  CR.Render = { init, draw, resize, pick, setLevel, markDirty, markBlock, setActors, setCrack, setCrewCracks, setBoss, pan, zoomAt, resetView, setWeather, viewDir, liquids, setSkyOverride: (v) => { skyOverride = v; skyAt = 0; skyNow = sky(); }, lights: () => lightsNow, chunkCount: () => chunks.filter(Boolean).length, fightCam, cam, rotate, spin, animating, snapshot, blockColor, isLost: () => lost, project, sky: () => skyNow, sides: () => sidesNow, LIGHT_DIR, stats, FLORA };
+  CR.Render = { init, draw, resize, pick, setLevel, markDirty, markBlock, setActors, setCrack, setCrewCracks, setBoss, pan, zoomAt, resetView, setWeather, setFaceWeather, syncCaves, projector, viewDir, liquids, structs: () => structList, plantAt: (i) => plantMap.get(i), takeReveals: () => { const r = reveals; reveals = []; return r; }, caveRevealed: (id) => revealed.has(id), setSkyOverride: (v) => { skyOverride = v; skyAt = 0; skyNow = sky(); }, lights: () => lightsNow, chunkCount: () => chunks.filter(Boolean).length, fightCam, cam, rotate, spin, animating, snapshot, blockColor, isLost: () => lost, project, sky: () => skyNow, sides: () => sidesNow, LIGHT_DIR, stats, FLORA };
 })(window.CR = window.CR || {});
 
 /* life.js */
@@ -2819,6 +3150,7 @@ body.day .pop{color:#0a8f3a}
   let cv, cx, critters = [], clouds = [], motes = [], birds = [], fish = [], gas = [], crew = [], S = 32, pestCD = 0, moteKind = 'firefly', sideFauna = [];
   let picks = [], pops = [], buddies = [], buddySide = -1;
   let wx = { id: 'clear', clouds: 6, fall: null, bolt: false }, fall = [], flash = 0, boltCD = 8, cloudTint = 'ffffff', biome = null;
+  let wxF = [], envNow = null, faceFall = [[], [], [], [], [], []], bolts = [], ripples = [], dusts = [], sideLife = [1, 1, 1, 1, 1, 1], lifeAt = 0;
   const PC = ['5a8a4a', '6a4a8a', 'c8a060', '8ab0d8', '2a6a7a', '4a4a5a', 'c84a3a', '3a2a4a', '3a2a4a'];
   const MOTE = (b) => b.id === 'deepdork' ? ['sculk', '2affd0'] : b.tier === 6 ? ['ember', 'ffb03a'] : b.tier >= 7 ? ['mote', 'd8a8ff'] : (b.flags.includes('w') || b.tier === 4) ? ['bubble', 'cfefff'] : b.tier === 3 ? ['snow', 'ffffff'] : ['dessert', 'badlandz', 'erodebad', 'savanuh', 'plato', 'windsav'].includes(b.id) ? ['dust', 'f0d8a0'] : ['mushfieldz', 'lushcavez', 'pailgarden', 'swomp', 'sulfurcavez'].includes(b.id) ? ['spore', 'c8ffb0'] : b.id === 'cherri' ? ['petal', 'ffb0d8'] : ['firefly', 'fff07a'];
   const AX3 = [0, 1, 2];
@@ -2834,45 +3166,54 @@ body.day .pop{color:#0a8f3a}
     sideFauna = [];
     for (let side = 0; side < 6; side++) {
       const r = Sim.rng('fauna:' + seed + ':' + side);
-      const kinds = [...new Set([pool[Math.floor(r() * pool.length)], pool[Math.floor(r() * pool.length)], AMB[Math.floor(r() * AMB.length)]])].filter(id => Sim.compById[id]).slice(0, 3);
+      const cand = [...new Set(pool.concat(AMB))].filter(id => Sim.compById[id]), byW = () => { let t = 0; for (const id of cand) t += rw(id); let v = r() * t; for (const id of cand) { v -= rw(id); if (v <= 0) return id; } return cand[0]; };
+      const kinds = [...new Set([byW(), byW(), byW()])].slice(0, 3); // common creatures show up a lot, legendary ones rarely
       sideFauna.push(kinds);
       const n = 4 + Math.floor(r() * 3);
       for (let k = 0; k < n && kinds.length; k++) critters.push(spawn('fauna', kinds[k % kinds.length], side, r));
     }
     const r = Sim.rng('sky:' + seed);
-    for (let k = 0; k < 18; k++) clouds.push(makeCloud(r, k % 6));
+    for (let k = 0; k < 24; k++) clouds.push(makeCloud(r, k % 6));
     const mk = MOTE(b); moteKind = mk[0];
-    for (let k = 0; k < 48; k++) motes.push({ side: k % 6, u: r() * S, v: r() * S, alt: 0.5 + r() * 3.5, ph: r() * 6.28, sp: 0.4 + r() * 0.8, col: mk[1] });
+    for (let k = 0; k < 48; k++) motes.push({ th: r() * 0.9, side: k % 6, u: r() * S, v: r() * S, alt: 0.5 + r() * 3.5, ph: r() * 6.28, sp: 0.4 + r() * 0.8, col: mk[1] });
     // birds: small flocks that circle above a side
     const flocks = C.WILDLIFE.birds.tiers[b.tier] || 0, bc = C.WILDLIFE.birds.colors;
     for (let f = 0; f < flocks * 3; f++) {
       const side = f % 6, cu = 6 + r() * (S - 12), cvv = 6 + r() * (S - 12), alt = 5 + r() * 5, rad = 3 + r() * 5, col = bc[Math.floor(r() * bc.length)], n = 2 + Math.floor(r() * 3);
-      for (let k = 0; k < n; k++) birds.push({ side, cu, cv: cvv, alt: alt + k * 0.3, rad: rad + k * 0.6, ph: r() * 6.28 + k * 0.5, sp: 0.35 + r() * 0.2, col });
+      for (let k = 0; k < n; k++) birds.push({ th: r() * 0.9, side, cu, cv: cvv, alt: alt + k * 0.3, rad: rad + k * 0.6, ph: r() * 6.28 + k * 0.5, sp: 0.35 + r() * 0.2, col });
     }
     // fish swim in water ponds; gas glows over some biomes
     const ponds = CR.Render.liquids ? CR.Render.liquids().filter(l => l.type === 'water') : [];
     const fc = C.WILDLIFE.fish.colors;
     for (let k = 0; k < Math.min(24, Math.ceil(ponds.length / 5)); k++) { const p = ponds[Math.floor(r() * ponds.length)]; fish.push({ p, ph: r() * 6.28, sp: 0.8 + r() * 0.8, col: fc[Math.floor(r() * fc.length)] }); }
     const gc = C.BIOME_GAS[b.id];
-    if (gc) for (let k = 0; k < 14; k++) gas.push({ side: k % 6, u: 3 + r() * (S - 6), v: 3 + r() * (S - 6), ph: r() * 6.28, sp: 0.1 + r() * 0.15, rad: 2 + r() * 3, col: gc });
+    if (gc) for (let k = 0; k < 14; k++) gas.push({ th: r() * 0.9, side: k % 6, u: 3 + r() * (S - 6), v: 3 + r() * (S - 6), ph: r() * 6.28, sp: 0.1 + r() * 0.15, rad: 2 + r() * 3, col: gc });
   }
   function makeCloud(r, side) { // fluffy clouds: a flat base with rounded bumps; they drift along a side
-    const boxes = [], L = 4 + r() * 5, Wd = 2.5 + r() * 2.5;
+    const k = Math.max(0.55, S / 32), boxes = [], L = (4 + r() * 5) * k, Wd = (2.5 + r() * 2.5) * k; // clouds scale with the planet
     boxes.push([-L / 2, 0, -Wd / 2, L, 0.7, Wd, 'f4f6ff', 0.15], [-L / 2 + 0.6, -0.3, -Wd / 2 + 0.6, L - 1.2, 0.3, Wd - 1.2, 'e6eaf6', 0.1]);
     const bumps = 1 + Math.floor(r() * 3);
     for (let j = 0; j < bumps; j++) { const bw = 1.5 + r() * 2, bd = 1.5 + r() * 1.5; boxes.push([-L / 2 + 0.5 + r() * Math.max(0.1, L - bw - 1), 0.7, -bd / 2 + (r() - 0.5), bw, 0.5 + r() * 0.8, bd, 'ffffff', 0.18]); }
-    return { a: side >> 1, s: side & 1 ? 1 : -1, u: r() * S, v: 3 + r() * (S - 6), alt: 9 + r() * 4, speed: 0.35 + r() * 0.45, boxes, tinted: null };
+    return { a: side >> 1, s: side & 1 ? 1 : -1, u: r() * S, v: 3 + r() * (S - 6), alt: (9 + r() * 4) * k, speed: 0.35 + r() * 0.45, boxes, tinted: null };
   }
   function spawn(kind, id, side, r) {
     r = r || Math.random;
     const c = { kind, id, a: side >> 1, s: side & 1 ? 1 : -1, u: 3 + Math.floor(r() * (S - 6)), v: 3 + Math.floor(r() * (S - 6)), hop: 0, from: null, next: r() * 3, pet: 0, life: kind === 'pest' ? 45 : Infinity, dir: Math.floor(r() * 4), walk: 0, flash: 0 };
+    c.th = r() * 0.85; // this creature leaves when its face is dug below this much life
     if (kind === 'fauna') {
-      const comp = Sim.compById[id]; c.boxes = V().creature(id, comp.color, comp.eye); c.move = V().moveOf(id);
+      const comp = Sim.compById[id]; c.variant = rollVariant(r); c.boxes = V().variant(V().creature(id, comp.color, comp.eye), c.variant, comp.eye); c.move = V().moveOf(id);
       // wings: thin boxes outside the body flap between two poses
       if (c.move === 'fly') c.flap = c.boxes.map(b => (b[4] <= 0.6 && (b[0] < -2.2 || b[0] + b[3] > 2.2)) ? [b[0], b[1] - 1.4, b[2], b[3], b[4], b[5], b[6], b[7]] : b);
       if (c.move === 'swim') { const ponds = (CR.Render.liquids ? CR.Render.liquids() : []).filter(l => l.a === c.a && l.s === c.s && l.type !== 'lava'); c.pond = ponds.length ? ponds[Math.floor(r() * ponds.length)] : null; c.ph = r() * 6.28; }
     }
     return c;
+  }
+  // rarity: spawn weight of a creature; variants: rarer looks appear less often
+  function rw(id) { const R = C.RARITY; return (R[C.COMP_RARITY[id] || 'common'] || R.common).weight; }
+  function rollVariant(r) { const V0 = C.VARIANTS; let t = 0; for (const v of V0) t += C.RARITY[v.rarity].weight; let x = r() * t; for (const v of V0) { x -= C.RARITY[v.rarity].weight; if (x <= 0) return v.id; } return 'normal'; }
+  function variantBoxes(boxes, vid, eye) {
+    const v = C.VARIANTS.find(q => q.id === vid); if (!v || !v.tint) return boxes;
+    return boxes.map((b, k) => { const isEye = (b[6] === '111111' || b[6] === eye) && b[3] <= 1.4 && b[4] <= 1.4 && b[5] <= 0.4; const o = b.slice(); if (isEye) { if (v.eyes) { o[6] = v.eyes; o[7] = 1; } return o; } o[6] = mix(b[6], v.tint, (v.spots && k % 2) ? 0.6 : v.mix); if (v.glow) o[7] = Math.max(o[7] || 0, v.glow); return o; });
   }
   function spawnPest(state) {
     const tier = Sim.biomeById[state.level.bid].tier, side = Math.floor(Math.random() * 6);
@@ -2899,10 +3240,12 @@ body.day .pop{color:#0a8f3a}
   const sideOf = (a, s) => a * 2 + (s > 0 ? 1 : 0);
 
   // ---------- weather ----------
-  function setWeather(w) {
-    wx = w; cloudTint = w.cloudTint || 'ffffff'; fall = [];
-    const n = w.fall === 'rain' ? 140 : w.fall === 'snow' ? 110 : w.fall === 'sand' ? 120 : w.fall === 'ash' ? 70 : w.fall === 'spores' ? 50 : w.fall === 'stars' ? 6 : 0;
-    for (let k = 0; k < n; k++) fall.push({ x: Math.random(), y: Math.random(), z: 0.4 + Math.random() * 0.6, ph: Math.random() * 6.28 });
+  // Each face has its own weather: its own clouds, its own rain or snow (3D, falling onto that face) and lightning.
+  const FALLN = { rain: 46, snow: 40, sand: 40, ash: 30, spores: 24, stars: 4, embers: 26, petals: 24, bubbles: 30, plankton: 30 };
+  function setWeather(list, env) {
+    if (!Array.isArray(list)) list = [0, 1, 2, 3, 4, 5].map(() => list);
+    wxF = list; envNow = env; wx = list[0];
+    for (let f = 0; f < 6; f++) { const k = list[f].fall, n = FALLN[k] || 0; faceFall[f] = []; for (let j = 0; j < n; j++) faceFall[f].push({ u: Math.random() * S, v: Math.random() * S, alt: Math.random() * 12, sp: 0.6 + Math.random() * 0.8 }); }
     for (const cl of clouds) cl.tk = null;
   }
   // ---------- crew: small figures that stand at the dig sites and swing ----------
@@ -2912,7 +3255,8 @@ body.day .pop{color:#0a8f3a}
     crew = crew.filter(f => !dug[f.idx] || sites.length);
     while (crew.length > want) crew.pop();
     const taken = new Set(crew.map(f => f.idx));
-    for (const f of crew) if (dug[f.idx] || !sites.includes(f.idx)) { const nx = sites.find(j => !taken.has(j)); if (nx != null) { taken.delete(f.idx); f.from = f.pos; f.hop = 1; f.idx = nx; taken.add(nx); } }
+    const dist = (a, b) => { const ax = a % S, ay = Math.floor(a / S) % S, az = Math.floor(a / (S * S)), bx = b % S, by = Math.floor(b / S) % S, bz = Math.floor(b / (S * S)); return Math.abs(ax - bx) + Math.abs(ay - by) + Math.abs(az - bz); };
+    for (const f of crew) if (dug[f.idx] || !sites.includes(f.idx)) { let nx = null, bd = Infinity; for (const j of sites) if (!taken.has(j)) { const d = dist(f.idx, j); if (d < bd) { bd = d; nx = j; } } if (nx != null) { taken.delete(f.idx); f.from = f.pos; f.hop = 1; f.hopSp = bd > 4 ? 0.8 : 2.5; f.idx = nx; taken.add(nx); } }
     for (let k = crew.length; k < want; k++) { const nx = sites.find(j => !taken.has(j)); if (nx == null) break; taken.add(nx); crew.push({ idx: nx, kind: kinds[k % kinds.length], ph: Math.random() * 6.28, hop: 0, from: null, pos: null }); }
   }
   function standOn(state, idx) { // stand on an open face of the block
@@ -2969,6 +3313,48 @@ body.day .pop{color:#0a8f3a}
     for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) { const X = x + dx, Y = y + dy, Z = z + dz; if (X < 0 || Y < 0 || Z < 0 || X >= S || Y >= S || Z >= S) return true; const j = X + S * (Y + S * Z); if (dug[j] || w.types[j] === 0) return true; }
     return false;
   }
+  // A face loses its life as it is dug: fewer creatures, motes, birds and gas; they leave with a puff.
+  function lifeTick(state, dt) {
+    const now = performance.now();
+    if (now - lifeAt > 1000) {
+      lifeAt = now; const w = Sim.world(state), dug = state.level.dug, cnt = [0, 0, 0, 0, 0, 0], tot = [0, 0, 0, 0, 0, 0];
+      for (let a = 0; a < 3; a++) for (const s of [-1, 1]) { const f = a * 2 + (s > 0 ? 1 : 0), t1 = (a + 1) % 3, t2 = (a + 2) % 3, p = [0, 0, 0]; p[a] = s > 0 ? S - 1 : 0;
+        for (let u = 0; u < S; u += 2) for (let v = 0; v < S; v += 2) { p[t1] = u; p[t2] = v; const i = p[0] + S * (p[1] + S * p[2]); if (w.types[i] === 0) continue; tot[f]++; if (dug[i]) cnt[f]++; } }
+      for (let f = 0; f < 6; f++) sideLife[f] = tot[f] ? 1 - cnt[f] / tot[f] : 1;
+      for (const c of critters) if (c.kind === 'fauna' && sideLife[sideOf(c.a, c.s)] < c.th && !c.leaving) { c.leaving = 1; }
+    }
+    for (const c of critters) if (c.leaving) { c.leaving += dt * 2; if (c.leaving > 2) c.life = 0; }
+    // weather particles: fall (or rise) onto their own face
+    for (let f = 0; f < 6; f++) { const k = wxF[f] && wxF[f].fall; if (!k) continue; const up = k === 'bubbles' || k === 'embers' || k === 'plankton', sp = k === 'rain' ? 14 : k === 'snow' ? 1.6 : k === 'stars' ? 9 : k === 'sand' ? 4 : 1.2;
+      for (const p of faceFall[f]) { p.alt += (up ? 1 : -1) * sp * p.sp * dt; if (k === 'sand') p.u += dt * 6 * p.sp; else if (k !== 'rain') { p.u += Math.sin(p.alt + p.v) * dt * 0.6; }
+        if (p.alt < 0 || p.alt > 13 || p.u > S) { p.alt = up ? 0 : 12 + Math.random(); p.u = k === 'sand' ? 0 : Math.random() * S; p.v = Math.random() * S; } } }
+    // lightning on stormy faces
+    boltCD -= dt;
+    if (boltCD <= 0) { boltCD = 4 + Math.random() * 8; const storms = []; for (let f = 0; f < 6; f++) if (wxF[f] && wxF[f].bolt && vis[f]) storms.push(f); if (storms.length) { const f = storms[Math.floor(Math.random() * storms.length)]; bolts.push({ f, u: 4 + Math.random() * (S - 8), v: 4 + Math.random() * (S - 8), age: 0, seed: Math.random() * 1000 }); setTimeout(() => CR.Audio.play('thunder'), 250 + Math.random() * 700); } }
+    for (const b of bolts) b.age += dt; bolts = bolts.filter(b => b.age < 0.5);
+    for (const r of ripples) r.age += dt; ripples = ripples.filter(r => r.age < 0.9);
+    for (const d of dusts) d.age += dt; dusts = dusts.filter(d => d.age < 1.6);
+    for (const o of clouds.concat(birds, crew)) if (o.poke) o.poke = Math.max(0, o.poke - dt * 1.5);
+  }
+  function ripple(state, j) { const L = CR.Render.liquids().find(q => q.i === j); if (L) ripples.push({ c: L.c, a: L.a, s: L.s, age: 0 }); }
+  function caveDust(state, id) { const w = Sim.world(state), cells = w.caves[id].cells, h = S / 2; for (let k = 0; k < Math.min(8, cells.length); k++) { const j = cells[Math.floor(Math.random() * cells.length)]; dusts.push({ p: [j % S + 0.5 - h, Math.floor(j / S) % S + 0.5 - h, Math.floor(j / (S * S)) + 0.5 - h], age: Math.random() * 0.4 }); } }
+  // touch targets beyond creatures and blocks
+  function nearest(list, x, y, rr) { let best = null, bd = Infinity; for (const o of list) { if (o.sx == null) continue; const d = Math.hypot(o.sx - x, o.sy - y); if (d < Math.max(rr, o.sr || 0) && d < bd) { bd = d; best = o; } } return best; }
+  function hitCloud(x, y) { return nearest(clouds, x, y, 30); }
+  function hitBird(x, y) { return nearest(birds, x, y, 26); }
+  function hitCrew(x, y) { return nearest(crew, x, y, 26); }
+  function hitStructure(state, x, y) {
+    const pj = CR.Render.projector(state); let best = null, bd = Infinity;
+    for (const st of CR.Render.structs()) {
+      if (!vis[sideOf(st.a, st.s)] || st.d.foot.some(j => state.level.dug[j])) continue;
+      const up = [0, 0, 0]; up[st.a] = st.s; const mid = st.height / 2;
+      const p = pj(st.base[0] + up[0] * mid, st.base[1] + up[1] * mid, st.base[2] + up[2] * mid); if (!p) continue;
+      const d = Math.hypot(p.x - x, p.y - y), r = p.scale * Math.max(st.rad + 0.5, mid);
+      if (d < r && d < bd) { bd = d; best = st; }
+    }
+    return best;
+  }
+  function poke(o) { o.poke = 1; if (o.cu != null) { o.flee = 1; } }
   const STEP = [[1, 0], [0, 1], [-1, 0], [0, -1]];
   function update(state, dt, opts) {
     if (!critters.length && state.level) setLevel(state);
@@ -2995,12 +3381,13 @@ body.day .pop{color:#0a8f3a}
     for (const b of birds) b.ph += dt * b.sp;
     for (const f of fish) f.ph += dt * f.sp;
     for (const g of gas) g.ph += dt * g.sp;
-    for (const f of crew) { f.ph += dt * 12; if (f.hop > 0) f.hop = Math.max(0, f.hop - dt * 2.5); }
+    for (const f of crew) { f.ph += dt * 9; if (f.hop > 0) f.hop = Math.max(0, f.hop - dt * (f.hopSp || 2.5)); }
     for (const p of picks) p.age += dt;
     picks = picks.filter(p => p.age < C.PICKUPS.life);
     for (const p of pops) p.age += dt;
     pops = pops.filter(p => p.age < 1.6);
-    syncBuddies(state, dt);
+    buddies = []; // companions are not shown on the planet
+    lifeTick(state, dt);
     // weather particles in screen space
     const sp = wx.fall === 'rain' ? 1.4 : wx.fall === 'snow' ? 0.12 : wx.fall === 'sand' ? 0.9 : wx.fall === 'ash' ? 0.08 : wx.fall === 'spores' ? 0.04 : 0.5;
     for (const p of fall) {
@@ -3009,10 +3396,6 @@ body.day .pop{color:#0a8f3a}
       else if (wx.fall === 'stars') { p.x += dt * 0.35 * p.z; p.y += dt * 0.25 * p.z; }
       else { p.y += dt * sp * p.z; p.x += dt * (wx.fall === 'rain' ? 0.12 : 0.03 * Math.sin(p.ph * 1.3)); }
       if (p.y > 1.05 || p.x > 1.05) { p.y = wx.fall === 'sand' ? Math.random() : -0.05; p.x = wx.fall === 'sand' || wx.fall === 'stars' ? -0.05 : Math.random(); if (wx.fall === 'stars') p.y = Math.random() * 0.4; }
-    }
-    if (wx.bolt && !opts.calm) {
-      boltCD -= dt;
-      if (boltCD <= 0) { boltCD = 7 + Math.random() * 12; flash = 1; setTimeout(() => CR.Audio.play('thunder'), 300 + Math.random() * 900); }
     }
     flash = Math.max(0, flash - dt * 3);
   }
@@ -3045,7 +3428,7 @@ body.day .pop{color:#0a8f3a}
     if (gas.length) {
       cx.globalCompositeOperation = 'lighter';
       for (const g of gas) {
-        const a = g.side >> 1, s = g.side & 1 ? 1 : -1; if (!vis[g.side]) continue;
+        const a = g.side >> 1, s = g.side & 1 ? 1 : -1; if (!vis[g.side] || sideLife[g.side] < g.th) continue;
         const nrm = [0, 0, 0]; nrm[a] = s;
         const pr = CR.Render.project(state, onSide(a, s, g.u + Math.sin(g.ph) * 2, g.v + Math.cos(g.ph * 0.7) * 2, 0.8 + Math.sin(g.ph * 1.3) * 0.4), nrm); if (!pr) continue;
         const r = pr.scale * g.rad, al = Math.round((0.18 + 0.1 * Math.sin(g.ph * 2)) * 255).toString(16).padStart(2, '0');
@@ -3073,6 +3456,7 @@ body.day .pop{color:#0a8f3a}
         else if (c.move === 'float' || c.move === 'swim') lift = (c.move === 'swim' ? 1.6 : 0.7) + Math.sin(tS * 1.2 + c.u) * 0.25;
         base = [p3[0] + nrm[0] * lift, p3[1] + nrm[1] * lift, p3[2] + nrm[2] * lift];
       }
+      if (c.leaving) { const k = Math.min(1, c.leaving - 1); if (k > 0) { base[c.a] -= c.s * k * 0.9; } if (c.leaving > 1.9) { c.sx = null; continue; } }
       actors.push({ boxes: c.flash > 0 ? (c.white || (c.white = c.boxes.map(b => { const o = b.slice(); o[6] = 'ffffff'; o[7] = 1; return o; }))) : boxes, pos: base, a: c.a, s: c.s, dir, scale: c.kind === 'pest' ? 1 / 7 : 1 / 8 });
       const pr = CR.Render.project(state, [base[0] + nrm[0] * 0.6, base[1] + nrm[1] * 0.6, base[2] + nrm[2] * 0.6], nrm); if (!pr) { c.sx = null; continue; }
       const size = pr.scale * 1.1;
@@ -3086,7 +3470,8 @@ body.day .pop{color:#0a8f3a}
       let p = st.pos;
       if (f.hop > 0 && f.from) { const t = 1 - f.hop; p = p.map((v, k) => f.from[k] + (v - f.from[k]) * t); }
       f.pos = p;
-      const nrm = [0, 0, 0]; nrm[st.a] = st.s; const lift = Math.abs(Math.sin(f.ph)) * 0.12 + (f.hop > 0 ? Math.sin((1 - f.hop) * Math.PI) * 0.6 : 0);
+      const nrm = [0, 0, 0]; nrm[st.a] = st.s; const lift = Math.abs(Math.sin(f.ph)) * 0.12 + (f.hop > 0 ? Math.sin((1 - f.hop) * Math.PI) * 0.6 : 0) + (f.poke ? Math.sin(f.poke * Math.PI) * 0.8 : 0);
+      const fp = CR.Render.project(state, [p[0] + nrm[0] * 0.5, p[1] + nrm[1] * 0.5, p[2] + nrm[2] * 0.5], nrm); if (fp) { f.sx = fp.x; f.sy = fp.y; f.sr = fp.scale; } else f.sx = null;
       actors.push({ boxes: modelOf('w' + f.kind, () => V().worker(f.kind)), pos: [p[0] + nrm[0] * lift, p[1] + nrm[1] * lift, p[2] + nrm[2] * lift], a: st.a, s: st.s, dir: (Math.floor(f.ph / 6.28) & 1) ? 0 : 2, scale: 1 / 10 });
     }
     // pickups: spinning tokens with a soft halo
@@ -3141,24 +3526,29 @@ body.day .pop{color:#0a8f3a}
       const lift = 0.15 + Math.abs(Math.cos(k * Math.PI)) * 0.5;
       actors.push({ boxes: modelOf('pick' + dfx.tier, () => V().pick(dfx.tier)), pos: [st.pos[0] + nrm[0] * lift, st.pos[1] + nrm[1] * lift, st.pos[2] + nrm[2] * lift], a: st.a, s: st.s, dir: k < 0.5 ? 0 : 1, scale: 1 / 12 });
     }
-    for (const cl of clouds.slice(0, wx.clouds * 1.5 | 0)) { // clouds: soft voxel puffs, tinted by the weather
-      const side = sideOf(cl.a, cl.s); if (!vis[side]) continue;
-      const tint = night ? (cloudTint === 'ffffff' ? '7a80a8' : mix(cloudTint, '4a5078', 0.5)) : cloudTint, key = tint + (night ? 'n' : 'd');
+    const pjc = CR.Render.projector(state), perSide = [0, 0, 0, 0, 0, 0];
+    for (const cl of clouds) { // clouds: soft voxel puffs; each face shows as many as its own weather says, in its tint
+      const side = sideOf(cl.a, cl.s), fw = wxF[side] || wx; cl.sx = null;
+      if (!vis[side] || perSide[side] >= Math.ceil((fw.clouds || 0) / 4)) continue; perSide[side]++;
+      const ct = fw.cloudTint || 'ffffff', tint = night ? (ct === 'ffffff' ? '7a80a8' : mix(ct, '4a5078', 0.5)) : ct, key = tint + (night ? 'n' : 'd');
+      const cp = onSide(cl.a, cl.s, cl.u, cl.v, cl.alt), pp = pjc(cp[0], cp[1], cp[2]); if (pp) { cl.sx = pp.x; cl.sy = pp.y; cl.sr = pp.scale * 3; }
       if (cl.tk !== key) { cl.tk = key; cl.tinted = tint === 'ffffff' ? cl.boxes : cl.boxes.map(b => { const o = b.slice(); o[6] = mix(o[6], tint, 0.75); o[7] = night ? 0.05 : o[7]; return o; }); }
-      actors.push({ boxes: cl.tinted, pos: onSide(cl.a, cl.s, cl.u, cl.v, cl.alt), a: cl.a, s: cl.s, dir: 0, scale: 1 });
+      actors.push({ boxes: cl.tinted, pos: cp, a: cl.a, s: cl.s, dir: 0, scale: 1 + (cl.poke ? Math.sin(cl.poke * Math.PI * 3) * 0.12 : 0) });
     }
     const MB = { firefly: [[-0.5, -0.5, -0.5, 1, 1, 1, 'fff07a', 1]], ember: [[-0.5, -0.5, -0.5, 1, 1, 1, 'ffb03a', 1]] };
     for (const m of motes) { // glowing motes hover and breathe; fireflies come out at night
-      if (!vis[m.side]) continue;
+      if (!vis[m.side] || sideLife[m.side] < m.th) continue;
       if (moteKind === 'firefly' && !night && (m.ph % 6.28) < 3) continue;
       const a = m.side >> 1, s = m.side & 1 ? 1 : -1;
       actors.push({ boxes: MB[moteKind] || [[-0.5, -0.5, -0.5, 1, 1, 1, m.col, 0.9]], pos: onSide(a, s, m.u + Math.sin(m.ph * 0.7) * 1.5, m.v + Math.cos(m.ph * 0.5) * 1.5, m.alt + Math.sin(m.ph) * 0.5), a, s, dir: 0, scale: 0.16 });
     }
     for (const b of birds) { // birds circle and flap
-      if (!vis[b.side]) continue;
-      const a = b.side >> 1, s = b.side & 1 ? 1 : -1, flap = Math.sin(b.ph * 9) > 0;
-      const u = b.cu + Math.cos(b.ph) * b.rad, v = b.cv + Math.sin(b.ph) * b.rad;
-      actors.push({ boxes: modelOf((flap ? 'bu' : 'bd') + b.col, () => (flap ? BIRD_UP : BIRD_DN)(b.col)), pos: onSide(a, s, u, v, b.alt), a, s, dir: (Math.floor(((b.ph % 6.28) + 6.28) % 6.28 / 1.57) + 1) & 3, scale: 0.22 });
+      b.sx = null; if (!vis[b.side] || sideLife[b.side] < b.th) continue;
+      if (b.flee) { b.flee = Math.max(0, b.flee - 0.004); b.alt += 0.05; b.ph += 0.03; if (b.alt > 22) { b.alt = 6 + Math.random() * 4; b.flee = 0; } }
+      const a = b.side >> 1, s = b.side & 1 ? 1 : -1, flap = Math.sin(b.ph * 9) > 0, swim = envNow && envNow.swim;
+      const u = b.cu + Math.cos(b.ph) * b.rad, v = b.cv + Math.sin(b.ph) * b.rad, bp = onSide(a, s, u, v, b.alt);
+      actors.push({ boxes: swim ? modelOf('f' + b.col, () => FISH(b.col)) : modelOf((flap ? 'bu' : 'bd') + b.col, () => (flap ? BIRD_UP : BIRD_DN)(b.col)), pos: bp, a, s, dir: (Math.floor(((b.ph % 6.28) + 6.28) % 6.28 / 1.57) + 1) & 3, scale: swim ? 0.3 : 0.22 });
+      const pb = pjc(bp[0], bp[1], bp[2]); if (pb) { b.sx = pb.x; b.sy = pb.y; b.sr = pb.scale * 0.6; }
     }
     for (const f of fish) { // fish turn small circles in their pond
       const p = f.p; if (!vis[sideOf(p.a, p.s)] || state.level.dug[p.below]) continue;
@@ -3167,8 +3557,30 @@ body.day .pop{color:#0a8f3a}
     }
     CR.Render.setActors(actors);
     // weather particles and lightning on top
-    if (fall.length) drawFall(W, H);
+    drawFaceWeather(state, pjc, night);
     if (flash > 0) { cx.fillStyle = 'rgba(235,240,255,' + (flash * 0.45).toFixed(3) + ')'; cx.fillRect(0, 0, W, H); }
+  }
+  // weather particles, lightning, ripples and cave dust, drawn on each face in 3D
+  function drawFaceWeather(state, pj, night) {
+    for (let f = 0; f < 6; f++) {
+      const k = wxF[f] && wxF[f].fall; if (!k || !vis[f] || !faceFall[f].length) continue;
+      const a = f >> 1, s = f & 1 ? 1 : -1, col = { rain: 'rgba(190,210,255,.5)', snow: 'rgba(255,255,255,.85)', sand: 'rgba(230,200,140,.45)', ash: 'rgba(90,80,80,.6)', spores: 'rgba(190,255,170,.7)', stars: 'rgba(255,255,255,.9)', embers: 'rgba(255,150,60,.85)', petals: 'rgba(255,180,215,.85)', bubbles: 'rgba(200,235,255,.6)', plankton: 'rgba(120,255,220,.7)' }[k];
+      cx.strokeStyle = col; cx.fillStyle = col; cx.lineWidth = 1.2; cx.beginPath();
+      for (const p of faceFall[f]) {
+        const q = onSide(a, s, p.u, p.v, p.alt), P0 = pj(q[0], q[1], q[2]); if (!P0) continue; const x0 = P0.x, y0 = P0.y, sc = P0.scale;
+        if (k === 'rain' || k === 'stars' || k === 'sand') { const q2 = onSide(a, s, p.u - (k === 'sand' ? 1.2 : 0.1), p.v, p.alt + (k === 'sand' ? 0 : 0.9)), P1 = pj(q2[0], q2[1], q2[2]); if (P1) { cx.moveTo(x0, y0); cx.lineTo(P1.x, P1.y); } }
+        else { const r = Math.max(1, sc * (k === 'bubbles' ? 0.09 : 0.06)); cx.rect(x0 - r / 2, y0 - r / 2, r, r); }
+      }
+      if (k === 'rain' || k === 'stars' || k === 'sand') cx.stroke(); else cx.fill();
+    }
+    for (const b of bolts) { // a jagged bolt from the clouds to the ground, and a local flash
+      const a = b.f >> 1, s = b.f & 1 ? 1 : -1; let u = b.u, v = b.v, prev = null; cx.strokeStyle = 'rgba(240,245,255,' + (1 - b.age * 2).toFixed(2) + ')'; cx.lineWidth = 2.5; cx.beginPath();
+      for (let k = 0; k <= 8; k++) { const q = onSide(a, s, u, v, 11 - k * 1.35), P0 = pj(q[0], q[1], q[2]); if (!P0) break; if (prev) cx.lineTo(P0.x, P0.y); else cx.moveTo(P0.x, P0.y); prev = 1; u += (Math.sin(b.seed + k * 7.1)) * 0.9; v += Math.cos(b.seed + k * 3.3) * 0.9; }
+      cx.stroke();
+      const g0 = onSide(a, s, b.u, b.v, 0), G0 = pj(g0[0], g0[1], g0[2]); if (G0) { const r = G0.scale * 8, gr = cx.createRadialGradient(G0.x, G0.y, 0, G0.x, G0.y, r); gr.addColorStop(0, 'rgba(235,240,255,' + (0.5 - b.age) + ')'); gr.addColorStop(1, 'rgba(235,240,255,0)'); cx.fillStyle = gr; cx.fillRect(G0.x - r, G0.y - r, r * 2, r * 2); }
+    }
+    for (const r of ripples) { const P0 = pj(r.c[0], r.c[1], r.c[2]); if (!P0) continue; cx.strokeStyle = 'rgba(220,240,255,' + (0.8 - r.age).toFixed(2) + ')'; cx.lineWidth = 2; cx.beginPath(); cx.ellipse(P0.x, P0.y, P0.scale * (0.2 + r.age * 0.7), P0.scale * (0.1 + r.age * 0.35), 0, 0, Math.PI * 2); cx.stroke(); }
+    for (const d of dusts) { const P0 = pj(d.p[0], d.p[1], d.p[2]); if (!P0) continue; const r = P0.scale * (0.3 + d.age * 0.8); cx.fillStyle = 'rgba(200,190,170,' + Math.max(0, 0.5 - d.age * 0.3).toFixed(2) + ')'; cx.beginPath(); cx.arc(P0.x, P0.y, r, 0, Math.PI * 2); cx.fill(); }
   }
   function drawFall(W, H) {
     const k = wx.fall;
@@ -3191,7 +3603,7 @@ body.day .pop{color:#0a8f3a}
   function sideSets() { return sideFauna; }
   function counts() { return { critters: critters.length, birds: birds.length, fish: fish.length, gas: gas.length, crew: crew.length, picks: picks.length, buddies: buddies.length, clouds: Math.min(clouds.length, wx.clouds * 1.5 | 0), fall: fall.length }; }
   function pickupsList() { return picks; }
-  CR.Life = { init, setLevel, update, draw, hit, strike, remove, pests, sideSets, setWeather, setCrew, counts, spawnPest, spawnPickup, pickups: pickupsList, removePickup, hitPickup, popChest, buddies: () => buddies };
+  CR.Life = { init, setLevel, update, draw, hit, strike, remove, pests, sideSets, setWeather, setCrew, counts, spawnPest, spawnPickup, ripple, caveDust, hitCloud, hitBird, hitCrew, hitStructure, poke, sideLife: () => sideLife, _dbg: () => ({ clouds, birds, crew, critters }), pickups: pickupsList, removePickup, hitPickup, popChest, buddies: () => buddies };
 })(window.CR = window.CR || {});
 
 /* ui.js */
@@ -3251,7 +3663,7 @@ body.day .pop{color:#0a8f3a}
   const TABS = ['crew', 'forge', 'skills', 'pets', 'journal'];
   const TITLES = { crew: 'Crew', forge: 'Forge', skills: 'Skills', pets: 'Companions', journal: 'Journal' };
   const BRANCH = { Mining: ['#ff9f0a', 'M'], Crew: ['#0a84ff', 'C'], Fortune: ['#30d158', 'F'], Combat: ['#ff453a', 'W'], Bond: ['#ff6fae', 'B'] };
-  let selSkill = null;
+  let selSkill = null, achFilter = 'next';
   let G = null, tab = null, sheetSig = '', updaters = [], buyAmt = 1, lastOfferSig = null, coreKind = '';
 
   function init(game) {
@@ -3320,10 +3732,11 @@ body.day .pop{color:#0a8f3a}
   function buildOffer() {
     const s = G.state, o = $('offer'), tm = Sim.pendingTame(s);
     if (!tm) { o.hidden = true; o.innerHTML = ''; return; }
-    const comp = Sim.compById[tm.id], owned = s.persist.comps[tm.id];
-    o.innerHTML = '<img class="px" alt="' + esc(comp.name) + '" src="' + Art.companion(comp) + '"><span style="font-weight:600">' + (owned ? '+1' : esc(comp.name)) + '</span><button class="get">' + SH + fmt(Sim.tameCost(s)) + '</button><button class="x" aria-label="Ignore">' + ic('x') + '</button>';
+    const comp = Sim.compById[tm.id], owned = s.persist.comps[tm.id], vr = CR.Content.VARIANTS.find(v => v.id === tm.variant) || {}, rar = CR.Content.COMP_RARITY[tm.id] || 'common';
+    o.style.boxShadow = '0 0 0 2px #' + CR.Content.RARITY[rar].color + ', 0 8px 30px rgba(0,0,0,.4)';
+    o.innerHTML = '<img class="px" alt="' + esc(comp.name) + '" src="' + Art.companion(comp, tm.variant) + '"><span style="font-weight:600">' + (vr.name ? esc(vr.name) + ' ' : '') + esc(comp.name) + '<br><span class="s" style="font-size:11px;text-transform:capitalize">' + rar + (owned ? ' · +1 level' : '') + '</span></span><button class="get">' + SH + fmt(Sim.tameCost(s)) + '</button><button class="x" aria-label="Ignore">' + ic('x') + '</button>';
     o.hidden = false;
-    o.querySelector('.get').addEventListener('click', () => { const r = Sim.tame(s, true); if (r) { Art.audio.play('gem'); G.haptic(25); toast(r === 'new' ? comp.name + ' joined' : comp.name + ' +1', Art.companion(comp)); G.changed(); } });
+    o.querySelector('.get').addEventListener('click', () => { const r = Sim.tame(s, true); if (r) { Art.audio.play('gem'); G.haptic(25); toast(r === 'new' ? comp.name + ' joined' : r === 'newlook' ? 'New look: ' + ((vr && vr.name) || '') + ' ' + comp.name : comp.name + ' +1', Art.companion(comp, tm.variant)); G.changed(); } });
     o.querySelector('.x').addEventListener('click', () => { Sim.tame(s, false); G.changed(); });
   }
 
@@ -3339,7 +3752,7 @@ body.day .pop{color:#0a8f3a}
   }
   function refreshSheet() {
     const s = G.state, lv = s.level;
-    const sig = tab + '|' + Sim.skillSpent(s) + '|' + Sim.playerLevel(s) + '|' + selSkill + '|' + Object.keys(s.meta.ach || {}).length + '|' + lv.i + '|' + lv.reroll + '|' + (s.run.voidCycle || 0) + '|' + lv.workers.map(n => n > 0 ? 1 : 0).join('') + '|' + Object.keys(s.persist.comps).length + '|' + s.persist.active.join(',') + '|' + s.persist.relics.length + '|' + s.persist.pick + '|' + buyAmt + '|' + s.meta.quests.day + s.meta.quests.list.map(q => q.claimed ? 1 : 0).join('') + '|' + s.meta.trackClaimed + '|' + G.albumCount() + '|' + (s.persist.eggs || []).length;
+    const sig = tab + '|' + Sim.skillSpent(s) + '|' + Sim.playerLevel(s) + '|' + selSkill + '|' + Object.keys(s.meta.ach || {}).length + '|' + lv.i + '|' + lv.reroll + '|' + (s.run.voidCycle || 0) + '|' + lv.workers.map(n => n > 0 ? 1 : 0).join('') + '|' + Object.keys(s.persist.comps).length + '|' + s.persist.active.join(',') + '|' + s.persist.relics.length + '|' + s.persist.pick + '|' + buyAmt + '|' + s.meta.quests.day + s.meta.quests.list.map(q => q.claimed ? 1 : 0).join('') + '|' + s.meta.trackClaimed + '|' + '|' + (s.persist.eggs || []).length;
     if (sig !== sheetSig) {
       sheetSig = sig; updaters = [];
       const body = $('sheetBody'); const keep = body.scrollTop;
@@ -3413,7 +3826,7 @@ body.day .pop{color:#0a8f3a}
       const grid = el('<div class="tiles"></div>'); body.appendChild(grid);
       owned.sort((a, b) => (p.active.includes(b) - p.active.includes(a)) || (p.comps[b] - p.comps[a])).forEach(id => {
         const c = Sim.compById[id], isOn = p.active.includes(id);
-        const t = el('<div class="tile' + (isOn ? ' on' : '') + '"><span class="lv"></span><button data-k="eq' + id + '" aria-label="' + (isOn ? 'Unequip ' : 'Equip ') + esc(c.name) + '"><img class="px" alt="" src="' + Art.companion(c) + '"></button><div style="font-weight:600;font-size:13px">' + esc(c.name) + '</div><div class="s fx"></div><div class="qk"></div><button class="get" style="min-width:0;width:100%" data-k="lv' + id + '"></button></div>');
+        const t = el('<div class="tile' + (isOn ? ' on' : '') + '"><span class="lv"></span><button data-k="eq' + id + '" aria-label="' + (isOn ? 'Unequip ' : 'Equip ') + esc(c.name) + '"><img class="px" alt="" src="' + Art.companion(c) + '"></button><div style="font-weight:600;font-size:13px">' + esc(c.name) + '</div><div class="s fx"></div><div class="vdots">' + CR.Content.VARIANTS.map(v => '<i title="' + esc(v.name || 'Normal') + '" style="background:' + (((p.variants || {})[id] || []).includes(v.id) ? '#' + (v.tint || 'b0b0b8') : 'transparent') + '"></i>').join('') + '</div><div class="qk"></div><button class="get" style="min-width:0;width:100%" data-k="lv' + id + '"></button></div>');
         const q = Sim.quirkOf(s, id); if (q) t.querySelector('.qk').innerHTML = '<b>' + esc(q.name) + '</b><span class="up">▲ ' + esc(pct(q.bv, q.bs)) + '</span><span class="dn">▼ ' + esc(pct(q.nv, q.ns)) + '</span>';
         const [eq, up] = t.querySelectorAll('button');
         on(eq, () => { if (!Sim.setActive(s, id, !isOn)) toast('Slots full'); else G.haptic(6); });
@@ -3445,18 +3858,26 @@ body.day .pop{color:#0a8f3a}
       updaters.push(() => { const t = Sim.trackTier(s); tr.querySelector('.tt').textContent = t; const a = Sim.trackNeed(t), b2 = Sim.trackNeed(t + 1); tr.querySelector('.prog i').style.width = t >= Sim.TRACK_TIERS ? '100%' : Math.max(0, Math.min(100, (m.xp - a) / (b2 - a) * 100)) + '%'; tr.querySelector('.tx').textContent = t >= Sim.TRACK_TIERS ? 'Complete' : fmt(m.xp) + ' / ' + fmt(b2) + ' XP'; tb.disabled = m.trackClaimed >= t; tb.textContent = m.trackClaimed < t ? 'Claim' : '—'; });
       body.appendChild(tr);
       const A = CR.Content.ACHIEVEMENTS, got = s.meta.ach || {};
+      const segs = el('<div class="seg achseg">' + [['next', 'Next up'], ['done', 'Earned'], ['all', 'All']].map(([v, l]) => '<button data-af="' + v + '" class="' + (achFilter === v ? 'on' : '') + '">' + l + '</button>').join('') + '</div>');
       sec(body, 'Achievements', el('<span>' + A.filter(a => got[a.id]).length + '/' + A.length + '</span>'));
+      body.appendChild(segs); segs.querySelectorAll('button').forEach(b => b.addEventListener('click', (e) => { e.stopPropagation(); achFilter = b.dataset.af; sheetSig = ''; refreshSheet(); }));
       const alist = el('<div class="list"></div>'); body.appendChild(alist);
-      A.slice().sort((a, b) => (!!got[a.id] - !!got[b.id]) || (Sim.achValue(s, b.stat) / b.goal - Sim.achValue(s, a.stat) / a.goal)).forEach(a => {
-        const row = el('<div class="row ach-row' + (got[a.id] ? ' done' : '') + '"><div class="ico" style="font-weight:900;color:' + (got[a.id] ? 'var(--gold)' : 'var(--tert)') + '">★</div><div class="m"><div class="n">' + esc(a.name) + '</div><div class="s">' + esc(a.desc) + '</div><div class="prog"><i></i></div></div><span class="s" style="white-space:nowrap">' + EM + fmt(a.gems) + '</span></div>');
+      const pr = (a) => Math.min(1, Sim.achValue(s, a.stat) / a.goal);
+      let shown = achFilter === 'done' ? A.filter(a => got[a.id]) : achFilter === 'next' ? A.filter(a => !got[a.id]).sort((a, b) => pr(b) - pr(a)).slice(0, 15) : A.slice().sort((a, b) => (!!got[b.id] - !!got[a.id]));
+      const icons = [];
+      shown.forEach(a => {
+        const row = el('<div class="row ach-row' + (got[a.id] ? ' done' : '') + '"><img class="px achi" alt="" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><div class="m"><div class="n">' + esc(a.name) + '</div><div class="s">' + esc(a.desc) + '</div><div class="prog"><i></i></div></div><span class="s" style="white-space:nowrap;text-align:right">' + EM + fmt(a.gems) + '<br>' + fmt(a.xp || 0) + ' XP</span></div>');
+        icons.push([row.querySelector('img'), a]);
         updaters.push(() => { row.querySelector('.prog i').style.width = Math.max(0, Math.min(100, Sim.achValue(s, a.stat) / a.goal * 100)) + '%'; });
         alist.appendChild(row);
       });
+      // icons draw a few at a time, so opening the Journal never stutters
+      const drawIcons = () => { const t0 = performance.now(); while (icons.length && performance.now() - t0 < 6) { const [im, a] = icons.shift(); im.src = Art.ach(a); } if (icons.length) requestAnimationFrame(drawIcons); }; requestAnimationFrame(drawIcons);
       const eggs = s.persist.eggs || [];
       sec(body, 'Curios', el('<span>' + eggs.length + '/' + CR.Content.EGGS.length + '</span>'));
       const cl = el('<div class="curios"></div>'); body.appendChild(cl);
       CR.Content.EGGS.forEach(e => { const has = eggs.includes(e.id); cl.appendChild(el('<div class="cur' + (has ? ' has' : '') + '" title="' + esc(has ? e.desc : 'Hidden somewhere in the realms') + '"><i style="background:#' + (has ? e.color : '444') + '"></i><span>' + esc(has ? e.name : '???') + '</span>' + (has ? '<em>' + esc(Object.keys(e.bonus).map(k => pct(e.bonus[k], k)).join(' ')) + '</em>' : '') + '</div>')); });
-      const al = G.album();
+      const al = [];
       if (al.length) {
         sec(body, 'Memories', el('<span>' + al.length + '</span>'));
         const grid = el('<div class="album"></div>');
@@ -3470,45 +3891,53 @@ body.day .pop{color:#0a8f3a}
   const fxText = (node, r) => Object.keys(node.fx).map(k => { const v = node.fx[k] * r; return (FXN[k] || k) + ' ' + (v < 1 || FXP[k] ? '+' + Math.round(v * 100) + '%' : '+' + v); }).join(', ');
   const FXN = { swing: 'Swing speed', luck: 'Crit', area: 'Extra break', lucky: 'Lucky blocks', streak: 'Streak cap', vein: 'Vein miner', crewRate: 'Crew rate', auto: 'Crew damage', discount: 'Crew cost', startCrew: 'Free Villajars', milestone: 'Milestones', yield: 'Shards', emerald: 'Gems', oreValue: 'Ore value', petMult: 'Petting', pestMult: 'Pest loot', gateGems: 'World gems', atk: 'Attack', hp: 'Health', weak: 'Weak hit', parry: 'Parry window', revive: 'Revive', compPower: 'Companions', tameDisc: 'Tame cost', slots: 'Slots' };
   const FXP = { streak: 1, weak: 1, milestone: 1 };
+  // The skill cloud: nodes on a grid; lines join neighbors. Any node next to a learned node can be learned.
+  const BRC = { Core: '#ffffff', Mining: '#ff9f0a', Crew: '#0a84ff', Fortune: '#30d158', Combat: '#ff453a', Bond: '#ff6fae', Mixed: '#bf5af2' };
+  let cloudScroll = null;
   PANELS.skills = function (body) {
     const s = G.state, sk = s.persist.skills || {}, L = Sim.playerLevel(s), pts = Sim.skillPoints(s);
     const x0 = Sim.xpForLevel(L), x1 = Sim.xpForLevel(L + 1);
     const head = el('<div class="list"><div class="row"><div class="ico" style="font-weight:900;font-size:20px;color:var(--gold)">' + L + '</div><div class="m"><div class="n">Level ' + L + '</div><div class="xpbar" style="margin-top:6px"><i></i></div><div class="s xt" style="margin-top:4px"></div></div><span class="pill" style="height:30px;background:' + (pts ? 'var(--gold);color:#000' : 'var(--glass2)') + '">' + pts + ' pt' + (pts === 1 ? '' : 's') + '</span></div></div>');
     body.appendChild(head);
-    updaters.push(() => { const xp = s.persist.xp || 0; head.querySelector('.xpbar i').style.width = Math.max(0, Math.min(100, (xp - x0) / (x1 - x0) * 100)) + '%'; head.querySelector('.xt').textContent = fmt(xp - x0) + ' / ' + fmt(x1 - x0) + ' XP · every block counts'; });
-    const tree = el('<div class="tree" role="group" aria-label="Skill tree"></div>'); body.appendChild(tree);
-    const nodes = CR.Content.SKILLS;
-    for (const br of Object.keys(BRANCH)) {
-      const [col, gl] = BRANCH[br];
-      const c = el('<div class="col" style="--bc:' + col + '"><div class="bh">' + esc(br) + '</div><i class="fill"></i></div>');
-      const mine = nodes.filter(n => n.branch === br).sort((a, b) => a.row - b.row);
-      let lastLit = -1;
-      mine.forEach((n, j) => {
-        const r = sk[n.id] || 0, can = Sim.canBuySkill(s, n.id), circ = 2 * Math.PI * 23;
-        if (r > 0) lastLit = j;
-        const b = el('<button class="node' + (r >= n.max ? ' max' : r ? ' has' : can ? ' can' : '') + (selSkill === n.id ? ' sel' : '') + '" data-k="sk' + n.id + '" aria-label="' + esc(n.name) + ', ' + r + ' of ' + n.max + '"><svg class="r" viewBox="0 0 52 52"><circle cx="26" cy="26" r="23" stroke="' + col + '" stroke-opacity="' + (r ? 1 : 0) + '" stroke-dasharray="' + circ + '" stroke-dashoffset="' + (circ * (1 - r / n.max)) + '"/></svg><span class="gl">' + gl + (n.row + 1) + '</span><span class="rk">' + r + '/' + n.max + '</span></button>');
-        b.addEventListener('click', (e) => { e.stopPropagation(); selSkill = selSkill === n.id ? null : n.id; Art.audio.play('tap'); refreshSheet(); });
-        c.appendChild(b);
-      });
-      tree.appendChild(c);
-      requestAnimationFrame(() => { const f = c.querySelector('.fill'), btns = c.querySelectorAll('.node'); if (lastLit >= 0 && btns[lastLit]) f.style.height = (btns[lastLit].offsetTop + 26 - 30) + 'px'; else f.style.height = '0'; });
+    updaters.push(() => { const xp = s.persist.xp || 0; head.querySelector('.xpbar i').style.width = Math.max(0, Math.min(100, (xp - x0) / (x1 - x0) * 100)) + '%'; head.querySelector('.xt').textContent = fmt(Math.max(0, xp - x0)) + ' / ' + fmt(x1 - x0) + ' XP'; });
+    const N = CR.Content.SKILLS, CELL = 66;
+    const minX = Math.min(...N.map(n => n.x)), maxX = Math.max(...N.map(n => n.x)), minY = Math.min(...N.map(n => n.y)), maxY = Math.max(...N.map(n => n.y));
+    const Wd = (maxX - minX + 1) * CELL, Ht = (maxY - minY + 1) * CELL, px = (n) => (n.x - minX) * CELL + CELL / 2, py = (n) => (n.y - minY) * CELL + CELL / 2;
+    const wrap = el('<div class="cloudwrap" role="group" aria-label="Skill cloud"><div class="cloud" style="width:' + Wd + 'px;height:' + Ht + 'px"><svg width="' + Wd + '" height="' + Ht + '"></svg></div></div>');
+    const cl = wrap.querySelector('.cloud'), svg = wrap.querySelector('svg');
+    let lines = '';
+    for (const n of N) for (const m of Sim.skillNeighbors(n)) if (m.id > n.id) { const on = (sk[n.id] || 0) > 0 && (sk[m.id] || 0) > 0, half = ((sk[n.id] || 0) > 0) !== ((sk[m.id] || 0) > 0); lines += '<line x1="' + px(n) + '" y1="' + py(n) + '" x2="' + px(m) + '" y2="' + py(m) + '" class="' + (on ? 'on' : half ? 'half' : '') + '"/>'; }
+    svg.innerHTML = lines;
+    for (const n of N) {
+      const r = sk[n.id] || 0, can = Sim.canBuySkill(s, n.id), col = BRC[n.branch] || '#fff', circ = 2 * Math.PI * 21;
+      const b = el('<button class="node' + (n.kind === 'key' ? ' key' : '') + (r >= n.max ? ' max' : r ? ' has' : can ? ' can' : '') + (selSkill === n.id ? ' sel' : '') + '" data-k="sk' + n.id + '" style="left:' + (px(n) - 24) + 'px;top:' + (py(n) - 24) + 'px;--bc:' + col + '" aria-label="' + esc(n.name) + ', ' + r + ' of ' + n.max + '"><svg class="r" viewBox="0 0 48 48"><circle cx="24" cy="24" r="21" stroke="' + col + '" stroke-opacity="' + (r ? 1 : 0) + '" stroke-dasharray="' + circ + '" stroke-dashoffset="' + (circ * (1 - r / n.max)) + '"/></svg><span class="gl">' + esc(n.name.split(' ').map(w => w[0]).join('').slice(0, 2)) + '</span>' + (n.max > 1 ? '<span class="rk">' + r + '/' + n.max + '</span>' : '') + '</button>');
+      b.addEventListener('click', (e) => { e.stopPropagation(); selSkill = selSkill === n.id ? null : n.id; cloudScroll = [wrap.scrollLeft, wrap.scrollTop]; Art.audio.play('tap'); refreshSheet(); });
+      cl.appendChild(b);
     }
+    const slot = el('<div class="skslot"></div>'); body.appendChild(slot); body.appendChild(wrap);
+    const root = N.find(n => n.id === 'root') || N[0];
+    requestAnimationFrame(() => { if (cloudScroll) { wrap.scrollLeft = cloudScroll[0]; wrap.scrollTop = cloudScroll[1]; } else { wrap.scrollLeft = px(root) - wrap.clientWidth / 2; wrap.scrollTop = py(root) - wrap.clientHeight / 2; } const bd = $('sheetBody'), wr = wrap.getBoundingClientRect(), br = bd.getBoundingClientRect(); if (wr.bottom > br.bottom) bd.scrollTop += wr.bottom - br.bottom + 8; });
+    // drag the cloud to look around (mouse); touch scrolls natively
+    let dr = null; wrap.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && !e.target.closest('button')) dr = [e.clientX, e.clientY, wrap.scrollLeft, wrap.scrollTop]; });
+    wrap.addEventListener('pointermove', e => { if (dr) { wrap.scrollLeft = dr[2] - (e.clientX - dr[0]); wrap.scrollTop = dr[3] - (e.clientY - dr[1]); } });
+    window.addEventListener('pointerup', () => { dr = null; }, { once: true });
     const n = selSkill && Sim.skillById[selSkill];
     if (n) {
-      const r = sk[n.id] || 0, can = Sim.canBuySkill(s, n.id), missing = n.req.filter(q => !(sk[q] > 0)).map(q => Sim.skillById[q].name);
-      const d = el('<div class="list ndesc"><div class="row"><div class="m"><div class="n" style="color:' + BRANCH[n.branch][0] + '">' + esc(n.name) + ' <span class="s">' + r + '/' + n.max + '</span></div><div class="s">' + esc(n.desc) + '</div><div class="fxv" style="margin-top:4px">' + (r ? '<b>' + esc(fxText(n, r)) + '</b>' : 'Not learned') + (r < n.max ? '  →  <b>' + esc(fxText(n, r + 1)) + '</b>' : '') + '</div>' + (missing.length ? '<div class="s" style="color:var(--red)">Needs ' + esc(missing.join(', ')) + '</div>' : '') + '</div><button class="get gold" data-k="learn"' + (can ? '' : ' disabled') + '>' + (r >= n.max ? 'Max' : 'Learn') + '</button></div></div>');
+      const r = sk[n.id] || 0, can = Sim.canBuySkill(s, n.id), near = Sim.skillNeighbors(n).filter(m => (sk[m.id] || 0) > 0).length;
+      const why = r >= n.max ? '' : !pts ? 'No points yet. Dig to level up.' : n.id !== 'root' && !near ? 'Learn a skill next to it first.' : '';
+      const d = el('<div class="list ndesc"><div class="row"><div class="m"><div class="n" style="color:' + (BRC[n.branch] || '#fff') + '">' + esc(n.name) + (n.kind === 'key' ? ' <span class="s">keystone</span>' : '') + ' <span class="s">' + r + '/' + n.max + '</span></div><div class="s">' + esc(n.desc) + '</div><div class="fxv" style="margin-top:4px">' + (r ? '<b>' + esc(fxText(n, r)) + '</b>' : 'Not learned') + (r < n.max ? '  →  <b>' + esc(fxText(n, r + 1)) + '</b>' : '') + '</div>' + (why ? '<div class="s" style="color:var(--red)">' + esc(why) + '</div>' : '') + '</div><button class="get gold" data-k="learn"' + (can ? '' : ' disabled') + '>' + (r >= n.max ? 'Max' : 'Learn') + '</button></div></div>');
       const lb = d.querySelector('button');
       lb.addEventListener('click', (e) => {
-        e.stopPropagation();
+        e.stopPropagation(); cloudScroll = [wrap.scrollLeft, wrap.scrollTop];
         if (!Sim.buySkill(s, n.id)) return;
         Art.audio.play('skill'); G.haptic([12, 30, 24]);
-        const rc = lb.getBoundingClientRect(); burst(rc.left + rc.width / 2, rc.top, BRANCH[n.branch][0], 16);
+        const rc = lb.getBoundingClientRect(); burst(rc.left + rc.width / 2, rc.top, BRC[n.branch] || '#fff', 16);
         G.changed(); refreshSheet();
         const nb = $('sheetBody').querySelector('[data-k="sk' + n.id + '"]'); if (nb) nb.classList.add('pop');
         if (n.id === 'c_start') G.state.level.workers[0] += n.fx.startCrew; // Veteran Crew helps this world at once
       });
-      body.appendChild(d);
-    } else body.appendChild(el('<div class="s" style="text-align:center;margin-top:10px">Tap a skill. Levels come from every block you and your crew dig.</div>'));
+      slot.appendChild(d);
+    } else slot.appendChild(el('<div class="s" style="text-align:center;margin:10px 0 0">Tap a skill. Start at the center, then grow in any direction. Gold rims are keystones: big effects with a cost.</div>'));
   };
   // ---------- running effects and the bag ----------
   function effects(list) {
@@ -3538,12 +3967,14 @@ body.day .pop{color:#0a8f3a}
     body.style.position = 'relative'; body.appendChild(n); setTimeout(() => n.remove(), 900);
   }
   function flashRow(row) { row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); }
+  const celebQ = [];
   function celebrate(big, line, img, onTap) {
+    if (isModal()) { if (celebQ.length < 4) celebQ.push([big, line, img]); return; } // wait until the window closes
     const box = $('lvlup'); box.classList.remove('out');
     box.innerHTML = '<div class="ray"></div><div class="card">' + (img ? '<img class="px" alt="" src="' + img + '" style="width:72px;height:72px">' : '') + '<div class="big' + (String(big).length > 4 ? ' long' : '') + '">' + esc(big) + '</div>' + (line ? '<div class="pt">' + esc(line) + '</div>' : '') + '</div>';
     box.hidden = false;
     const card = box.querySelector('.card');
-    card.addEventListener('click', () => { box.hidden = true; if (onTap) onTap(); });
+    void onTap; // display only: taps go through to the game (the Core and the result button stay usable)
     if (!G.state.meta.settings.reduceMotion) { burst(innerWidth / 2, innerHeight / 2, '#ffd60a', 28); shake(); }
     clearTimeout(box._t); box._t = setTimeout(() => { box.classList.add('out'); box._t = setTimeout(() => { box.hidden = true; }, 360); }, 2200);
   }
@@ -3552,12 +3983,12 @@ body.day .pop{color:#0a8f3a}
     Art.audio.play('levelup'); G.haptic([20, 40, 20, 40, 80]);
     $('lvl').classList.remove('bump'); void $('lvl').offsetWidth; $('lvl').classList.add('bump');
     if (G.ambient || isModal()) { toast('Level ' + to); return; }
-    celebrate(String(to), '+' + (to - from) + ' skill point' + (to - from > 1 ? 's' : '') + (points > to - from ? ' · ' + points + ' ready' : ''), null, () => openTab('skills'));
-    box.querySelector('.card').insertAdjacentHTML('afterbegin', '<div class="lab">LEVEL UP</div>');
+    celebrate(String(to), '+' + (to - from) + ' skill point' + (to - from > 1 ? 's' : '') + (points > to - from ? ' · ' + points + ' ready' : ''), null);
+    const cd = box.querySelector('.card'); if (cd && !box.hidden) cd.insertAdjacentHTML('afterbegin', '<div class="lab">LEVEL UP</div>');
   }
   function achievement(a) {
     Art.audio.play('achieve'); G.haptic([15, 30, 15]);
-    const t = el('<div class="toast ach"><span class="tro">★</span><span>' + esc(a.name) + '<span class="sub2">' + esc(a.desc) + ' · +' + fmt(a.gems) + ' gems</span></span></div>');
+    const t = el('<div class="toast ach"><img class="px" alt="" src="' + Art.ach(a) + '" style="width:34px;height:34px"><span>' + esc(a.name) + '<span class="sub2">' + esc(a.desc) + ' · +' + fmt(a.gems) + ' gems · +' + fmt(a.xp || 0) + ' XP</span></span></div>');
     const box = $('toasts'); box.appendChild(t); while (box.childElementCount > 2) box.firstElementChild.remove();
     setTimeout(() => t.remove(), 3600);
   }
@@ -3573,7 +4004,7 @@ body.day .pop{color:#0a8f3a}
     setTimeout(() => { const f = box.querySelector('[autofocus]') || box.querySelector('button:not([disabled])'); if (f) f.focus({ preventScroll: true }); box.scrollTop = 0; }, 30);
     return box;
   }
-  function closeModal() { if ($('modal').hidden) return; $('modal').hidden = true; document.body.classList.remove('modal-open'); $('modalBox').innerHTML = ''; const f = modalOnClose; modalOnClose = null; G.onPanel(); if (f) f(); }
+  function closeModal() { setTimeout(() => { const q = celebQ.splice(0); q.forEach(c => celebrate(c[0], c[1], c[2])); }, 350); if ($('modal').hidden) return; $('modal').hidden = true; document.body.classList.remove('modal-open'); $('modalBox').innerHTML = ''; const f = modalOnClose; modalOnClose = null; G.onPanel(); if (f) f(); }
   function isModal() { return !$('modal').hidden; }
   function confirmBox(title, text, okLabel, fn, danger) {
     const box = modal('<h2>' + esc(title) + '</h2><p class="lead">' + esc(text) + '</p><div class="acts"><button class="btn" id="mNo" autofocus>Cancel</button><button class="btn ' + (danger ? 'danger' : 'primary') + '" id="mOk">' + esc(okLabel) + '</button></div>');
@@ -3645,7 +4076,7 @@ body.day .pop{color:#0a8f3a}
     const seg = (attr, cur, label, opts) => '<div class="set"><span>' + label + '</span><div class="seg">' + opts.map(([v, l]) => '<button data-' + attr + '="' + v + '" class="' + (String(cur) === String(v) ? 'on' : '') + '">' + l + '</button>').join('') + '</div></div>';
     const box = modal('<h2>Settings</h2>'
       + '<div class="sec">Play</div><div class="list">' + seg('cm', set.combatMode, 'Combat', [['auto', 'Auto'], ['active', 'Active']]) + sw('spin', 'Spin') + sw('music', 'Music') + sw('sfx', 'Sounds') + sw('haptics', 'Haptics') + '</div>'
-      + '<div class="sec">Graphics</div><div class="list">' + seg('env', set.env || 'auto', 'Sky', [['auto', 'Auto'], ['day', 'Day'], ['night', 'Night']]) + seg('fps', set.fps, 'Frame rate', [[60, '60'], [120, '120'], [144, '144']]) + sw('shadows', 'Shadows') + sw('saver', 'Low power') + '</div>'
+      + '<div class="sec">Graphics</div><div class="list">' + seg('env', set.env || 'auto', 'Sky', [['auto', 'Auto'], ['day', 'Day'], ['night', 'Night']]) + seg('mw', set.menuWorld || 'pause', 'Menus', [['pause', 'Pause world'], ['live', 'Keep playing']]) + seg('fps', set.fps, 'Frame rate', [[60, '60'], [120, '120'], [144, '144']]) + sw('shadows', 'Shadows') + sw('saver', 'Low power') + '</div>'
       + '<div class="sec">Accessibility</div><div class="list">' + sw('reduceMotion', 'Reduce motion') + sw('contrast', 'High contrast') + seg('ts', set.textScale, 'Text', [[1, 'A'], [1.15, 'A+'], [1.3, 'A++']]) + '</div>'
       + '<div class="sec">World</div><div class="list"><div class="set"><span>Restart world</span><span><button class="lnk" id="rSame">Same</button> · <button class="lnk" id="rNew">New</button></span></div><div class="set"><input type="text" id="seedIn" placeholder="Seed" maxlength="40" style="max-width:55%"><button class="lnk danger" id="nRun">New run</button></div><div class="set"><span>Save code</span><span><button class="lnk" id="exp">Export</button> · <button class="lnk" id="imp">Import</button></span></div></div>'
       + '<div class="sec">Controls</div><div class="list"><div class="help">Tap or hold to dig. Swipe to turn. Pinch or scroll to zoom. Two fingers, right-drag or Shift-drag to pan. Double-tap empty space to fly in or out.<br>Keys: arrows turn · I J K L pan · + − zoom · 0 recenter · hold Space to dig · 1–5 panels · C Core · M ambient · Esc back.<br>Controller: left stick turns · right stick pans · stick click recenters · hold A to dig · B back · LB/RB panels · Y ambient.<br>Fights: swipe or ◀ ▶ / arrows / D-pad change lane · tap, Space or A strikes · Q or X dodges to safety. Pink orbs: strike them in your lane to parry.<br>Wallpaper: open in Lively Wallpaper with ?ambient=1.</div></div>'
@@ -3654,6 +4085,7 @@ body.day .pop{color:#0a8f3a}
     const segPick = (b) => b.parentElement.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
     box.querySelectorAll('[data-set]').forEach(b => b.onclick = () => { const k = b.dataset.set; set[k] = !set[k]; b.setAttribute('aria-checked', String(!!set[k])); G.applySettings(); G.changed(); });
     box.querySelectorAll('[data-cm]').forEach(b => b.onclick = () => { set.combatMode = b.dataset.cm; if (s.fight) s.fight.mode = set.combatMode; G.changed(); segPick(b); });
+    box.querySelectorAll('[data-mw]').forEach(b => b.onclick = () => { set.menuWorld = b.dataset.mw; G.applySettings(); G.changed(); segPick(b); });
     box.querySelectorAll('[data-env]').forEach(b => b.onclick = () => { set.env = b.dataset.env; G.applySettings(); G.changed(); segPick(b); });
     box.querySelectorAll('[data-fps]').forEach(b => b.onclick = () => { set.fps = +b.dataset.fps; G.changed(); segPick(b); });
     box.querySelectorAll('[data-ts]').forEach(b => b.onclick = () => { set.textScale = +b.dataset.ts; G.applySettings(); G.changed(); segPick(b); });
@@ -3766,12 +4198,8 @@ body.day .pop{color:#0a8f3a}
     setTimeout(() => t.remove(), 2600);
   }
   let hintEl = null;
-  function hint(text, icon) {
-    if (hintEl) { hintEl.remove(); hintEl = null; }
-    if (!text) return;
-    hintEl = el('<div class="hint glass">' + (icon ? ic(icon) : '') + '<span>' + esc(text) + '</span></div>'); document.body.appendChild(hintEl);
-    const mine = hintEl; setTimeout(() => { if (hintEl === mine) hint(null); }, 10000);
-  }
+  function hint() { if (hintEl) { hintEl.remove(); hintEl = null; } } // no tooltips
+
   function coreNudge() { const c = $('core'); c.classList.remove('nudge'); void c.offsetWidth; c.classList.add('nudge'); }
   function anyOverlay() { return isModal() || !$('fight').hidden || tab != null || !$('menu').hidden; }
   function topContainer() { if (isModal()) return $('modal'); if (!$('fight').hidden) return $('fight'); if (!$('menu').hidden) return $('menu'); if (tab) return $('sheet'); return null; }
@@ -3822,7 +4250,7 @@ body.day .pop{color:#0a8f3a}
     // press and hold digs (after 120 ms); a quick swipe turns the planet instead
     // Touch needs a longer hold than a mouse: fingers rest before a swipe, and that must not start digging.
     const hold = e.pointerType === 'mouse' ? 120 : 220;
-    if (ptrs.size === 1 && (e.pointerType !== 'mouse' || e.button === 0)) rec.mt = setTimeout(() => { if (!rec.moved && ptrs.get(e.pointerId) === rec) { rec.mineAt = performance.now(); rec.mx = rec.x; rec.my = rec.y; G.mineStart(rec.x, rec.y); } }, hold);
+    if (ptrs.size === 1 && (e.pointerType !== 'mouse' || e.button === 0)) rec.mt = setTimeout(() => { if (!rec.moved && ptrs.get(e.pointerId) === rec) { rec.mineAt = performance.now(); rec.mx = rec.x; rec.my = rec.y; G.mineStart(rec.x, rec.y, true); } }, hold);
     if (ptrs.size === 2) { for (const r of ptrs.values()) clearTimeout(r.mt); G.mineStop(); }
     if (ptrs.size === 2) { const [a, b] = [...ptrs.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); dist0 = cam().targetDist; mid0 = [(a.x + b.x) / 2, (a.y + b.y) / 2]; drag = 'pinch'; }
     G.interacted();
@@ -3992,7 +4420,7 @@ body.day .pop{color:#0a8f3a}
 (function (CR) {
   'use strict';
   const Sim = CR.Sim, Render = CR.Render, UI = CR.UI, Art = CR.Art;
-  const VERSION = '1.1.0';
+  const VERSION = '1.2.0';
   // The developer build keeps its own saves, so testing never touches the player's game.
   const NS = CR.DEV ? 'cuberealms.dev.' : 'cuberealms.';
   const KEY_A = NS + 'save.A', KEY_B = NS + 'save.B', KEY_ALBUM = NS + 'album';
@@ -4069,7 +4497,7 @@ body.day .pop{color:#0a8f3a}
     window.addEventListener('freeze', pause);
     window.addEventListener('resume', resume);
     if (G.readOnly) UI.modal('<h2>Newer save found</h2><p class="sub">' + (G.loadError || '') + ' This version will not overwrite it. Update the game file to continue that save.</p><div class="acts"><button class="btn go" id="ok">OK</button></div>').querySelector('#ok').onclick = UI.closeModal;
-    else if (first) { G.firstRun = true; UI.hint('Hold to dig', 'hand'); }
+    else if (first) { G.firstRun = false; }
     else UI.offlineModal(off);
     if (!store()) UI.toast('This browser blocks storage. Progress will not save. Export a save code from Settings.');
     if (new URLSearchParams(location.search).get('ambient') === '1') setAmbient(true);
@@ -4089,6 +4517,7 @@ body.day .pop{color:#0a8f3a}
     document.documentElement.style.setProperty('--ts', set.textScale);
     document.body.classList.toggle('contrast', !!set.contrast);
     document.body.classList.toggle('calm', !!set.reduceMotion);
+    document.body.classList.toggle('live-under', set.menuWorld === 'live'); // a live world under glass: no blur, so no lag
     CR.Audio.setMusic(set.music !== false); CR.Audio.setSfx(set.sfx !== false);
     Render.setSkyOverride(set.env === 'day' || set.env === 'night' ? set.env : null); syncSky();
     applyAura();
@@ -4138,6 +4567,7 @@ body.day .pop{color:#0a8f3a}
     const padOn = CR.Input.pollPad(dt, now);
     const keyOn = CR.Input.heldKeys(dt);
     G.overlay = UI.anyOverlay() && !s.fight;
+    const live = G.overlay && set.menuWorld === 'live';
     if (G.mine) mineTick(dt);
     const spin = set.spin && !set.reduceMotion && !s.fight && !G.overlay && !G.mine && !(now - (G.lastDrag || 0) < 1500);
     if (G.flingV && (Math.abs(G.flingV[0]) + Math.abs(G.flingV[1]) > 1e-4)) { Render.rotate(G.flingV[0], G.flingV[1]); G.flingV = G.flingV.map(v => v * Math.pow(0.04, dt)); }
@@ -4146,11 +4576,11 @@ body.day .pop{color:#0a8f3a}
     const dpr = G.ambient || set.saver ? 1 : 1.5;
     easeWeather(dt);
     // Under a panel or modal the scene is static, so the glass blur behind it stays cached (no stutter).
-    const frozen = G.overlay && !G.sceneDirty && !Render.animating() && !G.flingV;
+    const frozen = G.overlay && !live && !G.sceneDirty && !Render.animating() && !G.flingV;
     if (!frozen) {
       const t0 = performance.now();
       Render.resize(dpr);
-      if (!s.fight && !G.overlay) CR.Life.update(s, dt, { ambient: G.ambient, calm: set.reduceMotion });
+      if (!s.fight && (!G.overlay || live)) CR.Life.update(s, dt, { ambient: G.ambient, calm: set.reduceMotion });
       if (!s.fight) CR.Life.draw(s, Math.min(window.devicePixelRatio || 1, dpr));
       const busy = now - G.lastInteract < 1500;
       Render.draw(s, now, { shadows: set.shadows !== false && !set.saver, shadowSize: 1024, shadowHz: busy ? 30 : 15, budget: 6 });
@@ -4165,6 +4595,9 @@ body.day .pop{color:#0a8f3a}
     const now = performance.now(), s = G.state;
     let dt = (now - G.lastSim) / 1000; G.lastSim = now;
     if (!(dt > 0)) return;
+    // Settings > Menus: 'pause' holds the world still while a panel or window is open; 'live' keeps it playing.
+    G.paused = !s.fight && UI.anyOverlay() && s.meta.settings.menuWorld !== 'live';
+    if (G.paused) { s.lastSeen = Date.now(); UI.update(); return; }
     if (s.fight) {
       Sim.fightTick(s, Math.min(dt, 0.5));
       const evs = s.fight.events.splice(0); UI.fightEvents(evs); UI.fightUpdate();
@@ -4178,28 +4611,28 @@ body.day .pop{color:#0a8f3a}
       crewSites();
     }
     progressCheck(); arcadeTick(now); lootEvents();
-    if (now - (G.wxAt || 0) > 5000) syncWeather();
+    if (now - (G.wxAt || 0) > 4000) syncWeather();
     s.lastSeen = Date.now();
     if (G.simPeriodNow !== simPeriod()) startSim();
     if (!G.ambient) UI.update();
     else if ((G.ambTick = (G.ambTick || 0) + 1) % 30 === 0) UI.update();
     if (now - G.saveAt > 30000) save('auto');
     if (now - G.dayAt > 60000) { G.dayAt = now; const ch = Sim.daily(s, dayKey()); if (ch === 'newday') UI.toast('🔥 ' + s.meta.streak); }
-    if (G.swipeHintAt && now > G.swipeHintAt) { G.swipeHintAt = 0; if (!G.lastDrag) { UI.hint('Swipe to turn', 'hand'); setTimeout(() => UI.hint(null), 3500); } }
     if (now - (G.skyAt || 0) > 60000) syncSky();
   }
   // Crew digs advance a pointer through the dig order; only the chunks around those blocks rebuild.
   function markRange(p0) {
     const s = G.state, lv = s.level, w = Sim.world(s), p1 = Math.min(lv.ptr + 1, w.order.length);
-    if (p1 - p0 > 3000) { Render.markDirty(); return; }
+    if (p1 - p0 > 3000) { Render.markDirty(); Render.syncCaves(s); caveCheck(); return; }
     for (let j = p0; j < p1; j++) if (lv.dug[w.order[j]]) Render.markBlock(s, w.order[j]);
+    caveCheck();
   }
   // The crew works the next blocks in the dig order. Cracks grow on them as they near their turn,
   // and small crew figures stand on them and swing.
   function crewSites() {
     const s = G.state, lv = s.level, w = Sim.world(s), st = Sim.stats(s);
     if (!(st.autoDps > 0) || !(st.crewBreak > 0)) { Render.setCrewCracks(s, []); CR.Life.setCrew(s, [], []); return; }
-    const N = Math.max(1, Math.min(6, Math.ceil(st.crewBreak * 0.6))), sites = [];
+    const total = lv.workers.reduce((a, b) => a + b, 0), N = Math.max(1, Math.min(8, Math.ceil(Math.sqrt(total)) + 2)), sites = [];
     for (let j = lv.ptr; j < w.order.length && sites.length < N; j++) { const i = w.order[j]; if (!lv.dug[i]) sites.push(i); }
     const p = sites.length ? (lv.hurt[sites[0]] || 0) : 0;
     Render.setCrewCracks(s, sites.map((i, k) => [i, Math.max(0.06, Math.min(0.98, (N - k - 1 + p) / N))]));
@@ -4227,7 +4660,7 @@ body.day .pop{color:#0a8f3a}
   }
   function pickWeighted(list) { let t = 0; for (const x of list) t += x.weight || 1; let v = Math.random() * t; for (const x of list) { v -= x.weight || 1; if (v <= 0) return x; } return list[0]; }
   G.takePickup = (p, x, y) => {
-    const s = G.state, d = p.def; CR.Life.removePickup(p);
+    const s = G.state, d = p.def; CR.Life.removePickup(p); s.stats.pickups++;
     Art.audio.play('levelup'); G.haptic([15, 25, 40]); UI.burst(x, y, '#' + d.color, 22);
     if (d.blast) { // TNT: break a cube around the ground under it
       const S = s.level.S, c = p.ground; let n = 0; const cx = c % S, cy = Math.floor(c / S) % S, cz = Math.floor(c / (S * S)), w = Sim.world(s);
@@ -4240,7 +4673,7 @@ body.day .pop{color:#0a8f3a}
     else { addEffect(d); UI.floatNum(x, y - 30, d.name, 'crit'); }
     UI.toast(d.name + ' · ' + d.text); G.changed(); G.requestRender();
   };
-  G.useItem = (id) => { const def = Sim.useItem(G.state, id); if (!def) return; addEffect(def); Art.audio.play('gem'); G.haptic([10, 30]); UI.toast(def.name + ' · ' + def.text); G.changed(); };
+  G.useItem = (id) => { const def = Sim.useItem(G.state, id); if (!def) return; G.state.stats.items++; addEffect(def); Art.audio.play('gem'); G.haptic([10, 30]); UI.toast(def.name + ' · ' + def.text); G.changed(); };
   // Chests and eggs open when their block breaks: a chest pops up at the spot, then the rewards fly in.
   function lootEvents() {
     const s = G.state;
@@ -4269,33 +4702,47 @@ body.day .pop{color:#0a8f3a}
     for (const a of got) UI.achievement(a);
     if (got.length) G.changed();
   }
-  // ---------- weather: a new sky every few minutes, the same for everyone on this world and time slot ----------
-  function weatherFor(s, slot) {
-    const b = Sim.biomeById[s.level.bid], list = C.WEATHER.tiers[b.tier] || ['clear'];
-    const id = list[Sim.hashStr(s.level.seed + ':wx:' + slot)[0] % list.length];
-    return Object.assign({ id }, C.WEATHER.types[id] || C.WEATHER.types.clear);
+  // ---------- weather: every face rolls its own weather every few minutes, from its biome's weighted list ----------
+  function wxList(b) { const W = C.WEATHER, env = C.BIOME_ENV[b.id]; return (env && W.env[env]) || W.biomes[b.id] || W.tiers[b.tier] || [['clear', 1]]; }
+  function weatherFor(s, slot, face) {
+    const b = Sim.biomeById[s.level.bid], list = wxList(b).filter(x => x[1] > 0 && C.WEATHER.types[x[0]]);
+    let tot = 0; for (const x of list) tot += x[1];
+    let v = (Sim.hashStr(s.level.seed + ':wx:' + slot + ':' + face)[0] % 100000) / 100000 * tot, id = list[0][0];
+    for (const x of list) { v -= x[1]; if (v <= 0) { id = x[0]; break; } }
+    return Object.assign({ id }, C.WEATHER.types[id]);
   }
+  function hexRgb(hx) { const v = parseInt(hx, 16); return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255]; }
   function syncWeather(force) {
     const s = G.state; G.wxAt = performance.now();
     const slot = Math.floor(Date.now() / (C.GAME.weatherMinutes * 60000));
     const key = s.level.seed + ':' + slot + ':' + (G.wxOverride || '');
-    if (!force && key === G.wxKey) return;
-    G.wxKey = key;
-    const wx = G.wxOverride ? Object.assign({ id: G.wxOverride }, C.WEATHER.types[G.wxOverride]) : weatherFor(s, slot);
-    const first = !G.wxNow; G.wxNow = wx;
-    const ft = wx.fogTint || (wx.cloudTint || 'c8d0e0'), fv = parseInt(ft, 16);
-    G.wxTarget = { dim: wx.dim, fog: wx.fog, fogc: [((fv >> 16) & 255) / 255, ((fv >> 8) & 255) / 255, (fv & 255) / 255] };
-    if (first || force) G.wxCur = { dim: wx.dim, fog: wx.fog, fogc: G.wxTarget.fogc.slice() };
-    CR.Life.setWeather(wx); CR.Audio.setAmbience(wx.id);
-    document.body.classList.toggle('aurora', !!wx.aurora);
-    document.body.dataset.wx = wx.id;
-    applyAura(); Render.setWeather(G.wxCur);
+    if (force || key !== G.wxKey) {
+      G.wxKey = key;
+      const b = Sim.biomeById[s.level.bid], env = C.ENV[C.BIOME_ENV[b.id]];
+      G.wxFaces = [0, 1, 2, 3, 4, 5].map(f => G.wxOverride ? Object.assign({ id: G.wxOverride }, C.WEATHER.types[G.wxOverride]) : weatherFor(s, slot, f));
+      G.wxTargets = G.wxFaces.map(w => {
+        const fogc = hexRgb(w.fogTint || (env && env.fogc) || w.cloudTint || 'c8d0e0');
+        return { dim: w.dim, fog: Math.min(0.9, w.fog + (env ? env.fog : 0)), fogc, caust: env && env.swim ? 0.9 : 0 };
+      });
+      if (!G.wxCur || force) G.wxCur = G.wxTargets.map(t => ({ dim: t.dim, fog: t.fog, fogc: t.fogc.slice(), caust: t.caust }));
+      CR.Life.setWeather(G.wxFaces, env || null);
+      Render.setFaceWeather(G.wxCur);
+    }
+    // the face toward you sets the sound bed, the aurora and the record of weathers seen
+    const vd = Render.viewDir(); let a = 0; for (let k = 1; k < 3; k++) if (Math.abs(vd[k]) > Math.abs(vd[a])) a = k;
+    const front = G.wxFaces[a * 2 + (vd[a] > 0 ? 1 : 0)]; G.wxNow = front;
+    CR.Audio.setAmbience(front.id);
+    document.body.classList.toggle('aurora', !!front.aurora); document.body.dataset.wx = front.id;
+    document.body.dataset.env = C.BIOME_ENV[Sim.biomeById[s.level.bid].id] || '';
+    const day = Render.sky().day ? 'day' : 'night';
+    if (!G.ambient && !G.overlay) { Sim.see(s, 'wx', front.id); Sim.see(s, 'wxt', front.id + ':' + day); Sim.see(s, 'time', day); }
+    applyAura();
   }
   G.syncWeather = syncWeather;
-  function easeWeather(dt) { // eight-second blend between skies
-    const c = G.wxCur, t = G.wxTarget; if (!c || !t) return;
+  function easeWeather(dt) { // eight-second blend between skies, face by face
+    const C0 = G.wxCur, T0 = G.wxTargets; if (!C0 || !T0) return;
     const k = Math.min(1, dt / 8 * 3);
-    c.dim += (t.dim - c.dim) * k; c.fog += (t.fog - c.fog) * k; for (let i = 0; i < 3; i++) c.fogc[i] += (t.fogc[i] - c.fogc[i]) * k;
+    for (let f = 0; f < 6; f++) { const c = C0[f], t = T0[f]; c.dim += (t.dim - c.dim) * k; c.fog += (t.fog - c.fog) * k; c.caust += (t.caust - c.caust) * k; for (let i = 0; i < 3; i++) c.fogc[i] += (t.fogc[i] - c.fogc[i]) * k; }
   }
   function pause() {
     if (!G.visible) return;
@@ -4317,23 +4764,26 @@ body.day .pop{color:#0a8f3a}
   // ---------- actions ----------
   G.changed = () => { UI.update(); G.sceneDirty = true; clearTimeout(G.saveDeb); G.saveDeb = setTimeout(() => { if (window.requestIdleCallback) requestIdleCallback(() => save('change'), { timeout: 3000 }); else save('change'); }, 1500); };
   G.onPanel = (open) => { G.panelOpen = UI.anyOverlay(); };
-  G.haptic = (ms) => { if (G.state.meta.settings.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch (e) { /* optional */ } };
+  // vibration only after the first touch (browsers block it before), and only when Haptics is on
+  G.haptic = (ms) => { const ua = navigator.userActivation; if (ua && !ua.hasBeenActive) return; if (G.state.meta.settings.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch (e) { /* optional */ } };
   // ---------- mining: hold to swing (4 swings per second), cracks grow, the block breaks ----------
   const swingT = () => 1 / Sim.stats(G.state).swingRate;
-  G.mineStart = (x, y) => { if (G.state.fight) return; const pk = CR.Life.hitPickup(x, y); if (pk) { G.takePickup(pk, x, y); return; } G.mine = { x, y, t: 0 }; swing(); G.interacted(); };
+  G.mineStart = (x, y, held) => { if (G.state.fight) return; const pk = CR.Life.hitPickup(x, y); if (pk) { G.takePickup(pk, x, y); return; } if (!CR.Life.hit(x, y) && touchWorld(x, y)) return; G.mine = { x, y, t: 0, held: !!held }; swing(); G.interacted(); };
   G.mineMove = (x, y) => { if (G.mine) { G.mine.x = x; G.mine.y = y; } };
   G.mineStop = () => { if (G.mine) { G.mine = null; Render.setCrack(G.state, null); G.sceneDirty = true; } };
   function mineTick(dt) { const T = swingT(); G.mine.t += dt; while (G.mine && G.mine.t >= T) { G.mine.t -= T; swing(); } }
   function swing() {
     const s = G.state, m = G.mine; if (!m) return;
-    if (G.firstRun) { G.firstRun = false; UI.hint(null); G.swipeHintAt = performance.now() + 4000; }
     const c = CR.Life.hit(m.x, m.y);
     // the first swing of a hold may pet a creature; pests take a hit on every swing; otherwise dig what is under it
     if (c && (c.kind === 'pest' || !m.swung)) { m.swung = true; creatureTap(c, m.x, m.y); return; }
     m.swung = true;
-    const idx = Render.pick(s, m.x, m.y);
+    const hitOut = {};
+    const idx = Render.pick(s, m.x, m.y, hitOut);
+    if (hitOut.liquid != null && !m.splashed) { m.splashed = true; splash(hitOut.liquid, m.x, m.y); if (idx < 0 || !m.held) return; }
     if (idx < 0) return;
     const w = Sim.world(s);
+    const pl = Render.plantAt(idx); if (pl && !m.shook) { m.shook = true; shakePlant(pl, m.x, m.y); }
     if (w.types[idx] === Sim.T.CORE) { G.mineStop(); G.coreTap(); return; }
     const now = performance.now();
     const stS = Sim.stats(s), mult = 1 + Math.min(10 * (1 + stS.streak), G.streak || 0) * 0.1; // breaking blocks in a row speeds you up
@@ -4341,12 +4791,14 @@ body.day .pop{color:#0a8f3a}
     if (!r) return;
     G.sceneDirty = true; G.digFx = { idx, t: now, tier: s.persist.pick }; // the pick shows at the block
     UI.chips(m.x, m.y, Render.blockColor(s, idx), r.dug ? 9 : 2);
-    if (!r.dug) { Art.audio.play('swing', { type: r.type }); Render.setCrack(s, idx, r.frac); if (r.crit) { UI.floatNum(m.x, m.y - 14, 'CRIT', 'crit'); G.haptic(15); } else G.haptic(4); return; }
+    const mat = Sim.matOf(s, idx);
+    if (r.short && now - (G.shortAt || 0) > 2500) { G.shortAt = now; const need = Sim.pickNeed(s, r.type); UI.floatNum(m.x, m.y - 40, 'Needs ' + CR.Data.PICKS[need].name, 'warn'); Art.audio.play('locked'); }
+    if (!r.dug) { Art.audio.play('swing', { mat }); Render.setCrack(s, idx, r.frac); if (r.crit) { UI.floatNum(m.x, m.y - 14, 'CRIT', 'crit'); G.haptic(15); } else G.haptic(4); return; }
     Render.setCrack(s, null); Render.markBlock(s, idx);
     G.streak = now - (G.lastBreak || 0) < 1600 ? (G.streak || 0) + 1 : 1; G.lastBreak = now;
     clearTimeout(G.comboT); G.comboT = setTimeout(() => { G.streak = 0; UI.combo(0); }, 1700);
     UI.combo(G.streak);
-    Art.audio.play('break', { type: r.type });
+    Art.audio.play('break', { mat }); caveCheck();
     UI.floatNum(m.x, m.y - 12, '+' + UI.fmt(r.shards), r.crit ? 'crit' : '');
     if (r.emeralds) { UI.floatNum(m.x + 22, m.y - 34, '+' + UI.fmt(r.emeralds), 'gem'); Art.audio.play('gem'); }
     skillBonus(idx, r.type, m.x, m.y, stS);
@@ -4366,6 +4818,37 @@ body.day .pop{color:#0a8f3a}
     for (const j of extra.slice(0, 6)) { const b = Sim.bonusBreak(s, j); if (b) { tot += b.shards; Render.markBlock(s, j); } }
     if (tot > 0) { UI.floatNum(x + 18, y - 30, (st.vein && extra.length > 1 ? 'VEIN +' : '+') + UI.fmt(tot), 'crit'); UI.chips(x, y, Render.blockColor(s, idx), 6); }
   }
+  // ---------- everything can be touched ----------
+  function splash(j, x, y) {
+    const s = G.state, L = Render.liquids().find(q => q.i === j), type = L ? L.type : 'water';
+    const mat = type === 'lava' ? 'lava' : type === 'goo' || type === 'toxic' || type === 'soul' ? 'goo' : 'water';
+    Art.audio.play('swing', { mat }); UI.chips(x, y, '#' + (C.LIQUIDS[type] || C.LIQUIDS.water).color, 10); UI.burst(x, y, '#' + (C.LIQUIDS[type] || C.LIQUIDS.water).color, 8);
+    s.stats.splashes++; Sim.see(s, 'mats', mat); G.haptic(6); CR.Life.ripple(s, j);
+  }
+  function shakePlant(pl, x, y) {
+    const s = G.state; Art.audio.play('rustle'); s.stats.shakes++; Sim.see(s, 'mats', /tree|birch|bigtree|palm|spruce|jungle|acacia|dead|cherry|mush/.test(pl.kind) ? 'wood' : 'leaves');
+    UI.chips(x, y - 20, '#6dbb45', 8);
+    if (Math.random() < 0.08) { const v = 5 * Sim.vScale(s.level.i) * Sim.stats(s).yieldMult; s.level.shards += v; UI.floatNum(x, y - 34, '🍎 +' + UI.fmt(v), 'crit'); }
+  }
+  function caveCheck() {
+    for (const r of Render.takeReveals()) {
+      const s = G.state; s.stats.caves++; Art.audio.play('cave'); G.haptic([10, 40, 10]);
+      const pr = blockScreen(r.idx); if (pr) UI.floatNum(pr.x, pr.y - 30, r.size > 40 ? 'CAVERN!' : 'CAVE!', 'crit');
+      CR.Life.caveDust(s, r.id);
+    }
+  }
+  G.caveCheck = caveCheck;
+  // taps on the world that are not digging: buildings, clouds, birds, fireflies, crew
+  function touchWorld(x, y) {
+    const s = G.state, L = CR.Life;
+    const st = L.hitStructure(s, x, y);
+    if (st) { Art.audio.play('knock'); s.stats.knocks++; const first = Sim.see(s, 'structs', st.kind); Sim.see(s, 'mats', 'brick'); G.haptic([8, 30, 8]); UI.floatNum(x, y - 30, first ? 'New: ' + st.kind : 'Knock knock', first ? 'crit' : ''); if (first) { const g = 3 + s.level.i; s.persist.emeralds += g; UI.toast('Visited a ' + st.kind + ' · +' + g + ' gems'); } L.poke(st); return true; }
+    const cl = L.hitCloud(x, y); if (cl) { Art.audio.play('puff'); s.stats.clouds++; Sim.see(s, 'mats', 'cloud'); UI.burst(x, y, '#ffffff', 10); L.poke(cl); G.haptic(5); return true; }
+    const bd = L.hitBird(x, y); if (bd) { Art.audio.play('chirp'); s.stats.birds++; L.poke(bd); G.haptic(5); return true; }
+    const cw = L.hitCrew(x, y);
+    if (cw) { const now = performance.now(); Art.audio.play('cheer'); L.poke(cw); if (now - (G.pepAt || 0) > 30000) { G.pepAt = now; G.addEffect({ id: 'pep', name: 'Pep Talk', color: '30d158', text: 'Crew +25%', secs: 10, mods: { crewRate: 0.25 } }); UI.floatNum(x, y - 30, 'Pep talk!', 'crit'); } else UI.floatNum(x, y - 30, '👋', ''); return true; }
+    return false;
+  }
   G.digAt = (x, y) => { G.mineStart(x, y); G.mineStop(); };
   function creatureTap(c, x, y) {
     const s = G.state;
@@ -4373,7 +4856,14 @@ body.day .pop{color:#0a8f3a}
       if (CR.Life.strike(c)) { const v = Sim.pestReward(s); UI.floatNum(x, y - 20, '+' + UI.fmt(v), 'crit'); UI.burst(x, y, '#ff453a', 14); UI.shake(); Art.audio.play('poof'); G.haptic(40); }
       else { Art.audio.play('pesthit'); UI.chips(x, y, '#ff453a', 4); G.haptic(18); }
     }
-    else if (c.pet <= 0) { c.pet = 1; const v = Sim.petReward(s); UI.floatNum(x, y - 24, '♥ +' + UI.fmt(v), 'heart'); Art.audio.play('pet'); G.haptic(12); }
+    else if (c.pet <= 0) {
+      c.pet = 1; const v = Sim.petReward(s); UI.floatNum(x, y - 24, '♥ +' + UI.fmt(v), 'heart'); Art.audio.play('pet'); G.haptic(12);
+      if (c.kind === 'fauna' && Sim.encounter(s, c.id, c.variant, Math.random())) {
+        const comp = Sim.compById[c.id], vn = CR.Content.VARIANTS.find(q => q.id === c.variant);
+        Art.audio.play('offer'); G.haptic([20, 30, 20]); UI.burst(x, y, '#' + (CR.Content.RARITY[CR.Content.COMP_RARITY[c.id] || 'common'].color), 18);
+        UI.toast(((vn && vn.name) ? vn.name + ' ' : '') + comp.name + ' wants to join you', Art.companion(comp));
+      }
+    }
     UI.update(); G.changed();
   }
   G.whackPest = () => { const p = CR.Life.pests().find(c => c.sx != null); if (p) creatureTap(p, p.sx, p.sy); return !!p; };
@@ -4416,7 +4906,7 @@ body.day .pop{color:#0a8f3a}
   G.gateFinished = () => {
     const s = G.state, rec = s.level.result; if (!rec) return;
     // memory snapshot of the cleared planet
-    try { Render.draw(s, performance.now()); const c = Render.snapshot(200); addAlbum({ bid: rec.bid, name: Sim.biomeById[rec.bid].name, stars: rec.stars, img: c.toDataURL('image/jpeg', 0.7), t: Date.now() }); } catch (e) { /* the album is optional */ }
+
     save('gate');
     UI.resultModal(rec, () => travel());
   };
@@ -4465,10 +4955,8 @@ body.day .pop{color:#0a8f3a}
   G.download = (name, blob) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000); };
   G.snapshotShare = () => {
     const s = G.state; Render.resize(2); Render.draw(s, performance.now());
-    const c = Render.snapshot(); const x = c.getContext('2d');
-    const fs = Math.max(14, Math.round(c.width / 28));
-    x.font = '800 ' + fs + 'px system-ui,sans-serif'; x.fillStyle = '#fff'; x.shadowColor = '#000'; x.shadowBlur = 6;
-    x.fillText('Cube Realms', fs, c.height - fs);
+    // A clean picture of the world (no HUD, no text) at full resolution, for a wallpaper.
+    const c = Render.snapshot();
     c.toBlob((blob) => {
       if (!blob) return;
       const file = new File([blob], 'cube-realms.png', { type: 'image/png' });
