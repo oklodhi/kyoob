@@ -1,0 +1,131 @@
+// Kyoob: every tunable number lives in this file.
+// The developer build can edit these values live. The balance bot reads them.
+
+export const GAME = {
+  planet: 32,            // planet edge in blocks
+  margin: 6,             // air shell around the planet for trees and structures
+  coreDepth: 14,         // cells at this depth or deeper are the Core (never dug)
+  gate: 0.90,            // world end prompt at this share of total hits
+  playerTapsPerSec: 1,   // tap or hold: at most 1 tap a second
+  playerHitsPerTap: 5,   // 1 tap = 5 hits (1 tap breaks dirt with the first tool)
+  crewHitsPerSec: 1,     // base hit speed of the first crew type
+  crewRunSpeed: 2,       // cells per second when a crew unit walks to a new block
+  localSearch: 8,        // crew walks this many cells at most before a long search
+  worldGrowth: 1.07,     // block strength per world number
+  tierGrowth: 1.18,      // block strength per biome tier (family)
+  simStep: 0.25,         // seconds between rule steps
+  idleAmbientSec: 120,   // no input for this long starts ambient mode
+  maxOfflineSec: 30 * 24 * 3600,
+  rareEventLimitPerWorld: 1, // each rare event kind happens at most once per world
+};
+
+// Shards: 1 per hit point dealt, times the material value.
+// Gems: from world clears, shard conversion and achievements.
+export const ECONOMY = {
+  worldClearGems: (w) => 4 + Math.floor(w * 1.5),
+  convertShare: 0.5,                         // share of banked shards that the convert reward uses
+  shardsPerGem: (w) => Math.round(400 * Math.pow(1.13, w - 1)),
+  levelGems: (n) => Math.round(25 * Math.pow(n, 1.6)), // lifetime gems needed for level n
+  companionUnlock: [12, 30, 70, 160, 400],   // gems by rarity rank
+  companionDeploy: [2, 4, 8, 16, 32],        // gems by rarity rank
+};
+
+// Tools. Each hitter (the player and each crew type) owns one tool per class.
+// Tools reset at the start of each world.
+export const TOOLS = {
+  classes: ['shovel', 'pick', 'axe'],
+  tierNames: ['Wud', 'Stoan', 'Copr', 'Ironn', 'Goald', 'Dimond', 'Netheright', 'Glimmersteel', 'Voidheart'],
+  mult: [1, 1.8, 3.2, 5.6, 9.5, 16, 27, 45, 75],
+  // Gem cost of tier t for a hitter. Crew type k pays more for later types.
+  cost: (t, hitter) => Math.round(2 * Math.pow(2.05, t - 1) * (hitter === 'p' ? 1 : 1 + 0.35 * hitter)),
+  maxTier: (family) => Math.min(8, family + 2),
+};
+
+// Crew types. Unit n of a type costs cost * costGrowth^n shards.
+// The next type opens only when the type before it is at its limit.
+export const CREW = {
+  costGrowth: 1.10,
+  limit: (type, world) => 10 + Math.floor((world - 1) / 12),
+  // A type opens at world `opens`, and only when the type before it is at its limit.
+  types: [
+    { id: 'kuchu',   name: 'Kuchu Puchu',     hitsPerSec: 1,   cost: 40,    opens: 1 },
+    { id: 'goalem',  name: 'Iron Goalem',     hitsPerSec: 2,   cost: 300,   opens: 1 },
+    { id: 'cart',    name: 'Minecrate Drill', hitsPerSec: 5,   cost: 2e3,   opens: 3 },
+    { id: 'tnt',     name: 'TNTeam',          hitsPerSec: 12,  cost: 1.2e4, opens: 7 },
+    { id: 'beeken',  name: 'Beeken Laser',    hitsPerSec: 30,  cost: 8e4,   opens: 13 },
+    { id: 'sculk',   name: 'Sculk Siphon',    hitsPerSec: 75,  cost: 5e5,   opens: 21 },
+    { id: 'bore',    name: 'Netheright Bore', hitsPerSec: 180, cost: 1e6,   opens: 31 },
+    { id: 'void',    name: 'Void Engine',     hitsPerSec: 450, cost: 4e6,   opens: 43 },
+  ],
+};
+
+// Hidden chests. Three scenarios with equal weight.
+export const CHESTS = {
+  perWorld: [2, 5],
+  surfaceShare: 0.35,
+  scenarios: [
+    { id: 'potion', weight: 1 },
+    { id: 'collectible', weight: 1 },
+    { id: 'guarded', weight: 1 }, // 2 items, only if the player defeats the guard
+  ],
+  guardTaps: (family) => 5 + family,
+  guardWindup: (family) => 5 + family + 4, // seconds before the guard walks: taps needed + 4 s to react
+  guardSpeed: 1.2,       // cells per second
+  guardLifeSec: 90,      // the guard leaves after this time if it has no target
+};
+
+// Potions are the only consumable. A potion starts when its chest opens.
+export const POTIONS = {
+  durations: [10, 15, 30, 60],
+  durationWeights: [40, 30, 20, 10],
+  kinds: [
+    { id: 'haste',   name: 'Haste',   stat: 'crewRate',  mult: 1.5 },
+    { id: 'might',   name: 'Might',   stat: 'crewDamage', mult: 1.5 },
+    { id: 'fortune', name: 'Fortune', stat: 'shards',    mult: 1.5 },
+    { id: 'zoom',    name: 'Zoom',    stat: 'runSpeed',  mult: 2 },
+  ],
+};
+
+// Rare events. Chance each playable second = 1 / (total hits of the planet).
+// Each event has 5 scenes. Each time an event happens, one locked scene unlocks.
+export const RARE_EVENTS = [
+  { id: 'pair', name: 'Kuchu Puchu', needs: 'pair',
+    scenes: ['Hold hands', 'Share an apple', 'Wave from the door', 'Watch the sunset from the roof', 'Dance in the rain'] },
+  { id: 'lanterns', name: 'Lantern Night', needs: 'nightCrew3',
+    scenes: ['Lanterns rise', 'Crew circle', 'A lantern lands on a cloud', 'Firefly catch', 'Bow to the moon'] },
+  { id: 'dragon', name: 'Dragon Visit', needs: 'none',
+    scenes: ['Dragon circles the planet', 'Dragon naps on a peak', 'Dragon lights the lamps', 'Dragon gives a ride', 'Dragon drops a scale'] },
+  { id: 'wanderer', name: 'The Wanderr', needs: 'crew1',
+    scenes: ['A story by the fire', 'A flute song', 'A new sapling', 'Snacks for companions', 'Goodbye from a cloud'] },
+  { id: 'stars', name: 'Star Shower', needs: 'night',
+    scenes: ['A star lands', 'Stardust harvest', 'Spark chase', 'Sky writing', 'Aurora wrap'] },
+];
+
+export const RARITY = {
+  names: ['common', 'uncommon', 'rare', 'epic', 'legendary'],
+  spawnWeight: [60, 25, 10, 4, 1],
+};
+
+export const VARIANTS = ['normal', 'spotted', 'frost', 'ember', 'golden', 'shadow'];
+export const VARIANT_WEIGHTS = [50, 22, 12, 10, 4, 2];
+
+// World end reward deck: the convert reward always shows, plus 2 unlockables.
+export const REWARDS = {
+  offerCount: 3,
+};
+
+export const WORLD_GEN = {
+  soilDepth: 3,          // depth 1..3 is soil
+  deepDepth: 9,          // depth 9 and more is deep rock
+  oreRate: 0.06,
+  gemRate: 0.014,
+  pitsPerFace: [1, 3],
+  pitRadius: [1, 2],
+  treesPerFace: [3, 6],
+  structuresPerFace: [1, 2],
+  worms: [3, 6],
+  wormSteps: [16, 34],
+  caverns: [1, 2],
+  cavernRadius: [2.2, 3.4],
+  pocketRate: 0.012,
+};
