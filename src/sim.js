@@ -847,6 +847,7 @@ function buildAchievements() {
   for (const [tpl, nm] of [['hut', 'Hut'], ['house', 'House'], ['tower', 'Tower']]) add(`knock-${tpl}`, `${nm} Visit`, `Knock on a ${tpl} door.`, (s) => !!(s.persist.knocked || {})[tpl], 4);
   add('knock-home', 'Anyone Home?', 'Knock on the Kuchu Puchu home.', (s) => (s.persist.stats.knockHome || 0) > 0, 10);
   tier('cloud', 'cloudsPoofed', [[1, 'Poof!', 'Poof a cloud.'], [10, 'Cloud Popper', 'Poof 10 clouds.'], [50, 'Clear Skies', 'Poof 50 clouds.'], [150, 'Weather Maker', 'Poof 150 clouds.']]);
+  tier('skyclear', 'skiesCleared', [[1, 'Blue Sky', 'Poof every cloud on the planet at once.'], [5, 'Sky Sweeper', 'Clear the whole sky 5 times.']]);
   tier('bird', 'birds', [[1, 'Shoo, Bird', 'Startle a bird.'], [25, 'Bird Watcher', 'Startle 25 birds.'], [100, 'Flock Friend', 'Startle 100 birds.']]);
   tier('hi', 'friendTaps', [[5, 'Friendly', 'Say hi to companions 5 times.'], [50, 'Best Friends', 'Say hi to companions 50 times.']]);
   tier('dragonpet', 'dragonTaps', [[1, 'Dragon Tamer', 'Tap a visiting dragon.']]);

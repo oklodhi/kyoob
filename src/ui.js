@@ -44,6 +44,7 @@ export class UI {
       <div id="effects"></div>
       <div id="placing" class="glass" hidden><span id="placeText"></span><button id="placeCancel">Done</button></div>
       <nav id="dock" class="glass">
+        <div class="dprog" aria-label="World progress"><i><b id="dBar"></b></i><span id="dPct">0%</span></div>
         <button id="dCrew">${badge('crew', '#4a8ef0', 26)}<span>Crew</span></button>
         <button id="dNext" class="locked" aria-disabled="true">${badge('globe', '#8a7aff', 26)}<span>Next world</span></button>
         <button id="dDisc">${badge('spark', '#ffb02a', 26)}<span>Discovery</span></button>
@@ -100,6 +101,9 @@ export class UI {
     const L = state.level, P = state.persist;
     const pr = S.progress(state);
     this.$('aBar').style.width = `${Math.min(100, pr * 100)}%`;
+    // Dock header: progress toward the 90% world gate, shown as 0 to 100%.
+    const gp = Math.min(1, pr / GAME.gate), gt = `${Math.floor(gp * 100)}%`;
+    if (this.$('dPct').textContent !== gt) { this.$('dPct').textContent = gt; this.$('dBar').style.width = `${(gp * 100).toFixed(1)}%`; this.$('dock').classList.toggle('ready', gp >= 1); }
     this.$('cShards').lastChild.textContent = fmt(P.shards);
     this.$('cGems').lastChild.textContent = fmt(P.gems);
     this.$('cBlocks').lastChild.textContent = fmt(P.stats.blocks);

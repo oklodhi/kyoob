@@ -81,7 +81,8 @@ export class Renderer {
     this.hemi = new THREE.HemisphereLight(0xdfe8ff, 0x8a7aa8, 0.7);
     this.scene.add(this.hemi);
     this.key = new THREE.DirectionalLight(0xfff0dc, 3.4);
-    this.key.position.set(-40, 55, 60);
+    // Sun and moon light: from the upper left, low toward the horizon (about 24 degrees up).
+    this.key.position.set(-78, 38, 42);
     this.key.castShadow = true;
     const s = this.key.shadow;
     s.mapSize.set(2048, 2048);
@@ -600,6 +601,54 @@ export class Renderer {
   }
 
   // ---------- per frame ----------
+  // Ambient mode: the clock casts a shadow on the planet. An invisible plane with the time
+  // as an alpha mask floats between the sun and the planet. Only the shadow pass sees it.
+  // o: { text }, or null to hide. The shadow lands on the middle of the face that best faces
+  // both the sun and the camera, so it stays sharp and readable while the planet turns.
+  setClockShadow(o) {
+    if (!o) { if (this.clockCaster && this.clockCaster.visible) { this.clockCaster.visible = false; this.shadowDirty = true; } return; }
+    if (!this.clockCaster) {
+      const cv = document.createElement('canvas'); cv.width = 1024; cv.height = 320;
+      const tex = new THREE.CanvasTexture(cv);
+      // three.js copies map and alphaTest from this material into its shadow material,
+      // so the time itself (not the whole plane) casts the shadow.
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, colorWrite: false, depthWrite: false, side: THREE.DoubleSide }));
+      m.castShadow = true; m.frustumCulled = false; m.renderOrder = -1;
+      this.scene.add(m);
+      this.clockCaster = m; this.clockCv = cv; this.clockTex = tex; this.clockText = ''; this.clockAim = null;
+    }
+    const m = this.clockCaster;
+    if (o.text !== this.clockText) {
+      this.clockText = o.text;
+      const g = this.clockCv.getContext('2d');
+      g.clearRect(0, 0, 1024, 320);
+      g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = '700 230px system-ui, -apple-system, "Segoe UI", sans-serif';
+      g.fillText(o.text, 512, 165, 1000);
+      this.clockTex.needsUpdate = true;
+      this.shadowDirty = true;
+    }
+    const toLight = this.key.position.clone().normalize();
+    const toCam = this.camera.position.clone().normalize();
+    let best = null, bs = -1e9;
+    for (const n of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      const v = new THREE.Vector3(...n).applyQuaternion(this.planet.quaternion);
+      const a = v.dot(toLight), c = v.dot(toCam);
+      const sc = Math.min(a, c) + 0.3 * (a + c); // both sides must be good
+      if (sc > bs) { bs = sc; best = v; }
+    }
+    const aim = best.multiplyScalar(GAME.planet / 2 + 2).add(this.planet.position);
+    this.clockAim = this.clockAim ? this.clockAim.lerp(aim, 0.04) : aim.clone();
+    const pos = this.clockAim.clone().addScaledVector(toLight, 14);
+    if (!m.visible || pos.distanceToSquared(m.position) > 1e-4) {
+      m.visible = true;
+      m.position.copy(pos);
+      m.lookAt(pos.clone().add(toLight));
+      m.scale.set(22, 22 * 320 / 1024, 1);
+      this.shadowDirty = true;
+    }
+  }
+
   setCracks(list) {
     const m = new THREE.Matrix4();
     const attr = this.cracks.geometry.getAttribute('aStage');

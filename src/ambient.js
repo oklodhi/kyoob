@@ -227,14 +227,24 @@ export class Ambient {
     return { f, mesh, a: (Math.random() * 2 - 1) * HALF, b: (Math.random() * 2 - 1) * HALF, h: CEIL_H - 1.6 - Math.random() * 1.2, wind, taps: 0, tapT: 0, gone: 0, wobble: 0, fade: 1, r: Math.max(W, D) * 0.55, spin: Math.random() * Math.PI * 2 };
   }
 
+  // A popped cloud comes back at a random time. Faces with wet or busy weather grow clouds
+  // sooner (30 to 90 s). Clear faces take 2 to 4 minutes.
+  _respawnSec(f) {
+    const wx = this.faceWeather[f];
+    if (wx === 'rain' || wx === 'snow' || wx === 'ash' || wx === 'bubbles') return 30 + Math.random() * 60;
+    if (wx === 'clear') return 120 + Math.random() * 120;
+    return 60 + Math.random() * 90;
+  }
+
   // Tap 1: the cloud wobbles. Tap 2 within 2 s: poof.
   tapCloud(c) {
     if (c.gone > 0) return 'none';
     if (c.taps && this.time - c.tapT < 2) {
-      c.taps = 0; c.gone = 120 + Math.random() * 120; // a popped cloud stays away for 2 to 4 minutes
+      c.taps = 0; c.gone = this._respawnSec(c.f);
       const p = c.mesh.position.clone();
       this.chips(p, FRAMES[c.f].n, new THREE.Color(c.mesh.material.color), 22, 3.2, 0.45);
-      return 'poof';
+      // Every cloud on the planet gone at the same time: the sky is clear.
+      return this.clouds.every((k) => k.gone > 0) ? 'clear' : 'poof';
     }
     c.taps = 1; c.tapT = this.time; c.wobble = 1;
     this.chips(c.mesh.position.clone(), FRAMES[c.f].n, new THREE.Color(c.mesh.material.color), 5, 1.2, 0.3);

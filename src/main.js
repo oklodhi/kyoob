@@ -245,8 +245,9 @@ function onTap(x, y, hold) {
       } else if (hit.kind === 'bird') { life.tapBird(hit); S.note(state, 'birds'); audio.ui('bird'); ambientFx.chips(hit.pos.clone(), hit.pos.clone().normalize(), '#ffffff', 6, 1.5, 0.12); }
       else if (hit.kind === 'cloud') {
         const r = ambientFx.tapCloud(hit.cloud);
-        audio.ui(r === 'poof' ? 'poof' : 'cloud');
-        if (r === 'poof') S.note(state, 'cloudsPoofed');
+        audio.ui(r === 'wobble' ? 'cloud' : 'poof');
+        if (r === 'poof' || r === 'clear') S.note(state, 'cloudsPoofed');
+        if (r === 'clear') { S.note(state, 'skiesCleared'); audio.ui('reward'); ui.toast('Blue sky!', 'Every cloud is gone. More will grow back.', badge('spark', '#5ab0ff', 32)); haptic(30); }
       }
       else if (hit.kind === 'dragon') { S.note(state, 'dragonTaps'); life.hearts.push({ pos: hit.pos.clone(), up: hit.pos.clone().normalize(), t: 0 }); audio.ui('tap'); }
       drain();
@@ -418,7 +419,8 @@ function loop(t) {
     const top = renderer.toScreen(renderer.camera.position.clone().set(0, half, 0)).y;
     const bot = renderer.toScreen(renderer.camera.position.clone().set(0, -half, 0)).y;
     ui.placeAmbient(top, bot, `World ${state.world} · ${FAMILIES[state._w.family].name}`);
-  }
+    renderer.setClockShadow({ text: ui.$('aClock').textContent });
+  } else renderer.setClockShadow(null);
   // Shards fly from hit blocks to the counter.
   const ch = state._w.crewHits;
   if (ch && ch.length) { if (!ambient && !document.hidden) for (const c of ch) flyFrom(c, 1, true); ch.length = 0; }
