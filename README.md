@@ -1,0 +1,70 @@
+# Kyoob
+
+Kyoob is a calm idle game on a voxel cube planet. You dig the planet block by block, place a crew that digs for you, and collect companions, rare scenes and achievements. The game works offline, has no tracking and no ads, and runs as a web app on a computer, an iPhone or an Android phone.
+
+## Play
+
+- Tap a block to hit it. Hold to hit 1 time each second.
+- Drag with 1 finger to turn the planet. Pinch to zoom. Move 2 fingers to pan. Twist 2 fingers to roll.
+- Open **Crew**, select a crew type, then tap the planet to place it. Each Villager is a random male or female.
+- At 90% of End of Time, the **Next world** button opens. Pick a reward, then go to the next world.
+- After 2 minutes without input, the game goes into ambient mode: a clock above the planet and a progress bar below it. The first touch wakes the game and does not dig.
+
+## Install on an iPhone
+
+1. Open the game URL in Safari.
+2. Tap Share, then **Add to Home Screen**.
+3. Open Kyoob from the Home Screen. It runs full screen and works offline.
+
+## Publish on GitHub Pages
+
+The workflow in `.github/workflows/pages.yml` tests and builds the game on each push to `main`. Then it publishes the `dist/` folder.
+
+1. Push this folder to `github.com/oklodhi/kyoob`.
+2. In the repository, open **Settings > Pages**. Set **Source** to **GitHub Actions**.
+3. Push to `main`. The site opens at `https://oklodhi.github.io/kyoob/`.
+
+Do not publish `dev-build/`. It holds the developer build. The build script writes it outside `dist/` for this reason.
+
+## Build and test
+
+You need Node.js 22.
+
+```
+npm install
+npm test               # rules, models and the 66-world balance bot (5 seeds)
+npm run build          # dist/ (player build) and dev-build/ (developer build)
+npm run test:browser   # 22 browser tests on the built files (needs Google Chrome)
+npm run balance s1,s2  # balance report per world
+```
+
+## Change the game
+
+All tunable numbers are in `src/content.js`. All named lists (blocks, biomes, companions, colors, weather) are in `src/data.js`. If you change block strength, crew rates, prices or terrain, run `npm test`. The full run must stay between 50 and 200 hours with zero soft locks.
+
+The developer build (`dev-build/index.html`) has a **DEV** panel: dig to 90%, give shards and gems, jump worlds, start each rare event, open guarded chests, switch day and night, change the weather and show an FPS counter. It uses its own save keys (`kyoob.dev.*`), so the player save stays safe.
+
+## Files
+
+| File | Job |
+| --- | --- |
+| `src/content.js` | Tunable numbers: world size, hits, crew, tools, chests, potions, rare events, terrain |
+| `src/data.js` | Lists: 42 block materials, 66 biomes in 9 families, 42 companions, colors, weather |
+| `src/world.js` | World generation: core, terrain height maps, ponds, beaches, caves, features, structures, chests |
+| `src/sim.js` | All rules. Pure and deterministic. Saves, offline progress and 352 achievements |
+| `src/render.js` | three.js renderer: chunked voxel meshes, soft edges, light, sky, clouds, weather, post effects, picking |
+| `src/models.js` | Rounded voxel models, drawn with instancing |
+| `src/life.js` | Crew figures, companions, guards, birds, the Kuchu Puchu pair, rare event scenes |
+| `src/ui.js`, `src/style.css` | Interface |
+| `src/input.js` | Touch, mouse and keyboard gestures |
+| `src/audio.js` | Synthesized block sounds and lofi music |
+| `src/main.js` | Boot, frame loop, saves, offline catch-up |
+| `src/dev.js` | Developer panel (developer build only) |
+| `build.js` | Bundles one self-contained HTML file, the web app kit and the icons |
+
+## Known limits
+
+- This build was tested in Chrome with a software renderer, because the build machine has no GPU. Test the frame rate and battery use on your own devices.
+- An iPhone home screen web app can run at 60 fps or 120 fps. Reports do not agree on which one iOS gives. The game uses the rate that the screen reports.
+- After world 66, the biome order repeats and blocks keep getting stronger. A real endgame is still an open decision.
+- The 25 rare scenes play as short scenes with the models in the game. They are not hand-animated.

@@ -3,7 +3,7 @@
 
 export const GAME = {
   planet: 32,            // planet edge in blocks
-  margin: 6,             // air shell around the planet for trees and structures
+  margin: 12,            // room above the 32-block core: terrain, trees, structures, then clouds
   coreDepth: 14,         // cells at this depth or deeper are the Core (never dug)
   gate: 0.90,            // world end prompt at this share of total hits
   playerTapsPerSec: 1,   // tap or hold: at most 1 tap a second
@@ -28,6 +28,7 @@ export const ECONOMY = {
   levelGems: (n) => Math.round(25 * Math.pow(n, 1.6)), // lifetime gems needed for level n
   companionUnlock: [12, 30, 70, 160, 400],   // gems by rarity rank
   companionDeploy: [2, 4, 8, 16, 32],        // gems by rarity rank
+  pairDeploy: 12,                            // gems to bring the Kuchu Puchu pair to a planet
 };
 
 // Tools. Each hitter (the player and each crew type) owns one tool per class.
@@ -48,7 +49,7 @@ export const CREW = {
   limit: (type, world) => 10 + Math.floor((world - 1) / 12),
   // A type opens at world `opens`, and only when the type before it is at its limit.
   types: [
-    { id: 'kuchu',   name: 'Kuchu Puchu',     hitsPerSec: 1,   cost: 40,    opens: 1 },
+    { id: 'villager', name: 'Villager',       hitsPerSec: 1,   cost: 40,    opens: 1 },
     { id: 'goalem',  name: 'Iron Goalem',     hitsPerSec: 2,   cost: 300,   opens: 1 },
     { id: 'cart',    name: 'Minecrate Drill', hitsPerSec: 5,   cost: 2e3,   opens: 3 },
     { id: 'tnt',     name: 'TNTeam',          hitsPerSec: 12,  cost: 1.2e4, opens: 7 },
@@ -119,10 +120,20 @@ export const WORLD_GEN = {
   deepDepth: 9,          // depth 9 and more is deep rock
   oreRate: 0.06,
   gemRate: 0.014,
-  pitsPerFace: [1, 3],
-  pitRadius: [1, 2],
-  treesPerFace: [3, 6],
   structuresPerFace: [1, 2],
+  // Terrain per family. amp: highest hill. depth: deepest pond. water: noise level below which
+  // ground turns to ponds (smaller = more water). sharp: peak shape. cap: height where caps start. shore: beach block.
+  terrain: [
+    { amp: 5, depth: 2, water: 0.55, sharp: 1.0, freq: 0.11, cap: 4, capMat: 'stone', shore: 'sand', trees: [4, 7], features: [1, 3], kinds: ['boulder', 'boulder', 'arch'] },
+    { amp: 5, depth: 2, water: 0.6, sharp: 1.1, freq: 0.12, cap: 5, capMat: 'snow', shore: 'gravel', trees: [5, 9], features: [1, 3], kinds: ['boulder', 'arch'] },
+    { amp: 3, depth: 2, water: 0.7, sharp: 0.9, freq: 0.09, cap: 9, capMat: null, shore: 'sand', trees: [2, 5], features: [2, 4], kinds: ['cactus', 'cactus', 'boulder', 'arch'] },
+    { amp: 6, depth: 2, water: 0.66, sharp: 1.3, freq: 0.12, cap: 3, capMat: 'snow', shore: 'gravel', trees: [2, 4], features: [2, 4], kinds: ['spike', 'spike', 'boulder'] },
+    { amp: 3, depth: 2, water: 0.4, sharp: 1.0, freq: 0.1, cap: 9, capMat: null, shore: 'sand', trees: [1, 3], features: [1, 3], kinds: ['boulder', 'arch'] },
+    { amp: 5, depth: 2, water: 0.6, sharp: 1.2, freq: 0.13, cap: 9, capMat: null, shore: 'soul soil', trees: [2, 4], features: [2, 4], kinds: ['pillar', 'boulder'] },
+    { amp: 6, depth: 2, water: 0.66, sharp: 1.4, freq: 0.14, cap: 9, capMat: null, shore: 'blackstone', trees: [0, 2], features: [3, 5], kinds: ['pillar', 'pillar', 'arch'] },
+    { amp: 4, depth: 1, water: 0.75, sharp: 0.8, freq: 0.1, cap: 9, capMat: null, shore: null, terrace: 2, trees: [0, 0], features: [3, 5], kinds: ['chorus', 'chorus', 'pillar'] },
+    { amp: 3, depth: 1, water: 0.85, sharp: 0.8, freq: 0.12, cap: 9, capMat: null, shore: null, terrace: 1, trees: [0, 0], features: [1, 3], kinds: ['pillar'] },
+  ],
   worms: [3, 6],
   wormSteps: [16, 34],
   caverns: [1, 2],

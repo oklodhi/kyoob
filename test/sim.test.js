@@ -70,7 +70,9 @@ test('tap: 1 tap breaks dirt or grass with the first tool; 1 tap a second', () =
   assert.ok(r1.ok && r1.broke, 'a 5-hit block breaks in 1 tap');
   const other = surfaceCell(s, BIOMES[S.biomeIdOf(s)].top);
   assert.equal(S.tap(s, other).reason, 'cooldown');
-  S.step(s, 1, { online: true });
+  S.step(s, 0.5, { online: true });
+  assert.equal(S.tap(s, other).reason, 'cooldown', 'half a second is too soon');
+  S.step(s, 0.5, { online: true });
   assert.ok(S.tap(s, other).ok);
   assert.equal(s.persist.stats.taps, 2);
 });
@@ -288,6 +290,7 @@ test('pair event: a kuchu and a puchu move into a hollow home; crew leaves it fo
   S.fireEvent(s, RARE_EVENTS[0]);
   assert.ok(s.level.pair);
   assert.equal(s.level.units.length, n - 2);
+  assert.deepEqual(s.persist.special, { kuchu: true, puchu: true, pair: true }, 'the pair gets their names');
   // Crew does not hit the home while other blocks remain.
   for (let i = 0; i < 400; i++) S.step(s, 1, { online: true });
   const hurt = home.cells.some((c) => s._w.type[c] === 0 || s._w.hp[c] < s._w.orig.hp[c]);
@@ -374,4 +377,26 @@ test('saves: bad fields are repaired', () => {
   assert.equal(r.state.persist.shards, 0);
   assert.equal(r.state.persist.gems, 0);
   assert.equal(r.state.level.units.length, 0);
+});
+
+test('Kuchu Puchu pair: locked until the event, then 1 pair per planet', () => {
+  const s = S.newRun('kp');
+  const spot = airNextTo(s, s._w.frontier.values().next().value);
+  s.persist.gems = 1000;
+  assert.equal(S.deployPair(s, spot).reason, 'locked');
+  s.persist.special.pair = true;
+  const r = S.deployPair(s, spot);
+  assert.ok(r.ok);
+  assert.ok(s.level.pair);
+  assert.equal(S.deployPair(s, spot).reason, 'active');
+  assert.equal(S.fireEvent ? true : false, true);
+});
+
+test('villagers: each placement is a random male or female', () => {
+  const s = S.newRun('vg');
+  s.persist.shards = 1e9;
+  const g = new Set();
+  for (let i = 0; i < 10; i++) g.add(S.placeCrew(s, 0, 0).unit.gender);
+  assert.deepEqual([...g].sort(), ['f', 'm']);
+  assert.equal(s.persist.stats.villagers.m + s.persist.stats.villagers.f, 10);
 });

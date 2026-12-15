@@ -1,0 +1,419 @@
+// Kyoob: the living layer. Crew, companions, guards, birds, rare events.
+// Reads sim state. Changes sim state only through sim actions (discover).
+import * as THREE from 'three';
+import { ModelBank, CREW_LOOKS, PUCHU_LOOK, baseMatrix } from './models.js';
+import { cubeDist, CEIL_H } from './render.js';
+import { CREW, RARITY, VARIANTS, VARIANT_WEIGHTS, GAME } from './content.js';
+import { COMPANIONS, COMPANION_COLORS, VARIANT_TINTS, FAMILIES, MATERIALS } from './data.js';
+import { isDiggable, NEIGHBORS6 } from './world.js';
+import * as S from './sim.js';
+
+const MOVE_ARCH = { walk: 'quad', hop: 'hopper', fly: 'flyer', swim: 'swimmer', float: 'floater' };
+const GUARD_COLORS = ['#6aaa5a', '#e8e4d8', '#c8b07a', '#8aa8b0', '#4a8a8a', '#e8a07a', '#f5c83a', '#2a2a32', '#6a4aaa'];
+const DRAGON_COLORS = [['#5cb85a', '#f5d23a'], ['#3a8a4a', '#c8a07a'], ['#e8a03a', '#ff5a3a'], ['#e8f4ff', '#8ac8ff'], ['#3a8ac8', '#bff4ff'],
+  ['#c83a2a', '#ffb02a'], ['#3a3a42', '#ff7a2a'], ['#6a3a9a', '#e8c8ff'], ['#1a1430', '#b48cff']];
+
+const V = () => new THREE.Vector3();
+const tmpM = new THREE.Matrix4();
+
+export class Life {
+  constructor(renderer) {
+    this.r = renderer;
+    const g = renderer.planet;
+    this.banks = {};
+    for (const a of ['biped', 'goalem', 'cart', 'tnt', 'beacon', 'sculk', 'bore', 'voidEngine', 'quad', 'hopper', 'flyer', 'swimmer', 'floater', 'dragon', 'heart', 'lantern']) {
+      this.banks[a] = new ModelBank(g, a, a === 'biped' ? 160 : a === 'heart' || a === 'lantern' ? 48 : 96);
+    }
+    this.units = new Map();   // unit id -> visual state
+    this.wild = [];           // wild companions on the planet
+    this.birds = [];
+    this.hearts = [];         // { pos, up, t }
+    this.fx = [];             // rare event visuals: { kind, t, dur, ... }
+    this.pickables = [];
+    this.time = 0;
+    this.spawnTimer = 3;
+  }
+
+  setWorld(state) {
+    this.state = state;
+    this.w = state._w;
+    this.units.clear();
+    this.wild = [];
+    this.hearts = [];
+    this.fx = [];
+    this.birds = Array.from({ length: 7 }, (_, i) => ({
+      dir: V().randomDirection(), axis: V().randomDirection(), speed: 0.12 + Math.random() * 0.1, h: CEIL_H - 3 - Math.random() * 2,
+      scatter: 0, seed: i,
+    }));
+    this.fam = this.w.family;
+  }
+
+  // Up vector for a cell: a direction with a solid block under it, the planet's outward face first.
+  upFor(cell) {
+    const w = this.w, G = w.G, h = w.G / 2;
+    const x = cell % G, y = ((cell / G) | 0) % G, z = (cell / (G * G)) | 0;
+    const c = [x - h + 0.5, y - h + 0.5, z - h + 0.5];
+    const order = [0, 1, 2].sort((a, b) => Math.abs(c[b]) - Math.abs(c[a]));
+    const dirs = [];
+    for (const a of order) { const d = [0, 0, 0]; d[a] = Math.sign(c[a]) || 1; dirs.push(d); }
+    for (const a of order) { const d = [0, 0, 0]; d[a] = -(Math.sign(c[a]) || 1); dirs.push(d); }
+    for (const d of dirs) {
+      const nx = x - d[0], ny = y - d[1], nz = z - d[2];
+      if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) continue;
+      const t = w.type[nx + G * (ny + G * nz)];
+      if (t !== 0 && !MATERIALS[t].liquid) return V().set(d[0], d[1], d[2]);
+    }
+    return V().set(...dirs[0]);
+  }
+
+  // Feet position: the floor of the cell under the chosen up vector.
+  feet(cell, up) { return this.r.cellPos(cell).addScaledVector(up, -0.5); }
+
+  // A random air cell on the surface where something can stand.
+  surfaceSpot(rng = Math.random) {
+    const w = this.w;
+    const fr = w.frontier;
+    if (!fr.size) return -1;
+    const arr = this._frArr && this._frArrSize === fr.size ? this._frArr : (this._frArr = [...fr], this._frArrSize = fr.size, this._frArr);
+    for (let k = 0; k < 30; k++) {
+      const f = arr[Math.floor(rng() * arr.length)];
+      if (!isDiggable(w.type[f]) || MATERIALS[w.type[f]].liquid) continue;
+      const up = this.upFor(f);
+      const G = w.G;
+      const x = f % G, y = ((f / G) | 0) % G, z = (f / (G * G)) | 0;
+      const ax = x + up.x, ay = y + up.y, az = z + up.z;
+      const a = ax + G * (ay + G * az);
+      if (w.type[a] === 0 && w.reach[a]) return a;
+    }
+    return -1;
+  }
+
+  onEvent(ev) {
+    if (ev.kind === 'rare') this.startRare(ev);
+    if (ev.kind === 'crewLost') this.units.delete(ev.unit);
+  }
+
+  startRare(ev) {
+    const dur = { pair: 40, lanterns: 35, dragon: 45, wanderer: 60, stars: 30 }[ev.id] || 30;
+    const fx = { kind: ev.id, scene: ev.scene, t: 0, dur };
+    if (ev.id === 'lanterns') {
+      fx.items = [];
+      const L = this.state.level;
+      for (let k = 0; k < 14; k++) {
+        const u = L.units[k % Math.max(1, L.units.length)];
+        const cell = u ? u.pos : this.surfaceSpot();
+        if (cell < 0) continue;
+        const up = this.upFor(cell);
+        fx.items.push({ start: this.feet(cell, up), up, delay: k * 0.8, drift: V().randomDirection().multiplyScalar(0.4) });
+      }
+    }
+    if (ev.id === 'wanderer') { const c = this.surfaceSpot(); fx.cell = c; fx.up = c >= 0 ? this.upFor(c) : V().set(0, 1, 0); }
+    if (ev.id === 'dragon') { fx.dir = V().randomDirection(); fx.axis = V().randomDirection(); }
+    if (ev.id === 'stars') { this.r.setWeather('starfall'); fx.restore = true; }
+    this.fx.push(fx);
+  }
+
+  // Hit test for taps. Returns the nearest pickable on the ray, or null.
+  pickRay(ray) {
+    let best = null, bd = Infinity;
+    const wp = V();
+    for (const p of this.pickables) {
+      this.r.toWorld(p.pos, wp);
+      const d = ray.distanceSqToPoint(wp);
+      if (d < p.radius * p.radius) {
+        const along = wp.clone().sub(ray.origin).dot(ray.direction);
+        if (along > 0 && along < bd) { bd = along; best = p; }
+      }
+    }
+    return best;
+  }
+
+  // The player tapped a wild companion: discover it.
+  tapWild(p) {
+    const c = this.wild[p.index];
+    if (!c || c.found) return null;
+    const res = S.discover(this.state, c.species, c.variant);
+    c.found = true;
+    c.leave = 4;
+    this.hearts.push({ pos: c.pos.clone(), up: c.up.clone(), t: 0 });
+    return { species: c.species, variant: c.variant, isNew: res.isNew };
+  }
+
+  tapBird(p) { const b = this.birds[p.index]; if (b) b.scatter = 3; }
+
+  update(dt, env) {
+    this.time += dt;
+    const st = this.state, L = st.level, w = this.w;
+    this.pickables.length = 0;
+    for (const b of Object.values(this.banks)) b.begin();
+    const pose = { t: this.time, walk: 0, swing: -1, seed: 0 };
+    const up = V(), fw = V(), pos = V();
+
+    // --- Crew ---
+    const seen = new Set();
+    for (const u of L.units) {
+      seen.add(u.id);
+      let vis = this.units.get(u.id);
+      const cellP = this.r.cellPos(u.pos);
+      if (!vis) {
+        const upv = this.upFor(u.pos);
+        vis = { cell: u.pos, from: this.feet(u.pos, upv), to: this.feet(u.pos, upv), t: 1, dur: 0.01, up: upv, seed: Math.random(), spawn: 0 };
+        this.units.set(u.id, vis);
+      }
+      if (vis.cell !== u.pos) {
+        const upv = this.upFor(u.pos);
+        vis.from = vis.from.clone().lerp(vis.to, Math.min(1, vis.t / vis.dur));
+        vis.to = this.feet(u.pos, upv);
+        vis.up.lerp(upv, 1).normalize();
+        vis.t = 0;
+        vis.dur = Math.max(0.15, u.travel || 0.4);
+        vis.cell = u.pos;
+      }
+      vis.t += dt;
+      vis.spawn = Math.min(1, vis.spawn + dt * 3);
+      const k = Math.min(1, vis.t / vis.dur);
+      pos.copy(vis.from).lerp(vis.to, k);
+      up.copy(vis.up);
+      if (u.target >= 0 && k >= 1) fw.copy(this.r.cellPos(u.target)).sub(cellP);
+      else fw.copy(vis.to).sub(vis.from);
+      if (fw.lengthSq() < 1e-6) fw.set(up.y, up.z, up.x);
+      baseMatrix(tmpM, pos, up, fw);
+      const hitRate = CREW.types[u.type].hitsPerSec;
+      pose.walk = k < 1 ? 1 : 0;
+      pose.swing = k >= 1 && u.target >= 0 ? (this.time * Math.min(3, hitRate) + vis.seed) % 1 : -1;
+      pose.seed = vis.seed;
+      const look = u.type === 0 && u.gender === 'f' ? { ...PUCHU_LOOK, showBow: true } : CREW_LOOKS[u.type];
+      this.banks[look.arch].push(tmpM, look, pose, 0.6 + 0.4 * easeOut(vis.spawn));
+    }
+    for (const id of this.units.keys()) if (!seen.has(id)) this.units.delete(id);
+
+    // --- Pair at home ---
+    if (L.pair && !L.pair.homeless) this._drawPair(L.pair, dt, env);
+
+    // --- Deployed companions ---
+    for (const [key, d] of Object.entries(L.deployed)) {
+      const sp = Number(key);
+      if (w.type[d.cell] !== 0) continue;
+      const c = COMPANIONS[sp];
+      let cell = d.cell;
+      if (L.pair && !L.pair.homeless) { const home = L.pair.structure >= 0 ? w.structures[L.pair.structure] : null; cell = home && home.room.length ? home.room[(sp * 3) % home.room.length] : L.pair.cell; }
+      const upv = this.upFor(cell);
+      pos.copy(this.feet(cell, upv));
+      pos.addScaledVector(V().set(Math.sin(this.time * 0.3 + sp), 0, Math.cos(this.time * 0.3 + sp)).projectOnPlane(upv), 0.25);
+      baseMatrix(tmpM, pos, upv, V().set(Math.cos(this.time * 0.3 + sp), 0, -Math.sin(this.time * 0.3 + sp)));
+      pose.walk = 0.3; pose.swing = -1; pose.seed = sp * 0.13;
+      this._drawCompanion(c, sp, d.variant, tmpM, pose);
+      if (L.pair && !L.pair.homeless && Math.random() < dt * 0.05) this.hearts.push({ pos: pos.clone(), up: upv.clone(), t: 0 });
+    }
+
+    // --- Wild companions: spawn, wander, leave ---
+    this.spawnTimer -= dt;
+    const life = this._faceLife();
+    if (this.spawnTimer <= 0 && this.wild.length < 5 && life > 0.15) {
+      this.spawnTimer = 15 + Math.random() * 25;
+      this._spawnWild();
+    }
+    this.wild = this.wild.filter((c) => (c.life -= dt) > 0 && (!c.leave || (c.leave -= dt) > 0));
+    this.wild.forEach((c, i) => {
+      if (w.type[c.cell] !== 0) { c.life = 0; return; }
+      c.step -= dt;
+      if (c.step <= 0) {
+        c.step = 2 + Math.random() * 4;
+        const next = this._wanderFrom(c.cell);
+        if (next >= 0) { c.from = c.pos.clone(); c.cell = next; c.up = this.upFor(next); c.to = this.feet(next, c.up); c.k = 0; }
+      }
+      c.k = Math.min(1, c.k + dt / 1.2);
+      c.pos.copy(c.from).lerp(c.to, c.k);
+      fw.copy(c.to).sub(c.from);
+      if (fw.lengthSq() < 1e-6) fw.set(c.up.y, c.up.z, c.up.x);
+      baseMatrix(tmpM, c.pos, c.up, fw);
+      pose.walk = c.k < 1 ? 1 : 0; pose.swing = -1; pose.seed = c.seed;
+      const fly = COMPANIONS[c.species].move === 'fly' || COMPANIONS[c.species].move === 'float';
+      if (fly) tmpM.multiply(new THREE.Matrix4().makeTranslation(0, 0.6 + Math.sin(this.time * 2 + c.seed * 9) * 0.15, 0));
+      this._drawCompanion(COMPANIONS[c.species], c.species, c.variant, tmpM, pose, c.leave ? Math.max(0, c.leave / 4) : 1);
+      if (!c.found) this.pickables.push({ kind: 'wild', index: i, pos: c.pos.clone().addScaledVector(c.up, 0.4), radius: 0.9 });
+    });
+
+    // --- Guard ---
+    if (L.guard) {
+      const g = L.guard, h = w.G / 2;
+      pos.set(g.x - h + 0.5, g.y - h + 0.5, g.z - h + 0.5);
+      const cell = Math.round(g.x) + w.G * (Math.round(g.y) + w.G * Math.round(g.z));
+      const upv = this.upFor(Math.max(0, Math.min(w.N - 1, cell)));
+      pos.addScaledVector(upv, -0.5);
+      const rise = g.windup > 0 ? Math.max(0, 1 - g.windup / 3) : 1;
+      const target = L.units[0] ? this.r.cellPos(L.units[0].pos) : V();
+      baseMatrix(tmpM, pos, upv, target.clone().sub(pos));
+      pose.walk = g.windup > 0 ? 0 : 1; pose.swing = -1; pose.seed = 0.7;
+      const gc = GUARD_COLORS[this.fam];
+      this.banks.biped.push(tmpM, { p: gc, s: '#3a3a4a', t: '#5a5a63', h: '#3a2a1a', hair: gc, k: '#c8102e' }, pose, 0.6 + 0.6 * rise);
+      this.pickables.push({ kind: 'guard', pos: pos.clone().addScaledVector(upv, 0.6), radius: 1.3 });
+    }
+
+    // --- Birds above the faces, under the ceiling ---
+    const half = GAME.planet / 2;
+    if (life > 0.1) this.birds.forEach((b, i) => {
+      b.dir.applyAxisAngle(b.axis, b.speed * dt * (b.scatter > 0 ? 3 : 1)).normalize();
+      b.scatter = Math.max(0, b.scatter - dt);
+      const r = cubeDist(b.dir, half) + b.h + (b.scatter > 0 ? 1.2 : 0);
+      pos.copy(b.dir).multiplyScalar(r);
+      fw.copy(b.axis).cross(b.dir);
+      baseMatrix(tmpM, pos, b.dir, fw);
+      pose.walk = 1; pose.swing = -1; pose.seed = b.seed;
+      const pal = { p: this.night ? '#3a3a5a' : '#f4f4f8', s: this.night ? '#2a2a3a' : '#d8dce8', k: '#222' };
+      this.banks.flyer.push(tmpM, pal, pose, 0.7);
+      this.pickables.push({ kind: 'bird', index: i, pos: pos.clone(), radius: 1.0 });
+    });
+
+    // --- Rare event visuals ---
+    this.fx = this.fx.filter((fx) => {
+      fx.t += dt;
+      this._drawFx(fx, dt);
+      if (fx.t >= fx.dur && fx.restore) this.r.setWeather(this.weatherBase || 'clear');
+      return fx.t < fx.dur;
+    });
+
+    // --- Hearts ---
+    this.hearts = this.hearts.filter((hh) => (hh.t += dt) < 2.2);
+    for (const hh of this.hearts) {
+      pos.copy(hh.pos).addScaledVector(hh.up, 0.8 + hh.t * 0.6);
+      baseMatrix(tmpM, pos, hh.up, V().set(hh.up.y, hh.up.z, hh.up.x));
+      pose.walk = 0; pose.seed = hh.t;
+      this.banks.heart.push(tmpM, {}, pose, Math.sin(Math.min(1, hh.t / 2.2) * Math.PI));
+    }
+
+    for (const b of Object.values(this.banks)) b.end();
+  }
+
+  _faceLife() {
+    // Share of the planet that is still there: life leaves as the planet is dug.
+    return 1 - S.progress(this.state);
+  }
+
+  _spawnWild() {
+    const pool = COMPANIONS.map((c, i) => i).filter((i) => COMPANIONS[i].fam.includes(this.fam));
+    if (!pool.length) return;
+    const weights = pool.map((i) => RARITY.spawnWeight[COMPANIONS[i].rarity]);
+    let r = Math.random() * weights.reduce((a, b) => a + b, 0), k = 0;
+    while ((r -= weights[k]) > 0) k++;
+    const species = pool[Math.min(k, pool.length - 1)];
+    let vr = Math.random() * VARIANT_WEIGHTS.reduce((a, b) => a + b, 0), variant = 0;
+    while ((vr -= VARIANT_WEIGHTS[variant]) > 0) variant++;
+    const cell = this.surfaceSpot();
+    if (cell < 0) return;
+    const up = this.upFor(cell);
+    const p = this.feet(cell, up);
+    this.wild.push({ species, variant: Math.min(variant, 5), cell, up, pos: p.clone(), from: p.clone(), to: p.clone(), k: 1, step: 1, life: 120 + Math.random() * 90, seed: Math.random(), found: false });
+  }
+
+  _wanderFrom(cell) {
+    const w = this.w, G = w.G;
+    const x = cell % G, y = ((cell / G) | 0) % G, z = (cell / (G * G)) | 0;
+    const opts = [];
+    for (const [dx, dy, dz] of NEIGHBORS6) {
+      const nx = x + dx, ny = y + dy, nz = z + dz;
+      if (nx < 1 || ny < 1 || nz < 1 || nx >= G - 1 || ny >= G - 1 || nz >= G - 1) continue;
+      const n = nx + G * (ny + G * nz);
+      if (w.type[n] !== 0 || !w.reach[n]) continue;
+      const up = this.upFor(n);
+      const bx = nx - up.x, by = ny - up.y, bz = nz - up.z;
+      const below = w.type[bx + G * (by + G * bz)];
+      if (below && !MATERIALS[below].liquid) opts.push(n);
+    }
+    return opts.length ? opts[Math.floor(Math.random() * opts.length)] : -1;
+  }
+
+  _drawCompanion(c, species, variant, base, pose, scale = 1) {
+    const [p, s] = COMPANION_COLORS[c.name] || ['#cccccc', '#999999'];
+    const vname = VARIANTS[variant];
+    const pal = { p, s: vname === 'spotted' ? '#3a3030' : s, k: '#1e1a22', w: '#ffffff' };
+    const tint = VARIANT_TINTS[vname];
+    const arch = MOVE_ARCH[c.move] || 'quad';
+    this.banks[arch].push(base, pal, pose, (0.85 + c.rarity * 0.08) * scale, tint);
+  }
+
+  _drawPair(pair, dt, env) {
+    const w = this.w;
+    const home = pair.structure >= 0 ? w.structures[pair.structure] : null;
+    if (home && !home.room.length) return;
+    // Scenes play now and then from the unlocked set.
+    pair.clock = (pair.clock || 0) + dt;
+    const mask = this.state.persist.scenes.pair || 1;
+    const scenes = [0, 1, 2, 3, 4].filter((k) => mask & (1 << k));
+    const scene = scenes[Math.floor(pair.clock / 20) % scenes.length];
+    const door = pair.cell ?? home.room[0];
+    if (w.type[door] !== 0) return;
+    const up = this.upFor(door);
+    const p = this.feet(door, up);
+    const side = V().set(up.y, up.z, up.x).normalize();
+    const out = V().crossVectors(side, up);
+    const pose = { t: this.time, walk: 0, swing: -1, seed: 0.2 };
+    const apart = scene === 0 ? 0.22 : 0.34;
+    const dance = scene === 4 ? Math.sin(this.time * 3) * 0.3 : 0;
+    for (const [k, look] of [[-1, { ...CREW_LOOKS[0] }], [1, { ...PUCHU_LOOK, showBow: true }]]) {
+      const q = p.clone().addScaledVector(side, k * apart);
+      if (scene === 3 && home) q.addScaledVector(up, 4);
+      if (scene === 4) q.addScaledVector(up, Math.abs(Math.sin(this.time * 6 + k)) * 0.12);
+      const face = out.clone().applyAxisAngle(up, k * (0.35 + dance));
+      baseMatrix(tmpM, q, up, face);
+      pose.swing = scene === 2 && k === 1 ? (this.time * 1.5) % 1 : -1;
+      pose.seed = k > 0 ? 0.5 : 0.1;
+      this.banks.biped.push(tmpM, look, pose, 1);
+    }
+    if (scene === 1) { // the shared apple
+      baseMatrix(tmpM, p.clone().addScaledVector(up, 0.45), up, out);
+      this.banks.lantern.push(tmpM, {}, { t: this.time, seed: 0 }, 0.4, '#ff3a3a');
+    }
+    if (Math.random() < dt * 0.4) this.hearts.push({ pos: p.clone(), up: up.clone(), t: 0 });
+  }
+
+  _drawFx(fx, dt) {
+    const half = GAME.planet / 2, pose = { t: this.time, walk: 1, swing: -1, seed: 0.3 };
+    const fade = Math.min(1, fx.t / 2, (fx.dur - fx.t) / 2);
+    if (fx.kind === 'dragon') {
+      const [p, s] = DRAGON_COLORS[this.fam];
+      let pos, up, fw;
+      if (fx.scene === 1 && fx.t > 10 && fx.t < 35) { // naps on a peak
+        if (fx.nap === undefined) fx.nap = this.surfaceSpot();
+        if (fx.nap >= 0) { up = this.upFor(fx.nap); pos = this.feet(fx.nap, up); fw = V().set(up.y, up.z, up.x); pose.walk = 0; }
+      }
+      if (!pos) {
+        fx.dir.applyAxisAngle(fx.axis, dt * 0.35).normalize();
+        pos = fx.dir.clone().multiplyScalar(cubeDist(fx.dir, half) + CEIL_H - 1.5);
+        up = fx.dir.clone();
+        fw = V().crossVectors(fx.axis, fx.dir);
+      }
+      baseMatrix(tmpM, pos, up, fw);
+      this.banks.dragon.push(tmpM, { p, s, k: '#111' }, pose, fade);
+      this.pickables.push({ kind: 'dragon', pos: pos.clone(), radius: 2.2 });
+      if (fx.scene === 4 && Math.random() < dt * 2) this.hearts.push({ pos: pos.clone(), up: up.clone(), t: 0 });
+    } else if (fx.kind === 'lanterns') {
+      for (const it of fx.items) {
+        const k = Math.max(0, fx.t - it.delay);
+        if (k <= 0) continue;
+        const h = Math.min(CEIL_H - 1, k * 0.45);
+        const p = it.start.clone().addScaledVector(it.up, h).addScaledVector(it.drift, Math.sin(k * 0.7));
+        baseMatrix(tmpM, p, it.up, V().set(it.up.y, it.up.z, it.up.x));
+        this.banks.lantern.push(tmpM, {}, { t: this.time, seed: it.delay }, fade);
+      }
+    } else if (fx.kind === 'wanderer' && fx.cell >= 0) {
+      const p = this.feet(fx.cell, fx.up);
+      const side = V().set(fx.up.y, fx.up.z, fx.up.x).normalize();
+      baseMatrix(tmpM, p, fx.up, side.clone().cross(fx.up));
+      this.banks.biped.push(tmpM, { p: '#5a3a8a', s: '#3a2a5a', t: '#8a6440', h: '#8a6440', hair: '#e8e8e8', k: '#1e1a22' }, { ...pose, walk: 0, swing: fx.scene === 1 ? (this.time % 1) : -1 }, fade);
+      for (const k of [1, 2]) {
+        baseMatrix(tmpM, p.clone().addScaledVector(side, k * 0.9), fx.up, side.clone().cross(fx.up));
+        this.banks.quad.push(tmpM, { p: '#e9dcc2', s: '#5a3a8a', k: '#1e1a22' }, { ...pose, walk: 0, seed: k }, fade);
+      }
+    } else if (fx.kind === 'stars') {
+      if (!fx.landed && fx.t > 4) { fx.landed = this.surfaceSpot(); }
+      if (fx.landed >= 0 && fx.landed !== undefined && fx.landed !== false) {
+        const up = this.upFor(fx.landed);
+        baseMatrix(tmpM, this.feet(fx.landed, up), up, V().set(up.y, up.z, up.x));
+        this.banks.lantern.push(tmpM, {}, { t: this.time, seed: 1 }, fade * 1.2, '#ffffff');
+      }
+    }
+  }
+}
+
+function easeOut(x) { return 1 - (1 - x) * (1 - x); }

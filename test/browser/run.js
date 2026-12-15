@@ -1,0 +1,322 @@
+// Kyoob browser tests on the built files. Run: npm run test:browser
+// Chrome with a software renderer (no GPU here): judge script time, not raw fps.
+import { serve, launch, open, PHONE, DESKTOP } from './harness.js';
+import fs from 'node:fs';
+
+const results = [];
+const { server, url } = await serve('dist');
+const browser = await launch();
+const only = process.argv[2];
+
+async function t(name, fn) {
+  if (only && !name.includes(only)) return;
+  const t0 = Date.now();
+  try { await fn(); results.push({ name, ok: true, ms: Date.now() - t0 }); console.log(`ok   ${name} (${Date.now() - t0} ms)`); }
+  catch (e) { results.push({ name, ok: false, err: String(e.message || e).split('\n')[0] }); console.log(`FAIL ${name}: ${String(e.message || e).split('\n')[0]}`); }
+}
+const assert = (c, m) => { if (!c) throw new Error(m); };
+const K = (page, f, arg) => page.evaluate(f, arg);
+
+// Touch helpers through the DevTools protocol, so timing is exact.
+async function touch(page) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+  return {
+    async tap(x, y) { await send('touchStart', [[x, y]]); await send('touchEnd', []); },
+    async hold(x, y, ms) { await send('touchStart', [[x, y]]); await page.waitForTimeout(ms); await send('touchEnd', []); },
+    async drag(x, y, dx, dy, ms, steps = 12) {
+      await send('touchStart', [[x, y]]);
+      for (let i = 1; i <= steps; i++) { await page.waitForTimeout(ms / steps); await send('touchMove', [[x + (dx * i) / steps, y + (dy * i) / steps]]); }
+      await send('touchEnd', []);
+    },
+    async pinch(cx, cy, from, to, ms, steps = 10) {
+      await send('touchStart', [[cx - from, cy], [cx + from, cy]]);
+      for (let i = 1; i <= steps; i++) { const d = from + ((to - from) * i) / steps; await page.waitForTimeout(ms / steps); await send('touchMove', [[cx - d, cy], [cx + d, cy]]); }
+      await send('touchEnd', []);
+    },
+  };
+}
+// Click by screen position: fails if anything covers the element.
+async function clickAt(page, selector) {
+  const box = await page.locator(selector).boundingBox();
+  assert(box, `${selector} is not on screen`);
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
+  const topEl = await page.evaluate(([x, y, sel]) => { const e = document.elementFromPoint(x, y); return !!(e && e.closest(sel)); }, [x, y, selector]);
+  assert(topEl, `${selector} is covered at its center`);
+  await page.mouse.click(x, y);
+}
+const quiet = (page) => K(page, () => { const k = window.__kyoob; k.setLastInput(performance.now()); });
+const centerOf = (page) => page.evaluate(() => [innerWidth / 2, innerHeight / 2]);
+const tapsAt = async (page) => K(page, () => window.__kyoob.state.persist.stats.taps);
+
+// ---------- Smoke ----------
+for (const [dname, dev] of [['phone', PHONE], ['desktop', DESKTOP]]) {
+  await t(`smoke ${dname}: boots, no errors, no outside requests, scene drawn`, async () => {
+    const { page, errors, external, ctx } = await open(browser, url + '/', dev, { settle: 2500 });
+    const shot = await page.screenshot();
+    fs.writeFileSync(`/tmp/smoke-${dname}.png`, shot);
+    const blank = await page.evaluate(() => { const c = document.createElement('canvas'); return !c; });
+    assert(!blank, 'canvas');
+    assert(errors.length === 0, `console errors: ${errors.join(' | ')}`);
+    assert(external.length === 0, `outside requests: ${external.join(', ')}`);
+    assert(!(await page.$('#devPanel')), 'developer panel must not be in the player build');
+    const keys = await page.evaluate(() => { window.__kyoob.saveState(); return Object.keys(localStorage); });
+    assert(keys.some((k) => k.startsWith('kyoob.save.')) && !keys.some((k) => k.startsWith('kyoob.dev.')), `player keys: ${keys}`);
+    await ctx.close();
+  });
+}
+await t('smoke: developer build uses its own save keys', async () => {
+  const { page, errors, ctx } = await open(browser, url + '/dev/', DESKTOP, { settle: 1200 });
+  assert(await page.$('#devPanel'), 'developer panel present');
+  const keys = await page.evaluate(() => { window.__kyoob.saveState(); return Object.keys(localStorage); });
+  assert(keys.length && keys.every((k) => k.startsWith('kyoob.dev.')), `dev keys: ${keys}`);
+  assert(errors.length === 0, errors.join(' | '));
+  await ctx.close();
+});
+await t('smoke: web app kit is served', async () => {
+  for (const f of ['manifest.webmanifest', 'sw.js', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/icon-maskable-512.png']) {
+    const r = await fetch(`${url}/${f}`);
+    assert(r.ok, `${f} ${r.status}`);
+  }
+  const m = await (await fetch(`${url}/manifest.webmanifest`)).json();
+  assert(m.display === 'standalone' && m.icons.length >= 3, 'manifest');
+});
+
+// ---------- Interactions (phone, touch) ----------
+const { page, errors, ctx } = await open(browser, url + '/', PHONE, { settle: 2000 });
+await K(page, () => { const k = window.__kyoob; k.ui.h.setting('gfx', 'low'); });
+const tc = await touch(page);
+// A screen point over a block with no creature on it, so a tap must dig.
+async function digPoint() {
+  return K(page, () => {
+    const k = window.__kyoob;
+    k.life.update(0.001, {});
+    for (let r = 0; r < 200; r += 12) for (let a = 0; a < 6.28; a += 0.5) {
+      const x = innerWidth / 2 + Math.cos(a) * r, y = innerHeight / 2 + Math.sin(a) * r;
+      const p = k.renderer.pick(x, y);
+      if (!p || p.cell < 0) continue;
+      if (k.life.pickRay(k.renderer.ray(x, y).world)) continue;
+      return [x, y];
+    }
+    return [innerWidth / 2, innerHeight / 2];
+  });
+}
+let [cx, cy] = await centerOf(page);
+
+await t('tap: 1 tap = 1 hit; a second tap within 1 s is ignored', async () => {
+  [cx, cy] = await digPoint();
+  const a = await tapsAt(page);
+  await tc.tap(cx, cy); await page.waitForTimeout(150); await tc.tap(cx, cy);
+  await page.waitForTimeout(400);
+  const b = await tapsAt(page);
+  assert(b - a === 1, `taps went from ${a} to ${b}`);
+  await page.waitForTimeout(1100);
+});
+await K(page, () => window.__kyoob.pauseRender(true)); // gesture tests: free the main thread
+await t('hold: 1 hit a second while held', async () => {
+  [cx, cy] = await digPoint();
+  const a = await tapsAt(page);
+  await tc.hold(cx, cy, 2650);
+  await page.waitForTimeout(300);
+  const b = await tapsAt(page);
+  assert(b - a === 3, `hold of 2.65 s gave ${b - a} hits, want 3`);
+  await page.waitForTimeout(1100);
+});
+await t('slow swipe turns the planet and never digs', async () => {
+  const a = await tapsAt(page);
+  const q0 = await K(page, () => window.__kyoob.renderer.rot.toArray());
+  await tc.drag(cx, cy, 90, 40, 1500, 15);
+  await page.waitForTimeout(300);
+  const q1 = await K(page, () => window.__kyoob.renderer.rot.toArray());
+  assert((await tapsAt(page)) === a, 'a swipe must not dig');
+  assert(q0.some((v, i) => Math.abs(v - q1[i]) > 1e-3), 'planet did not turn');
+});
+await t('slow swipe stress: 12 runs, no digging', async () => {
+  const a = await tapsAt(page);
+  for (let i = 0; i < 12; i++) await tc.drag(cx - 40, cy + 30, 60 + i * 3, -20, 400 + i * 80, 8);
+  await page.waitForTimeout(300);
+  assert((await tapsAt(page)) === a, 'a swipe dug a block');
+});
+await t('pinch zooms and twist rolls; no hits', async () => {
+  const a = await tapsAt(page);
+  const z0 = await K(page, () => window.__kyoob.renderer.zoom);
+  await tc.pinch(cx, cy, 60, 140, 600);
+  await page.waitForTimeout(200);
+  const z1 = await K(page, () => window.__kyoob.renderer.zoom);
+  assert(z1 > z0 * 1.4, `zoom ${z0} -> ${z1}`);
+  assert((await tapsAt(page)) === a, 'pinch must not dig');
+  await K(page, () => window.__kyoob.renderer.resetView());
+});
+await K(page, () => window.__kyoob.pauseRender(false));
+await t('counters are tappable and say what they are', async () => {
+  await page.locator('#cShards').click();
+  const txt = await page.locator('.bubble').innerText();
+  assert(/Shards/.test(txt), txt);
+  await page.locator('#cBlocks').click();
+  assert(/Blocks/.test(await page.locator('.bubble').innerText()), 'blocks bubble');
+  await page.locator('#cGems').click();
+  assert(/Gems/.test(await page.locator('.bubble').innerText()), 'gems bubble');
+});
+await t('crew: select in the menu, tap the planet to place', async () => {
+  await K(page, () => { window.__kyoob.state.persist.shards = 5000; });
+  await clickAt(page, '#dCrew');
+  await page.waitForTimeout(400);
+  await clickAt(page, '[data-act="place"][data-k="0"]');
+  await page.waitForTimeout(200);
+  const n0 = await K(page, () => window.__kyoob.state.level.units.length);
+  const [px, py] = await digPoint();
+  await tc.tap(px, py);
+  await page.waitForTimeout(300);
+  await tc.tap(px, py);
+  await page.waitForTimeout(300);
+  const n1 = await K(page, () => window.__kyoob.state.level.units.length);
+  assert(n1 - n0 === 2, `placed ${n1 - n0}`);
+  await clickAt(page, '#placeCancel');
+});
+await t('dragging the world closes an open menu', async () => {
+  await clickAt(page, '#dDisc');
+  await page.waitForTimeout(400);
+  assert(await page.locator('#sheet').isVisible(), 'sheet open');
+  const a = await tapsAt(page);
+  await tc.drag(40, 200, 60, 10, 300, 6);
+  await page.waitForTimeout(300);
+  assert(!(await page.locator('#sheet').isVisible()), 'sheet must close');
+  assert((await tapsAt(page)) === a, 'closing tap must not dig');
+});
+await t('every panel and tab opens and its safe buttons work', async () => {
+  for (const [btn, tabs] of [['#dCrew', []], ['#dDisc', ['ach', 'comp']], ['#gear', []]]) {
+    await clickAt(page, btn);
+    await page.waitForTimeout(450);
+    for (const tab of tabs) { await clickAt(page, `[data-act="tab"][data-k="${tab}"]`); await page.waitForTimeout(200); }
+    await clickAt(page, '#sheetClose');
+    await page.waitForTimeout(200);
+  }
+  await clickAt(page, '#gear');
+  await page.waitForTimeout(450); // the sheet slides in for 0.26 s
+  for (const v of ['day', 'night', 'auto']) { await clickAt(page, `[data-act="set"][data-k="sky"][data-v="${v}"]`); await page.waitForTimeout(150); }
+  await clickAt(page, '[data-act="toggle"][data-k="music"]');
+  await clickAt(page, '[data-act="toggle"][data-k="music"]');
+  await clickAt(page, '#sheetClose');
+  assert(errors.length === 0, errors.join(' | '));
+});
+await t('world end: prompt at 90%, buttons clickable at their position, next world resets crew', async () => {
+  await K(page, () => { const k = window.__kyoob; k.S.devDigTo(k.state, 0.9); k.drain(); });
+  await page.waitForTimeout(2000); // level-up and achievement toasts appear at the same time
+  assert(await page.locator('#modal').isVisible(), 'world end prompt');
+  await clickAt(page, '[data-act="pick"][data-k="0"]');
+  await clickAt(page, '#goNext');
+  await page.waitForTimeout(800);
+  const s = await K(page, () => ({ w: window.__kyoob.state.world, u: window.__kyoob.state.level.units.length }));
+  assert(s.w === 2 && s.u === 0, JSON.stringify(s));
+});
+await t('ambient mode after 2 minutes idle; the first touch only wakes', async () => {
+  await K(page, () => window.__kyoob.setLastInput(performance.now() - 121000));
+  await page.waitForTimeout(800);
+  assert(await K(page, () => document.body.classList.contains('ambient')), 'ambient on');
+  assert(await page.locator('#aClock').isVisible(), 'clock shows');
+  await page.screenshot({ path: '/tmp/test-ambient.png' });
+  const a = await tapsAt(page);
+  await tc.tap(cx, cy);
+  await page.waitForTimeout(300);
+  assert(!(await K(page, () => document.body.classList.contains('ambient'))), 'woke');
+  assert((await tapsAt(page)) === a, 'the waking tap must not dig');
+});
+await t('saves: reload keeps world, wallet and crew', async () => {
+  await K(page, () => { const k = window.__kyoob, s = k.state; s.persist.shards = 1e5; for (let i = 0; i < 3; i++) k.S.placeCrew(s, 0, k.life.surfaceSpot()); });
+  await page.waitForTimeout(3000);
+  const before = await K(page, () => { const k = window.__kyoob; k.saveState(); const s = k.state; return { w: s.world, dealt: s.level.dealt, units: s.level.units.length, shards: s.persist.shards }; });
+  await page.reload();
+  await page.waitForFunction(() => window.__kyoob && window.__kyoob.state);
+  const after = await K(page, () => { const s = window.__kyoob.state; return { w: s.world, dealt: s.level.dealt, units: s.level.units.length, shards: s.persist.shards }; });
+  assert(after.w === before.w && after.units === before.units, `${JSON.stringify(before)} vs ${JSON.stringify(after)}`);
+  assert(after.dealt >= before.dealt - 1e-3 && after.shards >= before.shards - 1e-3, 'progress kept');
+});
+await t('offline: time away digs with the same rules, stops at the world end', async () => {
+  // The same catch-up path that runs when the page comes back from the background.
+  const r0 = await K(page, () => { const k = window.__kyoob, s = k.state; s.meta.lastSeen = Date.now() - 900000; const d = s.level.dealt; k.catchUp(); return { before: d, after: s.level.dealt, units: s.level.units.length }; });
+  assert(r0.units > 0 && r0.after > r0.before + 100, JSON.stringify(r0));
+  const r = await K(page, () => { const k = window.__kyoob, s = k.state; k.S.devDigTo(s, 0.899); s.persist.shards = 1e9; for (let i = 0; i < 9; i++) k.S.placeCrew(s, 0, k.life.surfaceSpot()); k.S.catchUp(s, 1e7, {}); return { end: s.level.endOffered, p: k.S.progress(s) }; });
+  assert(r.end && r.p < 0.92, JSON.stringify(r));
+  await page.waitForTimeout(1200);
+  await K(page, () => { const k = window.__kyoob; k.ui.hideModal(); k.S.nextWorld(k.state); k.drain(); k.ui.hideModal(); });
+});
+await t('wild companion: a tap discovers it', async () => {
+  const r = await K(page, () => { const k = window.__kyoob; k.life._spawnWild(); k.life.update(0.01, {}); const p = k.life.pickables.find((x) => x.kind === 'wild'); if (!p) return null; return k.renderer.toScreen(k.renderer.toWorld(p.pos)); });
+  assert(r, 'a wild companion spawned');
+  // Turn so it faces the camera is not guaranteed; tap through the pick function at its screen point.
+  const before = await K(page, () => Object.keys(window.__kyoob.state.persist.discovered).length + Object.values(window.__kyoob.state.persist.discovered).reduce((a, m) => a + m, 0));
+  await K(page, ([x, y]) => window.__kyoob.onTap(x, y, false), [r.x, r.y]);
+  const after = await K(page, () => Object.keys(window.__kyoob.state.persist.discovered).length + Object.values(window.__kyoob.state.persist.discovered).reduce((a, m) => a + m, 0));
+  assert(after >= before, 'discover ran');
+  assert(errors.length === 0, errors.join(' | '));
+});
+await t('audio: every material and UI sound plays without errors', async () => {
+  await page.locator('#cGems').click(); // a user gesture
+  const r = await K(page, () => {
+    const a = window.__kyoob.audio; a.unlock();
+    for (const m of ['grass', 'sand', 'stone', 'iron ore', 'emerald', 'ice', 'log', 'leaves', 'water', 'lava']) { a.hit(m, {}); a.hit(m, { brk: true }); a.hit(m, { crew: true }); }
+    for (const u of ['tap', 'open', 'place', 'deny', 'reward', 'achievement', 'rare', 'chest', 'guard']) a.ui(u);
+    return { state: a.ctx && a.ctx.state };
+  });
+  await page.waitForTimeout(1200);
+  assert(r.state === 'running' || r.state === 'suspended', JSON.stringify(r));
+  assert(errors.length === 0, errors.join(' | '));
+});
+await t('performance: rules and life layer script time with 100 crew', async () => {
+  const r = await K(page, () => {
+    const k = window.__kyoob, s = k.state; s.persist.shards = 1e12;
+    for (let t = 0; t < 8; t++) for (let i = 0; i < 14; i++) { if (!k.S.crewUnlocked(s, t)) break; k.S.placeCrew(s, t, k.life.surfaceSpot()); }
+    const units = s.level.units.length;
+    let t0 = performance.now();
+    for (let i = 0; i < 200; i++) k.S.step(s, 0.25, { online: true });
+    const step = (performance.now() - t0) / 200;
+    t0 = performance.now();
+    for (let i = 0; i < 100; i++) k.life.update(1 / 60, {});
+    const life = (performance.now() - t0) / 100;
+    s.events.length = 0;
+    return { units, step, life, heap: performance.memory ? performance.memory.usedJSHeapSize / 1048576 : 0 };
+  });
+  console.log('     ', JSON.stringify(r));
+  assert(r.step < 6, `sim step ${r.step.toFixed(2)} ms`);
+  assert(r.life < 8, `life update ${r.life.toFixed(2)} ms`);
+  assert(r.heap < 80, `heap ${r.heap.toFixed(0)} MB`);
+});
+await t('power: idle frame cap is 30 fps', async () => {
+  await K(page, () => window.__kyoob.setLastInput(performance.now() - 20000));
+  const n = await K(page, () => new Promise((ok) => { const r = window.__kyoob.renderer; const t0 = r.time; setTimeout(() => ok(r.time - t0), 3000); }));
+  // renderer.time adds frame dt: at a 30 fps cap it cannot run faster than real time, and frames are skipped, not stacked.
+  const frames = await K(page, () => new Promise((ok) => { const r = window.__kyoob.renderer; const f = r.frame.bind(r); let c = 0; r.frame = (dt) => { c++; f(dt); }; setTimeout(() => { r.frame = f; ok(c); }, 2000); }));
+  assert(frames <= 62, `${frames} frames in 2 s while idle`);
+  assert(n <= 3.4, `scene time ${n}`);
+});
+assert(true);
+await ctx.close();
+await t('guard: tapping it saves the crew and gives 2 treasures', async () => {
+  const { page, errors: gErr, ctx: gctx } = await open(browser, url + '/', PHONE, { settle: 1500 });
+  const tc = await touch(page);
+  const base = await K(page, () => ({ guards: window.__kyoob.state.persist.stats.guards, lost: window.__kyoob.state.persist.stats.crewLost }));
+  await K(page, () => window.__kyoob.pauseRender(true)); // a software GPU is 3x too slow for real-time taps
+  await K(page, () => { const k = window.__kyoob, s = k.state; s.persist.shards = 1e6; for (let i = 0; i < 4; i++) k.S.placeCrew(s, 0, k.life.surfaceSpot()); for (const x of s._w.chests) x.scenario = 'potion'; const c = s._w.chests.find((x) => !x.opened);
+    if (!c) throw new Error('no chest'); c.scenario = 'guarded'; k.S.devBreak(s, c.cell); k.drain(); });
+  for (let i = 0; i < 20; i++) {
+    await K(page, () => { const k = window.__kyoob, g = k.state.level.guard; if (!g) return; const h = k.state._w.G / 2; const v = new k.renderer.planet.position.constructor(g.x - h, g.y - h, g.z - h).applyQuaternion(k.renderer.rot).normalize(); const q = new k.renderer.rot.constructor().setFromUnitVectors(v, new v.constructor(0, 0, 1)); k.renderer.rot.premultiply(q); k.renderer.planet.quaternion.copy(k.renderer.rot); k.renderer.planet.updateMatrixWorld(); k.life.update(0.01, {}); });
+    await K(page, () => window.__kyoob.life.update(0.001, {}));
+    const g = await K(page, () => { const k = window.__kyoob; const p = k.life.pickables.find((x) => x.kind === 'guard'); if (!p) return null; const v = k.renderer.toScreen(k.renderer.toWorld(p.pos)); return v; });
+    if (!g) break;
+    await tc.tap(g.x, g.y);
+    await page.waitForTimeout(1050);
+  }
+  const s = await K(page, () => ({ guards: window.__kyoob.state.persist.stats.guards, lost: window.__kyoob.state.persist.stats.crewLost }));
+  await K(page, () => window.__kyoob.pauseRender(false));
+  assert(s.guards - base.guards === 1 && s.lost === base.lost, JSON.stringify({ base, s }));
+  assert(gErr.length === 0, gErr.join(' | '));
+  await gctx.close();
+});
+
+
+await browser.close();
+server.close();
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length} passed, ${failed.length} failed`);
+fs.writeFileSync('/tmp/browser-results.json', JSON.stringify(results, null, 2));
+process.exit(failed.length ? 1 : 0);

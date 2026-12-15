@@ -35,10 +35,11 @@ export function newRun(seed = String(Date.now())) {
       scenes: {},         // rare event id -> bitmask of 5 scenes
       quirks: {},         // crew type -> bitmask of 4 quirks
       keepsakes: {},      // biome id -> true
+      special: { kuchu: false, puchu: false, pair: false }, // named by the pair event
       ach: {},            // achievement id -> date earned (ms)
       stats: newStats(),
     },
-    meta: { settings: { sky: 'auto', reduceMotion: false, haptics: true, textSize: 1, fpsCap: 0 } },
+    meta: { lastSeen: 0, settings: { sky: 'auto', sound: true, music: true, fps: '0', gfx: '', reduceMotion: false, haptics: true, textSize: '1' } },
     level: null,
   };
   startLevel(state);
@@ -51,7 +52,7 @@ function newStats() {
     crewPlaced: 0, crewByType: Array(CREW.types.length).fill(0), crewLost: 0,
     guards: 0, chests: 0, chestByScenario: { potion: 0, collectible: 0, guarded: 0 },
     potions: 0, potionByKind: {}, deploys: 0, ambientSec: 0, playSec: 0,
-    matBlocks: {}, caves: 0, structuresCleared: 0,
+    matBlocks: {}, caves: 0, structuresCleared: 0, villagers: { m: 0, f: 0 },
   };
 }
 
@@ -181,6 +182,7 @@ function breakBlock(state, cell, source) {
   w.type[cell] = 0;
   w.frontier.delete(cell);
   st.blocks++;
+  L.blocks = (L.blocks || 0) + 1;
   st.matBlocks[name] = (st.matBlocks[name] || 0) + 1;
   state.events.push({ kind: 'break', cell, mat: name, source });
 
@@ -219,7 +221,7 @@ export function tap(state, cell) {
   const w = state._w, L = state.level;
   if (cell < 0 || cell >= w.N || !isDiggable(w.type[cell])) return { ok: false, reason: 'not-a-block' };
   if (!touchesReach(w, cell)) return { ok: false, reason: 'hidden' };
-  if (L.time - L.lastTap < 1 / GAME.playerTapsPerSec - 1e-6) return { ok: false, reason: 'cooldown' };
+  if (L.time - L.lastTap < 1 / GAME.playerTapsPerSec - GAME.simStep - 1e-6) return { ok: false, reason: 'cooldown' }; // one step of slack for clock rounding
   L.lastTap = L.time;
   state.persist.stats.taps++;
   const dmg = GAME.playerHitsPerTap * toolMult(state, 'p', w.type[cell]);
@@ -231,7 +233,7 @@ export function tap(state, cell) {
 export function tapGuard(state) {
   const g = state.level.guard, L = state.level;
   if (!g) return { ok: false, reason: 'no-guard' };
-  if (L.time - L.lastTap < 1 / GAME.playerTapsPerSec - 1e-6) return { ok: false, reason: 'cooldown' };
+  if (L.time - L.lastTap < 1 / GAME.playerTapsPerSec - GAME.simStep - 1e-6) return { ok: false, reason: 'cooldown' }; // one step of slack for clock rounding
   L.lastTap = L.time;
   state.persist.stats.taps++;
   g.taps--;
@@ -254,7 +256,11 @@ export function placeCrew(state, type, airCell) {
   state.persist.shards -= cost;
   L.bought[type]++;
   const unit = { id: L.nextUnit++, type, pos: airCell, target: -1, travel: 0, budget: 0 };
-  if (type === 0) unit.gender = state._rng() < 0.5 ? 'm' : 'f'; // m = kuchu, f = puchu
+  if (type === 0) {
+    unit.gender = state._rng() < 0.5 ? 'm' : 'f'; // each villager is a random male or female
+    const v = state.persist.stats.villagers || (state.persist.stats.villagers = { m: 0, f: 0 });
+    v[unit.gender]++;
+  }
   L.units.push(unit);
   const st = state.persist.stats;
   st.crewPlaced++;
@@ -318,6 +324,31 @@ export function deployCompanion(state, species, airCell) {
   return { ok: true, variant };
 }
 
+// The Kuchu Puchu pair: after the pair event, the player can bring them to any planet.
+// One pair per planet. They move into the nearest hollow home with no damage, if there is one.
+export function deployPair(state, airCell) {
+  const P = state.persist, L = state.level, w = state._w;
+  if (!P.special.pair) return { ok: false, reason: 'locked' };
+  if (L.pair && !L.pair.homeless) return { ok: false, reason: 'active' };
+  if (airCell < 0 || airCell >= w.N || w.type[airCell] !== 0 || !w.reach[airCell]) return { ok: false, reason: 'bad-spot' };
+  if (P.gems < ECONOMY.pairDeploy) return { ok: false, reason: 'gems' };
+  P.gems -= ECONOMY.pairDeploy;
+  const [x, y, z] = coords(w, airCell);
+  let home = null, bd = Infinity;
+  for (const st of w.structures) {
+    if (!st.hollow || st.damaged || !st.room.length) continue;
+    const [hx, hy, hz] = coords(w, st.room[0]);
+    const d = (hx - x) ** 2 + (hy - y) ** 2 + (hz - z) ** 2;
+    if (d < bd) { bd = d; home = st; }
+  }
+  const mask = P.scenes.pair || 1;
+  const scenes = [0, 1, 2, 3, 4].filter((k) => mask & (1 << k));
+  L.pair = { structure: home ? home.id : -1, cell: home ? home.room[0] : airCell, scene: scenes[Math.floor(state._rng() * scenes.length)], deployed: true };
+  P.stats.deploys++;
+  state.events.push({ kind: 'deployPair', cell: L.pair.cell });
+  return { ok: true, home: !!home };
+}
+
 // ---------- Chests, items, potions ----------
 
 function openChest(state, chest) {
@@ -360,7 +391,18 @@ export function applyPotion(state, kind, seconds) {
 
 function spawnGuard(state, cell) {
   const w = state._w;
-  const [x, y, z] = coords(w, cell);
+  // A guard climbs out to open air above its chest, where the player can see and tap it.
+  let [x, y, z] = coords(w, cell);
+  const h = w.G / 2;
+  const c = [x - h + 0.5, y - h + 0.5, z - h + 0.5];
+  const ax = [0, 1, 2].reduce((a, b) => (Math.abs(c[b]) > Math.abs(c[a]) ? b : a), 0);
+  const step = Math.sign(c[ax]) || 1;
+  const p = [x, y, z];
+  for (let k = 0; k < w.G && !(w.type[p[0] + w.G * (p[1] + w.G * p[2])] === 0 && w.reach[p[0] + w.G * (p[1] + w.G * p[2])]); k++) {
+    p[ax] += step;
+    if (p[ax] < 0 || p[ax] >= w.G) { p[ax] -= step; break; }
+  }
+  [x, y, z] = p;
   state.level.guard = {
     x, y, z, taps: CHESTS.guardTaps(w.family), life: CHESTS.guardLifeSec,
     windup: CHESTS.guardWindup(w.family), // the guard rises first, so the player has time
@@ -405,14 +447,24 @@ function stepGuard(state, dt) {
 
 function protectedCell(state, i) {
   const p = state.level.pair;
-  return p && !p.homeless && state._w.struct[i] === p.structure;
+  return p && !p.homeless && p.structure >= 0 && state._w.struct[i] === p.structure;
 }
 
 function chooseTarget(state, u, allowProtected) {
   const w = state._w, rng = state._rng;
   // 1. The 6 cells around the unit.
   const local = neighbors(w, u.pos).filter((n) => isDiggable(w.type[n]) && (allowProtected || !protectedCell(state, n)));
-  if (local.length) { u.target = local[Math.floor(rng() * local.length)]; return true; }
+  if (local.length) {
+    // Of the 6 neighbors, prefer the one nearest the surface: the crew widens its crater
+    // layer by layer and stays in view, instead of tunneling straight down.
+    let best = Infinity, pool = [];
+    for (const n of local) {
+      const d = surfaceDepth(w, n);
+      if (d < best) { best = d; pool = [n]; } else if (d === best) pool.push(n);
+    }
+    u.target = pool[Math.floor(rng() * pool.length)];
+    return true;
+  }
   // 2. Walk through reachable air, up to localSearch cells, to the first cell next to a block.
   const seen = new Map([[u.pos, 0]]);
   const q = [u.pos];
@@ -444,6 +496,13 @@ function chooseTarget(state, u, allowProtected) {
   walkTo(state, u, stand, Math.sqrt(bd));
   u.target = best;
   return true;
+}
+
+// Depth below the planet surface (negative outside the planet: trees and structures).
+function surfaceDepth(w, i) {
+  const [x, y, z] = coords(w, i);
+  const lo = w.m, hi = w.m + w.P - 1;
+  return Math.min(x - lo, hi - x, y - lo, hi - y, z - lo, hi - z);
 }
 
 function walkTo(state, u, cell, dist) {
@@ -535,8 +594,11 @@ export function fireEvent(state, ev) {
     const c = pairCandidate(state);
     if (c) {
       L.units = L.units.filter((u) => u !== c.m && u !== c.f); // they leave the crew and move in
-      L.pair = { structure: c.home.id, scene };
+      L.pair = { structure: c.home.id, cell: c.home.room[0], scene };
     }
+    // The two villagers get their names: Kuchu and Puchu. Both, and the pair, become collectibles.
+    const sp = P.special;
+    for (const k of ['kuchu', 'puchu', 'pair']) if (!sp[k]) { sp[k] = true; state.events.push({ kind: 'special', id: k }); }
   }
   state.events.push({ kind: 'rare', id: ev.id, scene, isNew: locked.length > 0 });
 }
@@ -701,6 +763,11 @@ function buildAchievements() {
   POTIONS.kinds.forEach((k) => add(`potion-${k.id}`, `${k.name} Taster`, `Drink a ${k.name} potion.`, (s) => (st(s).potionByKind[k.id] || 0) > 0, 3));
   // Families: finish a world in each.
   FAMILIES.forEach((f) => add(`fam-${f.id}`, `${f.name} Visitor`, `Reach a ${f.name} world.`, (s) => s.order.slice(0, s.world).some((b) => BIOMES[b].family === f.id), 4 + f.id));
+  add('kuchu', 'Kuchu', 'A male villager earns the name Kuchu.', (s) => !!s.persist.special.kuchu, 15);
+  add('puchu', 'Puchu', 'A female villager earns the name Puchu.', (s) => !!s.persist.special.puchu, 15);
+  add('kuchupuchu', 'Kuchu Puchu', 'Find the Kuchu Puchu easter egg.', (s) => !!s.persist.special.pair, 30);
+  add('villager-m', 'Hello, Sir', 'Place a male villager.', (s) => (s.persist.stats.villagers || {}).m > 0, 2);
+  add('villager-f', 'Hello, Madam', 'Place a female villager.', (s) => (s.persist.stats.villagers || {}).f > 0, 2);
   add('caves-1', 'Hollow Earth', 'Open a hidden cave.', (s) => st(s).caves > 0, 3);
   add('caves-50', 'Cave Diver', 'Open 50 hidden caves.', (s) => st(s).caves >= 50, 12);
   add('struct-1', 'Demolition Day', 'Remove a whole structure.', (s) => st(s).structuresCleared > 0, 4);
@@ -735,7 +802,7 @@ export function serialize(state) {
   const damaged = [];
   for (let i = 0; i < w.N; i++) {
     if (gen.type[i] !== 0 && w.type[i] === 0) bits[i >> 3] |= 1 << (i & 7);
-    else if (w.type[i] !== 0 && w.hp[i] < gen.hp[i] - 1e-4) damaged.push(i, +w.hp[i].toFixed(3));
+    else if (w.type[i] !== 0 && w.hp[i] < gen.hp[i] - 1e-4) damaged.push(i, w.hp[i]); // exact: rounding would lose progress on reload
   }
   const level = { ...state.level, broken: b64(bits), damaged, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)),
     structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)) };
@@ -776,14 +843,16 @@ function validate(d) {
     shards: num(P.shards), gems: num(P.gems), lifetimeGems: num(P.lifetimeGems),
     discovered: obj(P.discovered), unlocked: obj(P.unlocked), scenes: obj(P.scenes),
     quirks: obj(P.quirks), keepsakes: obj(P.keepsakes), ach: obj(P.ach),
+    special: { kuchu: false, puchu: false, pair: false, ...obj(P.special) },
     stats: { ...newStats(), ...obj(P.stats) },
   });
   if (d.meta && d.meta.settings) Object.assign(state.meta.settings, d.meta.settings);
+  if (d.meta && Number.isFinite(d.meta.lastSeen)) state.meta.lastSeen = d.meta.lastSeen;
   startLevel(state);
   const L = d.level;
   if (!L || L.world !== d.world) return state; // a bad level starts the world again
   const w = state._w;
-  const keep = ['time', 'dealt', 'secAcc', 'nextUnit', 'potions', 'guard', 'pair', 'eventsDone', 'deployed', 'endOffered', 'offer', 'rewardTaken', 'lastTap'];
+  const keep = ['blocks', 'time', 'dealt', 'secAcc', 'nextUnit', 'potions', 'guard', 'pair', 'eventsDone', 'deployed', 'endOffered', 'offer', 'rewardTaken', 'lastTap'];
   for (const k of keep) if (L[k] !== undefined) state.level[k] = L[k];
   if (Array.isArray(L.bought) && L.bought.length === CREW.types.length) state.level.bought = L.bought.map((x) => num(x));
   if (L.tools) for (const k of Object.keys(state.level.tools)) if (Array.isArray(L.tools[k]) && L.tools[k].length === 3) state.level.tools[k] = L.tools[k].map((t) => Math.min(8, num(t)));

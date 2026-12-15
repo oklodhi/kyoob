@@ -109,90 +109,161 @@ export function generateWorld(seed, worldNumber, biomeId) {
     if (d >= 2 && d <= 6 && rng() < WG.pocketRate) { const i = idx(x, y, z); type[i] = 0; cave[i] = 1; }
   }
 
-  // 3. Surface work per face: pits with liquid, trees, structures.
-  // used marks face cells (u,v) that already hold something.
+  // 3. Terrain on each face: a height map from 3D noise, so neighbor faces agree at
+  // the shared edges. Hills and mountains rise above the 32-block core; ponds sink
+  // into it. Heights taper to 0 near the edges, so the cube outline stays clean.
+  const T = WG.terrain[biome.family];
+  const noise = makeNoise(rng);
   const liquid = MAT[fam.liquid];
   const structures = [];
+  const heights = [];
+  const solidAt = (x, y, z) => inGrid(x, y, z) && type[idx(x, y, z)] !== 0;
   for (let f = 0; f < 6; f++) {
-    const used = new Uint8Array(P * P);
-    const free = (u0, v0, w, d, pad = 1) => {
-      for (let u = u0 - pad; u < u0 + w + pad; u++) for (let v = v0 - pad; v < v0 + d + pad; v++) {
-        if (u < 2 || v < 2 || u > P - 3 || v > P - 3) return false;
-        if (used[u * P + v]) return false;
-      }
-      return true;
-    };
-    const mark = (u0, v0, w, d) => {
-      for (let u = u0; u < u0 + w; u++) for (let v = v0; v < v0 + d; v++) used[u * P + v] = 1;
-    };
-    // Pits
-    const pits = rng.int(WG.pitsPerFace[0], WG.pitsPerFace[1]);
-    for (let p = 0; p < pits; p++) {
-      const r = rng.int(WG.pitRadius[0], WG.pitRadius[1]);
-      const cu = rng.int(4, P - 5), cv = rng.int(4, P - 5);
-      if (!free(cu - r, cv - r, 2 * r + 1, 2 * r + 1, 0)) continue;
-      mark(cu - r, cv - r, 2 * r + 1, 2 * r + 1);
-      const depth = rng.int(1, 2);
-      for (let u = cu - r; u <= cu + r; u++) for (let v = cv - r; v <= cv + r; v++) {
-        if ((u - cu) ** 2 + (v - cv) ** 2 > r * r + 0.5) continue;
-        for (let h = 0; h > -depth; h--) {
-          const [x, y, z] = facePos(f, u, v, h);
-          const i = idx(x, y, z);
-          if (type[i] !== MAT.core) { type[i] = liquid; cave[i] = 0; }
-        }
+    const H = new Int8Array(P * P);
+    for (let u = 0; u < P; u++) for (let v = 0; v < P; v++) {
+      const [x, y, z] = facePos(f, u, v, 0);
+      const k = T.freq;
+      let n = noise(x * k, y * k, z * k) * 0.65 + noise(x * k * 2.1, y * k * 2.1, z * k * 2.1) * 0.25 + noise(x * k * 4.3, y * k * 4.3, z * k * 4.3) * 0.1;
+      n = Math.max(-1, Math.min(1, (n - 0.5) * 3.4));       // stretch to -1..1: value noise stays near its middle
+      // Low ground below -water becomes ponds; high ground rises into hills and peaks.
+      let h = 0;
+      if (n < -T.water) h = -Math.ceil(((-n - T.water) / (1 - T.water)) * T.depth);
+      else if (n > 0) h = Math.pow(n, T.sharp) * T.amp * 1.3;
+      const edge = Math.min(u, v, P - 1 - u, P - 1 - v);
+      h *= Math.max(0, Math.min(1, (edge - 1) / 4));
+      if (T.terrace) h = Math.floor(h / T.terrace) * T.terrace;
+      H[u * P + v] = Math.max(-T.depth, Math.min(T.amp, Math.round(h)));
+    }
+    heights.push(H);
+    // Ponds and lakes: carve down and fill with the family liquid.
+    for (let u = 0; u < P; u++) for (let v = 0; v < P; v++) {
+      const h = H[u * P + v];
+      if (h >= 0) continue;
+      for (let d = 0; d > h; d--) {
+        const [x, y, z] = facePos(f, u, v, d);
+        const i = idx(x, y, z);
+        if (type[i] !== MAT.core) { type[i] = liquid; cave[i] = 0; }
       }
     }
-    // Structures
+    // Hills and mountains: soil over stone, with a top layer. High peaks get a cap.
+    for (let u = 0; u < P; u++) for (let v = 0; v < P; v++) {
+      const h = H[u * P + v];
+      // Beach: flat ground next to water takes the shore material.
+      if (h === 0 && T.shore && nearWater(H, P, u, v)) { const [x, y, z] = facePos(f, u, v, 0); type[idx(x, y, z)] = MAT[T.shore]; }
+      for (let k = 1; k <= h; k++) {
+        const [x, y, z] = facePos(f, u, v, k);
+        let t;
+        if (k === h) t = h >= T.cap && T.capMat ? MAT[T.capMat] : top;
+        else if (h - k <= 2) t = soil;
+        else t = rng() < WG.oreRate ? ores[0] : stone;
+        type[idx(x, y, z)] = t;
+      }
+      // The old surface block under a hill becomes soil, not grass.
+      if (h > 0) { const [x, y, z] = facePos(f, u, v, 0); type[idx(x, y, z)] = h > 3 ? stone : soil; }
+    }
+  }
+  const groundH = (f, u, v) => heights[f][u * P + v];
+
+  // 4. Things on the ground: natural features first, then structures and trees.
+  for (let f = 0; f < 6; f++) {
+    const H = heights[f];
+    const used = new Uint8Array(P * P);
+    const flat = (u0, v0, w, d, pad = 1) => {
+      let lo2 = 99, hi2 = -99;
+      for (let u = u0 - pad; u < u0 + w + pad; u++) for (let v = v0 - pad; v < v0 + d + pad; v++) {
+        if (u < 2 || v < 2 || u > P - 3 || v > P - 3 || used[u * P + v]) return null;
+        const h = H[u * P + v];
+        if (h < 0) return null;
+        lo2 = Math.min(lo2, h); hi2 = Math.max(hi2, h);
+      }
+      return hi2 - lo2 <= 1 ? hi2 : null;
+    };
+    const mark = (u0, v0, w, d) => { for (let u = u0; u < u0 + w; u++) for (let v = v0; v < v0 + d; v++) used[u * P + v] = 1; };
+    const put = (u, v, h, t) => { const [x, y, z] = facePos(f, u, v, h); if (inGrid(x, y, z) && type[idx(x, y, z)] === 0) type[idx(x, y, z)] = t; };
+
+    // Structures on flat ground, with a foundation under any low corner.
     const nStruct = rng.int(WG.structuresPerFace[0], WG.structuresPerFace[1]);
     for (let s = 0; s < nStruct; s++) {
       const tpl = STRUCTURES[rng.weighted([3, 3, 2, 1, 1])];
-      if (tpl.h > m - 1) continue;
-      let placed = false;
-      for (let tries = 0; tries < 20 && !placed; tries++) {
+      for (let tries = 0; tries < 30; tries++) {
         const u0 = rng.int(2, P - 3 - tpl.w), v0 = rng.int(2, P - 3 - tpl.d);
-        if (!free(u0, v0, tpl.w, tpl.d)) continue;
-        mark(u0, v0, tpl.w, tpl.d);
+        const base = flat(u0, v0, tpl.w, tpl.d);
+        if (base === null || base + tpl.h > m - 2) continue;
+        mark(u0 - 1, v0 - 1, tpl.w + 2, tpl.d + 2);
         const sid = structures.length;
-        const rec = { id: sid, kind: tpl.kind, tpl: tpl.id, face: f, u0, v0, cells: [], room: [], hollow: tpl.hollow };
+        const rec = { id: sid, kind: tpl.kind, tpl: tpl.id, face: f, u0, v0, base, cells: [], room: [], hollow: tpl.hollow };
         const wall = MAT[fam.wall], wood = MAT[fam.wood];
         const doorU = u0 + Math.floor(tpl.w / 2);
+        for (let u = u0; u < u0 + tpl.w; u++) for (let v = v0; v < v0 + tpl.d; v++)
+          for (let k = H[u * P + v] + 1; k <= base; k++) put(u, v, k, MAT.cobble); // foundation
         for (let h = 1; h <= tpl.h; h++) for (let u = u0; u < u0 + tpl.w; u++) for (let v = v0; v < v0 + tpl.d; v++) {
           const edge = u === u0 || v === v0 || u === u0 + tpl.w - 1 || v === v0 + tpl.d - 1;
           const roof = h === tpl.h;
-          const [x, y, z] = facePos(f, u, v, h);
+          const [x, y, z] = facePos(f, u, v, base + h);
           const i = idx(x, y, z);
           if (tpl.hollow && !edge && !roof) { rec.room.push(i); continue; }
           if (tpl.hollow && h === 1 && u === doorU && v === v0) { rec.room.push(i); continue; } // door
-          type[i] = roof ? wood : wall;
+          const midU = u === u0 + Math.floor(tpl.w / 2) || v === v0 + Math.floor(tpl.d / 2);
+          const window = tpl.hollow && h === 2 && edge && midU && !(u === doorU && v === v0);
+          type[i] = roof ? wood : window ? MAT.glass : wall;
           struct[i] = sid;
           rec.cells.push(i);
         }
         structures.push(rec);
-        placed = true;
+        break;
       }
     }
-    // Trees (logs and leaves, or stems and caps in the hot families)
+
+    // Natural features for this family.
+    const feats = rng.int(T.features[0], T.features[1]);
+    for (let n = 0; n < feats; n++) {
+      const kind = rng.pick(T.kinds);
+      const u = rng.int(3, P - 4), v = rng.int(3, P - 4);
+      if (used[u * P + v] || H[u * P + v] < 0) continue;
+      const g = groundH(f, u, v);
+      if (kind === 'boulder') {
+        const r = 1 + rng() * 0.8;
+        for (let du = -2; du <= 2; du++) for (let dv = -2; dv <= 2; dv++) for (let k = 1; k <= 2; k++)
+          if (du * du + dv * dv + (k - 1) * (k - 1) * 2 <= r * r + 0.4 && H[(u + du) * P + v + dv] >= 0) put(u + du, v + dv, H[(u + du) * P + v + dv] + k, rng() < 0.5 ? MAT.cobble : stone);
+        mark(u - 1, v - 1, 3, 3);
+      } else if (kind === 'arch') {
+        const dir = rng() < 0.5;
+        const len = 4;
+        if (flat(u, v, dir ? len : 1, dir ? 1 : len, 0) === null) continue;
+        for (const e of [0, len - 1]) for (let k = 1; k <= 3; k++) put(dir ? u + e : u, dir ? v : v + e, g + k, stone);
+        for (let e = 0; e < len; e++) put(dir ? u + e : u, dir ? v : v + e, g + 4, stone);
+        mark(u, v, dir ? len : 1, dir ? 1 : len);
+      } else if (kind === 'spike' || kind === 'pillar' || kind === 'cactus' || kind === 'chorus') {
+        const mat = MAT[{ spike: 'packed ice', pillar: 'basalt', cactus: 'cactus', chorus: 'purpur' }[kind]];
+        const hgt = kind === 'cactus' ? rng.int(2, 3) : rng.int(3, 6);
+        for (let k = 1; k <= hgt; k++) put(u, v, g + k, mat);
+        if (kind === 'spike' && hgt > 3) for (const [du, dv] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) put(u + du, v + dv, g + 1, mat);
+        if (kind === 'chorus') put(u, v, g + hgt + 1, MAT.mushroom);
+        if (kind === 'cactus' && hgt === 3) put(u + 1, v, g + 2, mat);
+        mark(u, v, 1, 1);
+      }
+    }
+
+    // Trees (logs and leaves, or stems and caps in the hot families) on dry land.
     if (biome.family <= 6) {
-      const trees = rng.int(WG.treesPerFace[0], WG.treesPerFace[1]);
+      const trees = rng.int(T.trees[0], T.trees[1]);
       const capMat = biome.family >= 5 ? MAT.mushroom : MAT.leaves;
       for (let t = 0; t < trees; t++) {
         const u = rng.int(3, P - 4), v = rng.int(3, P - 4);
-        if (!free(u - 1, v - 1, 3, 3, 0)) continue;
+        if (used[u * P + v] || H[u * P + v] < 0 || H[u * P + v] >= T.cap || nearWater(H, P, u, v)) continue;
         mark(u - 1, v - 1, 3, 3);
-        const H = rng.int(2, 4);
-        for (let h = 1; h <= H; h++) { const [x, y, z] = facePos(f, u, v, h); type[idx(x, y, z)] = MAT.log; }
+        const g = H[u * P + v];
+        const TH = rng.int(2, 4);
+        for (let h = 1; h <= TH; h++) put(u, v, g + h, MAT.log);
         for (let du = -1; du <= 1; du++) for (let dv = -1; dv <= 1; dv++) for (let dh = 0; dh <= 1; dh++) {
           if (dh === 1 && (du || dv) && rng() < 0.5) continue;
-          const [x, y, z] = facePos(f, u + du, v + dv, H + 1 + dh);
-          if (!inGrid(x, y, z)) continue;
-          const i = idx(x, y, z);
-          if (type[i] === 0) type[i] = capMat;
+          put(u + du, v + dv, g + TH + 1 + dh, capMat);
         }
       }
     }
   }
 
-  // 4. Chests: hidden inside blocks. They open when their block breaks.
+  // 5. Chests: hidden inside blocks. They open when their block breaks.
   const chests = [];
   const nChests = rng.int(CHESTS.perWorld[0], CHESTS.perWorld[1]);
   const scen = CHESTS.scenarios.map((s) => s.weight);
@@ -202,7 +273,8 @@ export function generateWorld(seed, worldNumber, biomeId) {
       let x, y, z;
       if (rng() < CHESTS.surfaceShare) {
         const f = rng.int(0, 5);
-        [x, y, z] = facePos(f, rng.int(2, P - 3), rng.int(2, P - 3), 0);
+        const cu = rng.int(2, P - 3), cv = rng.int(2, P - 3);
+        [x, y, z] = facePos(f, cu, cv, Math.max(0, heights[f][cu * P + cv]));
       } else {
         [x, y, z] = randInner(2, 9);
       }
@@ -212,7 +284,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
     if (cell >= 0) chests.push({ cell, scenario: CHESTS.scenarios[rng.weighted(scen)].id, opened: false });
   }
 
-  // 5. Hit points. hp is the remaining scaled hit points of each block.
+  // 6. Hit points. hp is the remaining scaled hit points of each block.
   const scale = blockScale(worldNumber, biome.family);
   const hp = new Float32Array(N);
   let totalHp = 0, blockCount = 0;
@@ -224,7 +296,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
     blockCount++;
   }
 
-  // 6. Reach: air connected to the outside of the grid. Caves stay unreached.
+  // 7. Reach: air connected to the outside of the grid. Caves stay unreached.
   const reach = new Uint8Array(N);
   const queue = new Int32Array(N);
   let qh = 0, qt = 0;
@@ -234,7 +306,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
     if (type[i] === 0 && !reach[i]) { reach[i] = 1; queue[qt++] = i; }
   }
   const world = { seed, worldNumber, biomeId, family: biome.family, P, m, G, N, type, hp, cave, struct, reach,
-    structures, chests, totalHp, blockCount, scale };
+    structures, chests, totalHp, blockCount, scale, heights };
   floodReach(world, queue, qh, qt);
   return world;
 }
@@ -261,4 +333,30 @@ export function floodReach(world, queue, qh, qt, opened) {
 export function coords(world, i) {
   const G = world.G;
   return [i % G, ((i / G) | 0) % G, (i / (G * G)) | 0];
+}
+
+function nearWater(H, P, u, v) {
+  for (let du = -1; du <= 1; du++) for (let dv = -1; dv <= 1; dv++) {
+    const a = u + du, b = v + dv;
+    if (a >= 0 && b >= 0 && a < P && b < P && H[a * P + b] < 0) return true;
+  }
+  return false;
+}
+
+// Smooth 3D value noise in 0..1, seeded from the world rng.
+function makeNoise(rng) {
+  const perm = new Uint8Array(512), val = new Float32Array(256);
+  for (let i = 0; i < 256; i++) { perm[i] = i; val[i] = rng(); }
+  for (let i = 255; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [perm[i], perm[j]] = [perm[j], perm[i]]; }
+  for (let i = 0; i < 256; i++) perm[i + 256] = perm[i];
+  const h = (x, y, z) => val[perm[(perm[(perm[x & 255] + y) & 255] + z) & 255]];
+  const sm = (t) => t * t * (3 - 2 * t);
+  return (x, y, z) => {
+    const xi = Math.floor(x), yi = Math.floor(y), zi = Math.floor(z);
+    const xf = sm(x - xi), yf = sm(y - yi), zf = sm(z - zi);
+    const l = (a, b, t) => a + (b - a) * t;
+    return l(
+      l(l(h(xi, yi, zi), h(xi + 1, yi, zi), xf), l(h(xi, yi + 1, zi), h(xi + 1, yi + 1, zi), xf), yf),
+      l(l(h(xi, yi, zi + 1), h(xi + 1, yi, zi + 1), xf), l(h(xi, yi + 1, zi + 1), h(xi + 1, yi + 1, zi + 1), xf), yf), zf);
+  };
 }
