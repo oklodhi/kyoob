@@ -75,3 +75,10 @@ The developer build (`dev-build/index.html`) has a **DEV** panel: dig to 90%, gi
 - An iPhone home screen web app can run at 60 fps or 120 fps. Reports do not agree on which one iOS gives. The game uses the rate that the screen reports.
 - After world 66, the biome order repeats and blocks keep getting stronger. A real endgame is still an open decision.
 - The 25 rare scenes play as short scenes with the models in the game. They are not hand-animated.
+
+## Screen layout per device
+
+- Home screen app (iPhone): the canvas fills the full screen. The dock sits just above the home indicator.
+- Phone browser tab: the browser bars hold the edges. The dock keeps the safe-area inset plus 10 px.
+- Desktop browser: the canvas fills the window at full pixel density. The dock keeps an 18 px margin.
+- The renderer reads its size from the canvas box. A resize observer updates it when the screen or orientation changes.

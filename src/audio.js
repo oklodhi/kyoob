@@ -138,6 +138,9 @@ export class Audio {
     else if (kind === 'rare') [392, 523, 659, 784, 1047, 1319].forEach((f, i) => this._tone(t + i * 0.12, 0.8, f, f, 0.07));
     else if (kind === 'chest') { this._noise(t, 0.2, 700, 1, 0.2); [659, 880, 1175].forEach((f, i) => this._tone(t + 0.1 + i * 0.06, 0.3, f, f, 0.1)); }
     else if (kind === 'guard') this._tone(t, 0.4, 140, 90, 0.2, 'sawtooth');
+    else if (kind === 'knock') { for (const k of [0, 0.16]) { this._tone(t + k, 0.07, 190, 150, 0.3, 'triangle'); this._noise(t + k, 0.05, 900, 3, 0.25); } }
+    else if (kind === 'drop') { this._tone(t, 0.6, 1400, 300, 0.07); this._noise(t, 0.5, 3000, 0.6, 0.05, 'highpass'); }
+    else if (kind === 'land') { this._tone(t, 0.18, 120, 60, 0.28); this._noise(t, 0.2, 500, 0.8, 0.2, 'lowpass'); [784, 1175, 1568].forEach((f, i) => this._tone(t + 0.05 + i * 0.05, 0.3, f, f, 0.06)); }
     else if (kind === 'press') this._tone(t, 0.04, 1200, 900, 0.05, 'triangle');
     else if (kind === 'bird') { this._tone(t, 0.08, 2400, 3200, 0.05); this._tone(t + 0.09, 0.07, 2600, 3400, 0.04); this._noise(t, 0.15, 3000, 1, 0.05); }
     else if (kind === 'cloud') { this._noise(t, 0.25, 900, 0.7, 0.12, 'lowpass'); this._tone(t, 0.12, 300, 420, 0.05); }

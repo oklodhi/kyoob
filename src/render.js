@@ -14,6 +14,12 @@ import { GAME } from './content.js';
 import { isDiggable } from './world.js';
 
 const CHUNK = 8;
+// Texture pattern per material: 0 pixels, 1 grass, 2 stone, 3 planks, 4 log, 5 bricks, 6 cobble, 7 leaves, 8 fine grain.
+const PATTERN = {
+  grass: 1, moss: 1, mushroom: 7, stone: 2, deepslate: 2, sculk: 2, terracotta: 2, sandstone: 2, blackstone: 2, basalt: 2, 'end stone': 2, purpur: 5,
+  netherrack: 2, obsidian: 2, 'void stone': 2, 'packed ice': 2, planks: 3, log: 4, cactus: 4, bricks: 5, cobble: 6, gravel: 6, leaves: 7,
+  sand: 8, snow: 8, 'soul soil': 8, clay: 8, dirt: 0, mud: 0, ice: 8, glass: 8, magma: 2,
+};
 export { CEIL_H } from './ambient.js';
 
 // ---------- helpers ----------
@@ -97,22 +103,13 @@ export class Renderer {
       // Layers: gradient, a warm band near the bottom, soft haze bands, and the sun or moon
       // where the key light comes from (top left), so light and sky agree.
       fragmentShader: `uniform vec3 top; uniform vec3 bottom; uniform vec2 uRes; uniform float uNight; uniform float uTime;
-        float hh(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
-        void main(){ vec2 q = gl_FragCoord.xy / uRes; float asp = uRes.x / uRes.y;
-          vec3 c = mix(bottom, top, smoothstep(0.0, 1.0, q.y));
-          c = mix(c, bottom * 1.12, (1.0 - smoothstep(0.0, 0.35, q.y)) * 0.35);
-          float band = sin(q.y * 9.0 + sin(q.x * 3.0 + uTime * 0.02) * 0.6) * 0.5 + 0.5;
-          c += vec3(1.0) * band * 0.025 * (1.0 - q.y);
-          vec2 sp = vec2(0.16, 0.9); vec2 d = (q - sp) * vec2(asp, 1.0); float r = length(d);
-          if (uNight < 0.5) {
-            c += vec3(1.0, 0.86, 0.66) * exp(-r * 6.0) * 0.22 + vec3(1.0, 0.95, 0.85) * exp(-r * 22.0) * 0.25;
-            c = mix(c, vec3(1.0, 0.95, 0.82) * 0.97, smoothstep(0.04, 0.034, r));
-          } else {
-            c += vec3(0.75, 0.8, 1.0) * exp(-r * 7.0) * 0.25;
-            float moon = smoothstep(0.04, 0.034, r);
-            float crater = smoothstep(0.012, 0.008, length(d - vec2(0.01, 0.006))) * 0.12 + smoothstep(0.008, 0.005, length(d + vec2(0.012, -0.004))) * 0.1;
-            c = mix(c, vec3(0.93, 0.94, 1.0) - crater, moon);
-          }
+        void main(){ vec2 q = gl_FragCoord.xy / uRes;
+          // Deep space above, the biome's sky in the middle, a soft glow at the horizon.
+          vec3 space = mix(vec3(0.006, 0.012, 0.045), vec3(0.002, 0.002, 0.015), uNight);
+          vec3 c = mix(bottom, top, smoothstep(0.0, 0.45, q.y));
+          c = mix(c, space, smoothstep(0.3, 0.95, q.y) * 0.94);
+          float band = sin(q.y * 7.0 + sin(q.x * 2.5 + uTime * 0.015) * 0.8) * 0.5 + 0.5;
+          c += mix(vec3(0.55, 0.45, 0.9), vec3(0.4, 0.3, 0.8), uNight) * band * 0.035 * smoothstep(0.2, 0.8, q.y);
           gl_FragColor = vec4(c, 1.0); }`,
     });
     this.sky = new THREE.Mesh(geo, this.skyMat);
@@ -134,23 +131,44 @@ export class Renderer {
       Object.assign(shader.uniforms, U);
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>
-          attribute vec2 aEdge; attribute float aAO; attribute vec3 aAccent; attribute float aSeed; attribute float aKind; attribute float aGlow;
-          varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow;`)
+          attribute vec2 aEdge; attribute float aAO; attribute vec3 aAccent; attribute float aSeed; attribute float aKind; attribute float aGlow; attribute float aPat;
+          varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
-          vEdge = aEdge; vAO = aAO; vAccent = aAccent; vSeed = aSeed; vKind = aKind; vGlow = aGlow;`);
+          vEdge = aEdge; vAO = aAO; vAccent = aAccent; vSeed = aSeed; vKind = aKind; vGlow = aGlow; vPat = aPat;`);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           uniform float uTime; uniform float uGlow; uniform float uNight;
-          varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow;
-          float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }`)
+          varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;
+          float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+          // Height of the texture at a texel (0..1): each material has its own pattern.
+          float texH(vec2 uv, float pat, float seed) {
+            vec2 c = floor(uv * 8.0);
+            float n = h21(c + seed * 97.0);
+            if (pat < 0.5) return n;                                                    // default: pixels
+            if (pat < 1.5) return mix(n, 1.0, step(0.72, n)) * 0.8 + 0.2 * step(0.85, h21(c + 7.0)); // grass: tufts
+            if (pat < 2.5) { float crack = step(0.93, h21(vec2(c.x + c.y, seed * 13.0))) + step(0.95, h21(vec2(c.x - c.y, seed * 29.0))); return clamp(0.6 + 0.4 * n - crack, 0.0, 1.0); } // stone: cracks
+            if (pat < 3.5) { float seam = step(fract(uv.y * 4.0), 0.1); float nail = step(0.96, n) * step(fract(uv.x * 2.0), 0.15); return 0.75 + 0.2 * n - 0.6 * seam - 0.3 * nail; } // planks
+            if (pat < 4.5) { float bark = step(0.5, fract(uv.x * 5.0 + h21(vec2(c.x, 1.0)) * 0.4)); return 0.5 + 0.3 * bark + 0.2 * n; } // log
+            if (pat < 5.5) { float row = floor(uv.y * 4.0); float off = mod(row, 2.0) * 0.25; float mort = step(fract(uv.y * 4.0), 0.12) + step(fract(uv.x * 2.0 + off), 0.06); return clamp(0.85 + 0.15 * n - mort, 0.0, 1.0); } // bricks
+            if (pat < 6.5) { vec2 g = uv * 3.0; vec2 f = fract(g) - 0.5; float d = length(f + (vec2(h21(floor(g)), h21(floor(g) + 3.0)) - 0.5) * 0.4); return clamp(1.0 - d * 1.6 + n * 0.15, 0.0, 1.0); } // cobble
+            if (pat < 7.5) return step(0.22, n) * (0.6 + 0.4 * n);                    // leaves: holes
+            return 0.7 + 0.3 * h21(floor(uv * 16.0) + seed * 31.0);                      // sand, snow: fine grain
+          }`)
         .replace('#include <color_fragment>', `#include <color_fragment>
           {
-            vec2 cell = floor(vEdge * 6.0);
+            vec2 cell = floor(vEdge * 8.0);
             float r = h21(cell + vSeed * 97.0);
             vec3 base = diffuseColor.rgb;
-            if (vKind > 1.5) { diffuseColor.rgb = r > 0.74 ? vAccent : base; }          // ore speckles
-            else { diffuseColor.rgb = mix(base, vAccent, step(0.55, r) * 0.7); }       // soft pixel texture
-            ${liquid ? 'diffuseColor.rgb *= 0.9 + 0.1 * sin(uTime*1.7 + (vEdge.x+vEdge.y)*9.0 + vSeed*6.0);' : ''}
+            float th = texH(vEdge, vPat, vSeed);
+            float tn = texH(vEdge + vec2(-0.125, 0.125), vPat, vSeed);                // neighbor texel toward the light
+            if (vKind > 1.5) { diffuseColor.rgb = r > 0.74 ? vAccent : base; th = r > 0.74 ? 1.0 : th; } // ore speckles
+            else { diffuseColor.rgb = mix(base, vAccent, (1.0 - th) * 0.75); }
+            diffuseColor.rgb *= 0.82 + 0.22 * th + (th - tn) * 0.16;                  // emboss: texels look raised
+            // Raised tile: light on the top and left rims, shade on the bottom and right rims.
+            float rimL = 1.0 - smoothstep(0.0, 0.09, vEdge.x), rimR = 1.0 - smoothstep(0.0, 0.09, 1.0 - vEdge.x);
+            float rimT = 1.0 - smoothstep(0.0, 0.09, 1.0 - vEdge.y), rimB = 1.0 - smoothstep(0.0, 0.09, vEdge.y);
+            diffuseColor.rgb *= 1.0 + 0.1 * max(rimL, rimT) - 0.16 * max(rimR, rimB);
+            ${liquid ? 'diffuseColor.rgb *= 0.93 + 0.07 * sin(uTime * 0.9 + vEdge.y * 6.0 + sin(vEdge.x * 4.0 + uTime * 0.5) + vSeed * 6.0);' : ''}
             float e = min(min(vEdge.x, 1.0 - vEdge.x), min(vEdge.y, 1.0 - vEdge.y));
             float bevel = smoothstep(0.0, 0.07, e);                                   // rounded edge look
             diffuseColor.rgb *= mix(0.8, 1.0, bevel);
@@ -159,14 +177,12 @@ export class Renderer {
           }`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
           totalEmissiveRadiance += diffuseColor.rgb * vGlow * uGlow;
-          ${liquid ? `{ vec2 gp = floor(vEdge * 5.0) + vSeed * 31.0; float tw = sin(uTime * 2.3 + h21(gp) * 40.0);
-            totalEmissiveRadiance += vec3(1.0) * smoothstep(0.996, 1.0, tw) * (0.5 - 0.25 * uNight);
-            totalEmissiveRadiance += diffuseColor.rgb * (0.32 - 0.12 * uNight); }` : ''}`);
+          ${liquid ? `{ totalEmissiveRadiance += diffuseColor.rgb * (0.1 - 0.04 * uNight); }` : ''}`);
     };
     this.solidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 });
     this.solidMat.onBeforeCompile = (s) => patch(s, false);
     // Liquids: Phong with a strong specular, so sun and moon light glint on water and lava.
-    this.liquidMat = new THREE.MeshPhongMaterial({ vertexColors: true, specular: 0xffffff, shininess: 120, transparent: true, opacity: 0.86, depthWrite: false });
+    this.liquidMat = new THREE.MeshPhongMaterial({ vertexColors: true, specular: 0x9fb8cc, shininess: 55, transparent: true, opacity: 0.82, depthWrite: false });
     this.liquidMat.onBeforeCompile = (s) => patch(s, true);
   }
 
@@ -221,20 +237,15 @@ export class Renderer {
     this.halo = new THREE.Mesh(new THREE.PlaneGeometry(100, 100), hm);
     this.halo.renderOrder = -1;
     this.scene.add(this.halo);
-    // Far planets: small voxel worlds in the distance.
+    // Magic dust: slow, twinkling sparkles around the planet.
+    const dn = 140, dp = new Float32Array(dn * 3);
+    this.dust = Array.from({ length: dn }, () => ({ d: new THREE.Vector3().randomDirection(), r: 24 + Math.random() * 14, s: Math.random() }));
+    const dg = new THREE.BufferGeometry();
+    dg.setAttribute('position', new THREE.BufferAttribute(dp, 3));
+    this.dustPts = new THREE.Points(dg, new THREE.PointsMaterial({ color: 0xffe8ff, size: 2.2, sizeAttenuation: false, transparent: true, opacity: 0.7, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.dustPts.frustumCulled = false;
+    this.scene.add(this.dustPts);
     this.far = [];
-    const specs = [[-170, 95, -360, 9, '#e8d2a0', '#c27a52'], [230, -70, -420, 6, '#b88ac7', '#e8e6b0'], [130, 170, -480, 13, '#8fbbe8', '#f4f8ff'], [-260, -140, -520, 7, '#8a3a3a', '#ff8a2a']];
-    for (const [x, y, z, size, a, b] of specs) {
-      const g = new THREE.Group();
-      const core = new THREE.Mesh(new RoundedBoxGeometry(size, size, size, 2, size * 0.08), new THREE.MeshStandardMaterial({ color: a, roughness: 0.9 }));
-      const cap = new THREE.Mesh(new RoundedBoxGeometry(size * 1.02, size * 0.25, size * 1.02, 2, size * 0.05), new THREE.MeshStandardMaterial({ color: b, roughness: 0.9 }));
-      cap.position.y = size * 0.4;
-      g.add(core, cap);
-      g.position.set(x, y, z);
-      g.rotation.set(Math.random(), Math.random(), 0);
-      this.scene.add(g);
-      this.far.push(g);
-    }
     // Shooting stars at night.
     this.meteor = new THREE.Mesh(new THREE.BoxGeometry(14, 0.35, 0.35), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
     this.meteor.position.z = -300;
@@ -243,7 +254,15 @@ export class Renderer {
   }
 
   _stepSkyExtras(dt) {
-    for (const g of this.far) { g.rotation.y += dt * 0.02; g.rotation.x += dt * 0.007; g.visible = this.quality !== 'low'; }
+    const dp = this.dustPts.geometry.getAttribute('position');
+    this.dust.forEach((p, i) => {
+      p.d.applyAxisAngle(_axisY, dt * 0.01 * (0.5 + p.s));
+      const r = p.r + Math.sin(this.time * 0.3 + p.s * 20) * 1.2;
+      dp.array[i * 3] = p.d.x * r; dp.array[i * 3 + 1] = p.d.y * r; dp.array[i * 3 + 2] = p.d.z * r;
+    });
+    dp.needsUpdate = true;
+    this.dustPts.material.opacity = 0.45 + 0.25 * Math.sin(this.time * 0.7);
+    this.dustPts.visible = this.quality !== 'low';
     this.meteorT -= dt;
     const m = this.meteor;
     if (this.night && this.meteorT <= 0) { this.meteorT = 9 + Math.random() * 14; m.userData = { t: 0, x: -150 + Math.random() * 300, y: 60 + Math.random() * 120 }; }
@@ -296,7 +315,8 @@ export class Renderer {
     const n = this.night;
     this.skyMat.uniforms.top.value.set(n ? p[2] : p[0]);
     this.skyMat.uniforms.bottom.value.set(n ? p[3] : p[1]);
-    this.stars.visible = n || (this.w && this.w.family >= 5);
+    this.stars.visible = true;
+    this.stars.material.opacity = n ? 0.9 : 0.35; // faint stars by day: the planet floats in space
     this.hemi.intensity = n ? 0.7 : 0.62;
     this.hemi.color.set(n ? 0xa8b4ff : 0xdfe8ff);
     this.hemi.groundColor.set(n ? 0x5a4a8a : 0x9a88b8);
@@ -352,8 +372,8 @@ export class Renderer {
       if (t === 0) return cave[i] && !reach[i];
       return !MATERIALS[t].liquid;
     };
-    const solidB = { pos: [], nor: [], col: [], acc: [], edge: [], ao: [], seed: [], kind: [], glow: [], idx: [] };
-    const liqB = { pos: [], nor: [], col: [], acc: [], edge: [], ao: [], seed: [], kind: [], glow: [], idx: [] };
+    const solidB = { pos: [], nor: [], col: [], acc: [], edge: [], ao: [], seed: [], kind: [], glow: [], pat: [], idx: [] };
+    const liqB = { pos: [], nor: [], col: [], acc: [], edge: [], ao: [], seed: [], kind: [], glow: [], pat: [], idx: [] };
     const h = this.half;
     for (let z = cz * CHUNK; z < Math.min(G, cz * CHUNK + CHUNK); z++)
       for (let y = cy * CHUNK; y < Math.min(G, cy * CHUNK + CHUNK); y++)
@@ -368,6 +388,7 @@ export class Renderer {
           const tint = 0.93 + seed * 0.1;
           const kind = m.ore || m.gem ? 2 : 1;
           const glow = MAT_GLOW[m.name] || 0;
+          const pat = PATTERN[m.name] ?? 0;
           for (let a = 0; a < 3; a++) for (const s of [-1, 1]) {
             const p = [x, y, z]; p[a] += s;
             if (liquid) {
@@ -401,7 +422,7 @@ export class Renderer {
               B.col.push(c0.r * tint, c0.g * tint, c0.b * tint);
               B.acc.push(c1.r, c1.g, c1.b);
               B.edge.push(cu, cv);
-              B.seed.push(seed); B.kind.push(kind); B.glow.push(glow);
+              B.seed.push(seed); B.kind.push(kind); B.glow.push(glow); B.pat.push(pat);
             }
             // Flip the diagonal to follow the occlusion, so dark corners do not streak.
             if (aos[0] + aos[2] > aos[1] + aos[3]) B.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -428,6 +449,7 @@ export class Renderer {
         g.setAttribute('aSeed', new THREE.Float32BufferAttribute(B.seed, 1));
         g.setAttribute('aKind', new THREE.Float32BufferAttribute(B.kind, 1));
         g.setAttribute('aGlow', new THREE.Float32BufferAttribute(B.glow, 1));
+        g.setAttribute('aPat', new THREE.Float32BufferAttribute(B.pat, 1));
         g.setIndex(B.idx);
         g.computeBoundingSphere();
       }
@@ -595,6 +617,39 @@ export class Renderer {
     attr.needsUpdate = true;
   }
 
+  // A quick pop of light on a block that was hit. big: the block broke.
+  popBlock(cell, big) {
+    if (!this.pops) {
+      this.pops = [];
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending });
+      this.popMesh = new THREE.InstancedMesh(new RoundedBoxGeometry(1, 1, 1, 2, 0.12), mat, 16);
+      this.popMesh.count = 0; this.popMesh.frustumCulled = false;
+      this.planet.add(this.popMesh);
+    }
+    if (this.pops.length >= 16) this.pops.shift();
+    this.pops.push({ p: this.cellPos(cell), t: 0, big });
+    if (big && !this.reduceMotion) this.shake = 0.16;
+  }
+  _stepPops(dt) {
+    if (!this.pops) return;
+    const m = new THREE.Matrix4();
+    this.pops = this.pops.filter((p) => (p.t += dt) < 0.22);
+    this.pops.forEach((p, i) => {
+      const k = p.t / 0.22, s = 1.0 + (p.big ? 0.35 : 0.14) * Math.sin(k * Math.PI);
+      m.makeScale(s, s, s).setPosition(p.p);
+      this.popMesh.setMatrixAt(i, m);
+    });
+    this.popMesh.count = this.pops.length;
+    this.popMesh.material.opacity = 0.35;
+    this.popMesh.instanceMatrix.needsUpdate = true;
+    if (this.shake > 0) {
+      this.shake -= dt;
+      const a = Math.max(0, this.shake) * 0.9;
+      this.camera.position.set(this.pan.x + (Math.random() - 0.5) * a, this.pan.y + (Math.random() - 0.5) * a, this.dist);
+      if (this.shake <= 0) this._placeCamera();
+    }
+  }
+
   setQuality(q) { if (q !== this.quality) { this.quality = q; this.shadowDirty = true; } }
   // Weather on every face at once (rare events). 'restore' gives each face its own weather again.
   setWeather(kind) {
@@ -609,6 +664,7 @@ export class Renderer {
     this.uniforms.uTime.value = this.time;
     this.rebuild(this.quality === 'low' ? 2 : 6);
     if (this.ambient) this.ambient.update(dt, this.night);
+    this._stepPops(dt);
     this._stepSkyExtras(dt);
     this.stars.rotation.y += dt * 0.004;
     this.planet.updateMatrixWorld();

@@ -13,6 +13,7 @@ export class Input {
     this.ptrs = new Map();
     this.mode = 'none';   // none | pending | hold | rotate | multi | pan | blocked
     this.vel = { x: 0, y: 0 };
+    this.log = [];  // last 40 input decisions, for tests and bug reports
     el.addEventListener('pointerdown', (e) => this.down(e));
     el.addEventListener('pointermove', (e) => this.move(e));
     el.addEventListener('pointerup', (e) => this.up(e));
@@ -23,7 +24,10 @@ export class Input {
     window.addEventListener('keydown', (e) => this.key(e));
   }
 
+  note(what, e) { this.log.push(`${Math.round(e ? e.timeStamp : performance.now())} ${what} ${this.mode}`); if (this.log.length > 40) this.log.shift(); }
+
   down(e) {
+    this.note('down', e);
     this.el.setPointerCapture?.(e.pointerId);
     const p = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: e.timeStamp, button: e.button };
     this.ptrs.set(e.pointerId, p);
@@ -51,6 +55,7 @@ export class Input {
       if (this.mode !== 'holdArmed' || this.ptrs.size !== 1) return;
       const p = [...this.ptrs.values()][0];
       this.mode = 'hold';
+      this.note('holdTap');
       this.h.tap(p.x, p.y, true);
       this.holdTimer = setInterval(() => {
         const q = [...this.ptrs.values()][0];
@@ -89,6 +94,7 @@ export class Input {
       // for big moves; before the first hit, any move past the dead zone is a drag.
       if (this.mode === 'hold' && Math.hypot(p.x - p.sx, p.y - p.sy) < DEAD_ZONE * 3) return;
       this.stopHold();
+      this.note('toRotate', e);
       this.mode = 'rotate';
     }
     if (this.mode === 'rotate') {
@@ -100,12 +106,13 @@ export class Input {
   }
 
   up(e) {
+    this.note('up', e);
     const p = this.ptrs.get(e.pointerId);
     this.ptrs.delete(e.pointerId);
     if (!p) return;
     if (this.ptrs.size === 0) {
       this.stopHold();
-      if (this.mode === 'pending' || this.mode === 'holdArmed') this.h.tap(p.x, p.y, false);
+      if (this.mode === 'pending' || this.mode === 'holdArmed') { this.note('tap', e); this.h.tap(p.x, p.y, false); }
       if (this.mode === 'rotate' && e.timeStamp - (this.lastMove || 0) < 80) this.h.fling(this.vel.x, this.vel.y);
       this.mode = 'none';
     } else if (this.mode === 'multi') {

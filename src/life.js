@@ -21,7 +21,7 @@ export class Life {
     this.r = renderer;
     const g = renderer.planet;
     this.banks = {};
-    for (const a of ['biped', 'goalem', 'cart', 'tnt', 'beacon', 'sculk', 'bore', 'voidEngine', 'quad', 'hopper', 'flyer', 'swimmer', 'floater', 'dragon', 'heart', 'lantern']) {
+    for (const a of ['biped', 'goalem', 'cart', 'tnt', 'beacon', 'sculk', 'bore', 'voidEngine', 'quad', 'hopper', 'flyer', 'swimmer', 'floater', 'dragon', 'heart', 'lantern', 'halo']) {
       this.banks[a] = new ModelBank(g, a, a === 'biped' ? 480 : a === 'heart' || a === 'lantern' ? 48 : 240);
     }
     this.units = new Map();   // unit id -> visual state
@@ -93,6 +93,7 @@ export class Life {
 
   onEvent(ev) {
     if (ev.kind === 'rare') this.startRare(ev);
+    if (ev.kind === 'deploy') { this.drops = this.drops || {}; this.drops[ev.species] = { t: 0, landed: false }; }
     if (ev.kind === 'crewLost') this.units.delete(ev.unit);
   }
 
@@ -206,9 +207,21 @@ export class Life {
       const upv = this.upFor(cell);
       pos.copy(this.feet(cell, upv));
       pos.addScaledVector(V().set(Math.sin(this.time * 0.3 + sp), 0, Math.cos(this.time * 0.3 + sp)).projectOnPlane(upv), 0.25);
+      // Drop-in: the companion falls from the sky, then lands with a burst.
+      const drop = this.drops && this.drops[sp];
+      if (drop && drop.t < 0.7) {
+        drop.t += dt;
+        const k = Math.min(1, drop.t / 0.7);
+        pos.addScaledVector(upv, 7 * (1 - k * k));
+        if (k >= 1 && !drop.landed) { drop.landed = true; this.landed = { pos: pos.clone(), up: upv.clone() }; }
+      }
       baseMatrix(tmpM, pos, upv, V().set(Math.cos(this.time * 0.3 + sp), 0, -Math.sin(this.time * 0.3 + sp)));
       pose.walk = 0.3; pose.swing = -1; pose.seed = sp * 0.13;
       this._drawCompanion(c, sp, d.variant, tmpM, pose);
+      // A golden halo marks a companion that the player brought here.
+      const hp = pos.clone().addScaledVector(upv, 1.25 + Math.sin(this.time * 2 + sp) * 0.06);
+      baseMatrix(tmpM, hp, upv, V().set(1, 0, 0).applyAxisAngle(upv, this.time * 0.8));
+      this.banks.halo.push(tmpM, {}, { t: this.time, seed: sp }, 1);
       if (L.pair && !L.pair.homeless && Math.random() < dt * 0.05) this.hearts.push({ pos: pos.clone(), up: upv.clone(), t: 0 });
     }
 

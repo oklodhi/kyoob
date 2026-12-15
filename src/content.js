@@ -41,7 +41,7 @@ export const TOOLS = {
   tierNames: ['Wud', 'Stoan', 'Copr', 'Ironn', 'Goald', 'Dimond', 'Netheright', 'Glimmersteel', 'Voidheart'],
   mult: [1, 1.8, 3.2, 5.6, 9.5, 16, 27, 45, 75],
   // Gem cost of tier t. One tool set serves the player and every crew type, so it costs more.
-  cost: (t) => Math.round(10 * Math.pow(2.3, t - 1)),
+  cost: (t, world = 1) => Math.round(9 * Math.pow(2.2, t - 1) * (1 + 0.02 * (world - 1))), // grows a little with the world
   maxTier: (family) => Math.min(8, family + 2),
 };
 
@@ -49,7 +49,7 @@ export const TOOLS = {
 // The next type opens only when the type before it is at its limit.
 export const CREW = {
   costGrowth: 1.10,
-  // A type opens at world `opens`. There is no limit: each unit costs more than the one before.
+  // Every type is open from the start. Unit n costs cost * costGrowth^n * the world's block strength.
   types: [
     { id: 'villager', name: 'Villager',       hitsPerSec: 1,   cost: 40,    opens: 1 },
     { id: 'goalem',  name: 'Iron Goalem',     hitsPerSec: 2,   cost: 300,   opens: 1 },
@@ -57,8 +57,8 @@ export const CREW = {
     { id: 'tnt',     name: 'TNTeam',          hitsPerSec: 12,  cost: 1.2e4, opens: 7 },
     { id: 'beeken',  name: 'Beeken Laser',    hitsPerSec: 30,  cost: 8e4,   opens: 13 },
     { id: 'sculk',   name: 'Sculk Siphon',    hitsPerSec: 75,  cost: 5e5,   opens: 21 },
-    { id: 'bore',    name: 'Netheright Bore', hitsPerSec: 180, cost: 1e6,   opens: 31 },
-    { id: 'void',    name: 'Void Engine',     hitsPerSec: 450, cost: 4e6,   opens: 43 },
+    { id: 'bore',    name: 'Netheright Bore', hitsPerSec: 180, cost: 5e5,   opens: 31 },
+    { id: 'void',    name: 'Void Engine',     hitsPerSec: 450, cost: 1.6e6, opens: 43 },
   ],
 };
 
@@ -125,16 +125,17 @@ export const WORLD_GEN = {
   structuresPerFace: [1, 2],
   // Terrain per family. amp: highest hill. depth: deepest pond. water: noise level below which
   // ground turns to ponds (smaller = more water). sharp: peak shape. cap: height where caps start. shore: beach block.
+  // ravine: chance of 1-2 ravines on a face. ravineFloor: a liquid floor in the ravine.
   terrain: [
-    { amp: 5, depth: 2, water: 0.55, sharp: 1.0, freq: 0.11, cap: 4, capMat: 'stone', shore: 'sand', trees: [4, 7], features: [1, 3], kinds: ['boulder', 'boulder', 'arch'] },
-    { amp: 5, depth: 2, water: 0.6, sharp: 1.1, freq: 0.12, cap: 5, capMat: 'snow', shore: 'gravel', trees: [5, 9], features: [1, 3], kinds: ['boulder', 'arch'] },
-    { amp: 3, depth: 2, water: 0.7, sharp: 0.9, freq: 0.09, cap: 9, capMat: null, shore: 'sand', trees: [2, 5], features: [2, 4], kinds: ['cactus', 'cactus', 'boulder', 'arch'] },
-    { amp: 6, depth: 2, water: 0.66, sharp: 1.3, freq: 0.12, cap: 3, capMat: 'snow', shore: 'gravel', trees: [2, 4], features: [2, 4], kinds: ['spike', 'spike', 'boulder'] },
-    { amp: 3, depth: 2, water: 0.4, sharp: 1.0, freq: 0.1, cap: 9, capMat: null, shore: 'sand', trees: [1, 3], features: [1, 3], kinds: ['boulder', 'arch'] },
-    { amp: 5, depth: 2, water: 0.6, sharp: 1.2, freq: 0.13, cap: 9, capMat: null, shore: 'soul soil', trees: [2, 4], features: [2, 4], kinds: ['pillar', 'boulder'] },
-    { amp: 6, depth: 2, water: 0.66, sharp: 1.4, freq: 0.14, cap: 9, capMat: null, shore: 'blackstone', trees: [0, 2], features: [3, 5], kinds: ['pillar', 'pillar', 'arch'] },
-    { amp: 4, depth: 1, water: 0.75, sharp: 0.8, freq: 0.1, cap: 9, capMat: null, shore: null, terrace: 2, trees: [0, 0], features: [3, 5], kinds: ['chorus', 'chorus', 'pillar'] },
-    { amp: 3, depth: 1, water: 0.85, sharp: 0.8, freq: 0.12, cap: 9, capMat: null, shore: null, terrace: 1, trees: [0, 0], features: [1, 3], kinds: ['pillar'] },
+    { amp: 5, depth: 2, water: 0.55, sharp: 1.0, freq: 0.11, cap: 4, capMat: 'stone', shore: 'sand', trees: [4, 7], features: [1, 3], kinds: ['boulder', 'boulder', 'arch'], ravine: 0.35, ravineFloor: true },
+    { amp: 5, depth: 2, water: 0.6, sharp: 1.1, freq: 0.12, cap: 5, capMat: 'snow', shore: 'gravel', trees: [5, 9], features: [1, 3], kinds: ['boulder', 'arch'], ravine: 0.5, ravineFloor: true },
+    { amp: 3, depth: 2, water: 0.7, sharp: 0.9, freq: 0.09, cap: 9, capMat: null, shore: 'sand', trees: [2, 5], features: [2, 4], kinds: ['cactus', 'cactus', 'boulder', 'arch'], ravine: 0.45, ravineFloor: false },
+    { amp: 6, depth: 2, water: 0.66, sharp: 1.3, freq: 0.12, cap: 3, capMat: 'snow', shore: 'gravel', trees: [2, 4], features: [2, 4], kinds: ['spike', 'spike', 'boulder'], ravine: 0.6, ravineFloor: false },
+    { amp: 3, depth: 2, water: 0.4, sharp: 1.0, freq: 0.1, cap: 9, capMat: null, shore: 'sand', trees: [1, 3], features: [1, 3], kinds: ['boulder', 'arch'], ravine: 0.3, ravineFloor: true },
+    { amp: 5, depth: 2, water: 0.6, sharp: 1.2, freq: 0.13, cap: 9, capMat: null, shore: 'soul soil', trees: [2, 4], features: [2, 4], kinds: ['pillar', 'boulder'], ravine: 0.6, ravineFloor: true },
+    { amp: 6, depth: 2, water: 0.66, sharp: 1.4, freq: 0.14, cap: 9, capMat: null, shore: 'blackstone', trees: [0, 2], features: [3, 5], kinds: ['pillar', 'pillar', 'arch'], ravine: 0.7, ravineFloor: true },
+    { amp: 4, depth: 1, water: 0.75, sharp: 0.8, freq: 0.1, cap: 9, capMat: null, shore: null, terrace: 2, trees: [0, 0], features: [3, 5], kinds: ['chorus', 'chorus', 'pillar'], ravine: 0.4, ravineFloor: false },
+    { amp: 3, depth: 1, water: 0.85, sharp: 0.8, freq: 0.12, cap: 9, capMat: null, shore: null, terrace: 1, trees: [0, 0], features: [1, 3], kinds: ['pillar'], ravine: 0.3, ravineFloor: false },
   ],
   worms: [3, 6],
   wormSteps: [16, 34],

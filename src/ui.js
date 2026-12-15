@@ -49,7 +49,7 @@ export class UI {
       </nav>
       <section id="sheet" class="glass" hidden role="dialog" aria-modal="false"><header><h2 id="sheetTitle"></h2><button class="close" id="sheetClose" aria-label="Close">✕</button></header><div class="body" id="sheetBody"></div></section>
       <div id="modal" hidden><div class="box glass" id="modalBox"></div></div>
-      <div id="ambient" hidden><div class="clock" id="aClock"></div><div class="bar"><i id="aBar"></i></div></div>`);
+      <div id="ambient" hidden><div class="vignette"></div><div class="clockwrap" id="aClockWrap"><div class="clock" id="aClock"></div><div class="date" id="aDate"></div></div><div class="bar"><i id="aBar"></i></div><div class="aworld" id="aWorld"></div></div>`);
     const $ = (id) => document.getElementById(id);
     this.$ = $;
     $('gear').onclick = () => this.toggleSheet('settings');
@@ -102,6 +102,9 @@ export class UI {
     this.$('cShards').lastChild.textContent = fmt(P.shards);
     this.$('cGems').lastChild.textContent = fmt(P.gems);
     this.$('cBlocks').lastChild.textContent = fmt(P.stats.blocks);
+    const c = this.counts(state), total = c.ach + c.comp + c.blocks;
+    const dd = this.$('dDisc');
+    if (dd.dataset.n !== String(total)) { dd.dataset.n = String(total); dd.querySelector('.dockdot')?.remove(); if (total) dd.insertAdjacentHTML('beforeend', `<i class="dockdot">${total > 99 ? '99+' : total}</i>`); }
     const ready = L.endOffered;
     const nx = this.$('dNext');
     if (nx.classList.contains('next') !== ready) { nx.classList.toggle('next', ready); nx.classList.toggle('locked', !ready); nx.setAttribute('aria-disabled', String(!ready)); }
@@ -162,11 +165,10 @@ export class UI {
     const L = s.level, P = s.persist;
     let h = '';
     CREW.types.forEach((c, k) => {
-      const open = S.crewUnlocked(s, k);
       const n = L.bought[k], cost = S.crewCost(s, k);
-      const sub = !open ? `Opens at world ${c.opens}` : `${n} on this planet · ${c.hitsPerSec} hit${c.hitsPerSec > 1 ? 's' : ''} a second`;
-      const btn = !open ? '' : `<button class="btn" data-act="place" data-k="${k}" ${P.shards < cost ? 'disabled' : ''}>${SHARD_SVG}${fmt(cost)}</button>`;
-      h += `<div class="row"><div class="ic">${crewIcon(k, 44, !open)}</div><div class="tx"><b>${esc(c.name)}</b><span>${sub}</span></div>${btn}</div>`;
+      const sub = `${n} on this planet · ${c.hitsPerSec} hit${c.hitsPerSec > 1 ? 's' : ''} a second`;
+      const btn = `<button class="btn" data-act="place" data-k="${k}" ${P.shards < cost ? 'disabled' : ''}>${SHARD_SVG}${fmt(cost)}</button>`;
+      h += `<div class="row"><div class="ic model">${this.model(() => this.h.icons.crew(k), crewIcon(k, 44))}</div><div class="tx"><b>${esc(c.name)}</b><span>${sub}</span></div>${btn}</div>`;
     });
     // One tool set for you and the whole crew. It resets at each new world.
     h += `<h3>Tools · you and your crew · this world</h3>`;
@@ -181,10 +183,25 @@ export class UI {
     return h;
   }
 
+  // New-item counts for the Discovery badges.
+  counts(s) {
+    const P = s.persist, seen = P.seen || {};
+    const comp = Object.keys(P.discovered).length + (P.special.pair ? 1 : 0);
+    const blocks = Object.keys(P.blocksFound).length;
+    return { ach: S.unclaimed(s), comp: Math.max(0, comp - (seen.comp || 0)), blocks: Math.max(0, blocks - (seen.blocks || 0)), compN: comp, blocksN: blocks };
+  }
+  markSeen(s, tab) {
+    const P = s.persist, c = this.counts(s);
+    P.seen = P.seen || {};
+    if (tab === 'comp') P.seen.comp = c.compN;
+    if (tab === 'blocks') P.seen.blocks = c.blocksN;
+  }
+
   discHTML(s) {
-    const n = S.unclaimed(s);
-    const tab = (k, label) => `<button data-act="tab" data-k="${k}" class="${this.tab === k ? 'on' : ''}">${label}</button>`;
-    let h = `<div class="tabs">${tab('ach', `Achievements${n ? ` <i class="dot">${n}</i>` : ''}`)}${tab('comp', 'Companions')}${tab('blocks', 'Blocks')}</div>`;
+    if (this.tab !== 'ach') this.markSeen(s, this.tab);
+    const n = this.counts(s);
+    const tab = (k, label, c) => `<button data-act="tab" data-k="${k}" class="${this.tab === k ? 'on' : ''}">${label}${c ? `<i class="tabdot">${c > 99 ? '99+' : c}</i>` : ''}</button>`;
+    let h = `<div class="tabs">${tab('ach', 'Achievements', n.ach)}${tab('comp', 'Companions', n.comp)}${tab('blocks', 'Blocks', n.blocks)}</div>`;
     return h + (this.tab === 'ach' ? this.achHTML(s) : this.tab === 'comp' ? this.compHTML(s) : this.blocksHTML(s));
   }
 
@@ -213,18 +230,24 @@ export class UI {
     if (P.special.pair) {
       const pairBtn = L.pair && !L.pair.homeless ? '<button class="btn soft" disabled>On planet</button>'
         : `<button class="btn" data-act="pair" ${P.gems < ECONOMY.pairDeploy ? 'disabled' : ''}>Bring ${GEM_SVG}${ECONOMY.pairDeploy}</button>`;
-      h += `<div class="card special">${badge('heart', '#ff7ab0', 52, { tier: 4 })}<b>Kuchu Puchu</b><span class="rar">One pair per planet</span>${pairBtn}</div>`;
+      h += `<div class="card special"><div class="model big pair">${this.model(() => this.h.icons.crew(0), '', 52)}${this.model(() => this.h.icons.crew(0, true), '', 52)}</div><b>Kuchu Puchu</b><span class="rar">One pair per planet</span>${pairBtn}</div>`;
     }
     for (const i of known) {
       const c = COMPANIONS[i], mask = P.discovered[i];
-      const dots = VARIANTS.map((v, k) => `<i style="${mask & (1 << k) ? `background:${VARIANT_DOT[k]}` : ''}" title="${v}"></i>`).join('');
+      const first = VARIANTS.findIndex((v, k) => mask & (1 << k));
+      const nLooks = VARIANTS.filter((v, k) => mask & (1 << k)).length;
+      // Looks: a small model of each look. Found looks in color, the rest as shadows.
+      const looks = VARIANTS.map((v, k) => {
+        const got = mask & (1 << k);
+        return `<span class="look ${got ? '' : 'off'}" title="${got ? v : '?'}">${this.model(() => this.h.icons.companion(i, got ? k : first), '', 26)}</span>`;
+      }).join('');
       let btn;
       if (!P.unlocked[i]) btn = `<button class="btn gem" data-act="unlock" data-k="${i}" ${P.gems < S.companionUnlockCost(i) ? 'disabled' : ''}>${GEM_SVG}${S.companionUnlockCost(i)}</button>`;
       else if (L.deployed[i]) btn = '<button class="btn soft" disabled>On planet</button>';
       else btn = `<button class="btn" data-act="deploy" data-k="${i}" ${P.gems < S.companionDeployCost(i) ? 'disabled' : ''}>Bring ${GEM_SVG}${S.companionDeployCost(i)}</button>`;
-      h += `<div class="card">${companionIcon(i, 52)}<b>${esc(c.name)}</b><span class="rar">${RARITY.names[c.rarity]}</span><div class="dots">${dots}</div>${btn}</div>`;
+      h += `<div class="card"><div class="model big">${this.model(() => this.h.icons.companion(i, first), companionIcon(i, 56), 64)}</div><b>${esc(c.name)}</b><span class="rar">${RARITY.names[c.rarity]} · ${nLooks} of 6 looks</span><div class="looks">${looks}</div>${btn}</div>`;
     }
-    for (const i of unknown) h += `<div class="card unknown">${companionIcon(i, 52, false)}<b>???</b><span class="rar">${RARITY.names[COMPANIONS[i].rarity]}</span></div>`;
+    for (const i of unknown) h += `<div class="card unknown"><div class="model big shadow">${this.model(() => this.h.icons.companion(i, 0), '', 64)}</div><b>???</b><span class="rar">${RARITY.names[COMPANIONS[i].rarity]}</span></div>`;
     return h + '</div>';
   }
 
@@ -235,8 +258,8 @@ export class UI {
     const got = all.filter((m) => P.blocksFound[m.name]).sort((a, b) => (P.blocksFound[a.name] - P.blocksFound[b.name]) || a.name.localeCompare(b.name));
     const rest = all.filter((m) => !P.blocksFound[m.name]).sort((a, b) => a.name.localeCompare(b.name));
     let h = `<h3>${got.length} of ${all.length} collected · break one with a tap</h3><div class="grid blocks">`;
-    for (const m of got) h += `<div class="card">${blockIcon(m.name, 48)}<b>${esc(cap(m.name))}</b><span class="rar">${m.ore ? 'ore' : m.gem ? 'gem' : m.liquid ? 'liquid' : m.tool}</span></div>`;
-    for (const m of rest) h += `<div class="card unknown">${blockIcon(m.name, 48, true)}<b>???</b><span class="rar">${m.ore ? 'ore' : m.gem ? 'gem' : m.liquid ? 'liquid' : 'block'}</span></div>`;
+    for (const m of got) h += `<div class="card">${blockIcon(m.name, 52)}<b>${esc(cap(m.name))}</b></div>`;
+    for (const m of rest) h += `<div class="card unknown">${blockIcon(m.name, 52, true)}<b>???</b></div>`;
     return h + '</div>';
   }
 
@@ -248,8 +271,7 @@ export class UI {
     const pr = Math.min(100, S.progress(s) * 100);
     const eot = `<div class="eot"><div class="lbl"><b>End of Time</b><span>${this.pctText()}</span></div><div class="bar"><i style="width:${pr.toFixed(1)}%"></i><b></b></div><span>World ${s.world} · the next world opens at 90%</span></div>`;
     return eot
-      + row('Ambient mode', seg('ambient', [['0', 'Off'], ['1', '1 min'], ['2', '2 min'], ['5', '5 min']]), 'Starts after this long with no touch')
-      + row('Ambient now', '<button class="btn soft" data-act="set" data-k="ambientNow" data-v="1">Start</button>', 'A living wallpaper. Touch to return')
+      + row('Ambient mode', '<button class="btn soft" data-act="set" data-k="ambientNow" data-v="1">Start</button>', 'A living wallpaper. Touch to return')
       + row('Sky', seg('sky', [['auto', 'Auto'], ['day', 'Day'], ['night', 'Night']]), 'Auto follows your clock')
       + row('Sound', tog('sound')) + row('Music', tog('music'))
       + row('Frame rate', seg('fps', [['30', '30'], ['60', '60'], ['0', 'Max']]), 'Max uses your screen rate')
@@ -324,6 +346,13 @@ export class UI {
     setTimeout(() => this.$('cGems').classList.remove('bump'), 700);
   }
 
+  // A 3D model icon as an image. Falls back to the flat badge if rendering is not ready.
+  model(fn, fallback = '', size = 44) {
+    let url = null;
+    try { url = this.h.icons ? fn() : null; } catch { url = null; }
+    return url ? `<img src="${url}" width="${size}" height="${size}" alt="" draggable="false">` : fallback;
+  }
+
   // ---------- World end ----------
   showWorldEnd() {
     const s = this.state, L = s.level;
@@ -366,12 +395,18 @@ export class UI {
     this.$('ambient').hidden = !on;
     if (on) this.closeSheet();
   }
-  placeAmbient(topY, bottomY) {
-    const c = this.$('aClock'), b = this.$('ambient').querySelector('.bar');
-    c.textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    c.style.top = `${Math.max(20, topY - 96)}px`;
-    b.style.top = `${Math.min(window.innerHeight - 30, bottomY + 26)}px`;
+  placeAmbient(topY, bottomY, worldLine = '') {
+    const d = new Date();
+    this.$('aClock').textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    this.$('aDate').textContent = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+    this.$('aWorld').textContent = worldLine;
+    const wrap = this.$('aClockWrap'), bar = this.$('ambient').querySelector('.bar');
+    wrap.style.top = `${Math.max(24, topY - wrap.offsetHeight - 30)}px`;
+    const by = Math.min(window.innerHeight - 60, bottomY + 30);
+    bar.style.top = `${by}px`;
+    this.$('aWorld').style.top = `${by + 16}px`;
   }
+
 }
 
 function popcount(m) { let c = 0; while (m) { c += m & 1; m >>>= 1; } return c; }

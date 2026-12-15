@@ -3,6 +3,7 @@ import * as S from './sim.js';
 import { Renderer } from './render.js';
 import { Life } from './life.js';
 import { Ambient, FRAMES } from './ambient.js';
+import { IconStudio } from './icons3d.js';
 import { Audio } from './audio.js';
 import { UI, fmt } from './ui.js';
 import { Input } from './input.js';
@@ -19,31 +20,53 @@ const store = {
   get(k) { try { return localStorage.getItem(KEY + k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(KEY + k, v); return true; } catch { return false; } },
 };
+// Load the newest save that passes its hash and checks. If saves exist but none loads,
+// keep a copy of them and never write over them: a newer app version may need them.
+let saveBlocked = false, loadNote = null;
 function loadState() {
   const slots = ['A', 'B'].map((n) => ({ n, raw: store.get(`save.${n}`), t: Number(store.get(`save.${n}.t`)) || 0 }))
     .filter((s) => s.raw).sort((a, b) => b.t - a.t);
+  const reasons = [];
   for (const s of slots) {
     const r = S.deserialize(s.raw);
     if (r.ok) return r.state;
+    reasons.push(r.reason);
+  }
+  if (slots.length) {
+    const t = Date.now();
+    slots.forEach((s) => store.set(`backup.${t}.${s.n}`, s.raw));
+    if (reasons.includes('newer')) { saveBlocked = true; loadNote = 'newer'; }
+    else loadNote = 'broken';
   }
   return null;
 }
 let nextSlot = store.get('slot') === 'A' ? 'B' : 'A';
-function saveState(state) {
-  state.meta.lastSeen = Date.now();
-  const text = S.serialize(state);
+function saveState(st) {
+  if (saveBlocked) return false;
+  st.meta.lastSeen = Date.now();
+  let text;
+  try { text = S.serialize(st); } catch { return false; }
   if (store.set(`save.${nextSlot}`, text)) {
     store.set(`save.${nextSlot}.t`, String(Date.now()));
     store.set('slot', nextSlot);
     nextSlot = nextSlot === 'A' ? 'B' : 'A';
+    return true;
   }
+  return false;
 }
+// Save soon after an important action (debounced), so closing the app right after it loses nothing.
+let saveTimer = 0;
+function requestSave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveState(state), 300); }
+try { navigator.storage?.persist?.(); } catch { /* not supported */ }
 
 // ---------- Boot ----------
 const canvas = document.getElementById('view');
 let state = loadState() || S.newRun(Math.random().toString(36).slice(2, 10));
 const settings = state.meta.settings;
 const isPhone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
+// How the game runs: a home screen app, a phone browser tab, or a desktop browser.
+const standalone = matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true;
+document.body.classList.add(standalone ? 'standalone' : 'browser', isPhone ? 'phone' : matchMedia('(pointer: coarse)').matches ? 'tablet' : 'desktop');
 if (!settings.gfx) settings.gfx = 'high'; // full screen resolution by default; Low and Mid save battery
 if (settings.ambient === undefined) settings.ambient = '2';
 
@@ -58,7 +81,9 @@ let ambient = false, lastInput = performance.now(), sheetOpen = false, placing =
 let displayHz = 60, hzSamples = [], spin = { x: 0, y: 0 };
 const now = () => performance.now();
 
+const studio = new IconStudio(renderer.gl);
 const ui = new UI(document.body, {
+  icons: studio,
   sheetChanged(open) { sheetOpen = open; if (open) audio.ui('open'); },
   placeMode(kind, id) {
     placing = { kind, id };
@@ -68,9 +93,9 @@ const ui = new UI(document.body, {
   },
   cancelPlace() { placing = null; ui.setPlacing(null); },
   buyTool(cls) { const r = S.buyTool(state, cls); audio.ui(r.ok ? 'upgrade' : 'deny'); drain(); },
-  unlock(sp) { const r = S.unlockCompanion(state, sp); audio.ui(r.ok ? 'reward' : 'deny'); if (r.ok) ui.toast(`${COMPANIONS[sp].name} joined your friends`, 'Tap Bring to visit a planet', companionIcon(sp, 32)); drain(); },
+  unlock(sp) { const r = S.unlockCompanion(state, sp); audio.ui(r.ok ? 'reward' : 'deny'); if (r.ok) requestSave(); if (r.ok) ui.toast(`${COMPANIONS[sp].name} joined your friends`, 'Tap Bring to visit a planet', companionIcon(sp, 32)); drain(); },
   setting(k, v) { applySetting(k, v); },
-  claim(id) { const r = S.claimAchievement(state, id); if (r.ok) { audio.ui('claim'); haptic(14); } drain(); return r; },
+  claim(id) { const r = S.claimAchievement(state, id); if (r.ok) { audio.ui('claim'); haptic(14); requestSave(); } drain(); return r; },
   press() { audio.ui('press'); },
   exportSave() {
     const text = S.serialize(state);
@@ -132,8 +157,10 @@ function updateSky(force) {
 }
 
 // ---------- Events from the sim ----------
+const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deployPair', 'chest', 'rare', 'tool', 'levelUp', 'special', 'blockFound', 'discover']);
 function drain() {
   const evs = state.events.splice(0);
+  if (evs.some((e) => SAVE_ON.has(e.kind))) requestSave();
   for (const ev of evs) {
     life.onEvent(ev);
     switch (ev.kind) {
@@ -176,7 +203,15 @@ function drain() {
       case 'crewPlaced': { audio.ui('place'); const u = state.level.units.find((x) => x.id === ev.unit); if (u) { const up = life.upFor(u.pos); ambientFx.chips(life.feet(u.pos, up), up, '#e8dcc8', 10, 1.4, 0.12); } break; }
       case 'blockFound': ui.toast(`New block: ${cap(ev.mat)}`, 'Added to your block collection', badge('block', '#c79b63', 32)); audio.ui('found'); break;
       case 'heal': renderer.markCell(ev.cell); break;
-      case 'deploy': audio.ui('place'); break;
+      case 'knock': {
+        audio.ui('knock');
+        const up = life.upFor(ev.door), p = renderer.cellPos(ev.door);
+        ambientFx.chips(p, up, ev.home ? '#ff7ab0' : '#ffe08a', 10, 1.3, 0.12);
+        if (ev.home) { S.note(state, 'knockHome'); life.hearts.push({ pos: p.clone(), up, t: 0 }); ui.toast('Kuchu Puchu wave hello', ev.gift ? `+${ev.gift} gems` : '', badge('heart', '#ff7ab0', 32)); }
+        else if (ev.gift) ui.toast('Knock knock', `A neighbor says thanks: +${ev.gift} gems`, badge('house', '#b5654e', 32));
+        break;
+      }
+      case 'deploy': audio.ui('drop'); break;
     }
   }
 }
@@ -200,19 +235,18 @@ function onTap(x, y, hold) {
       const reach = hit.kind === 'cloud' ? hit.radius * 0.5 : 0; // a big cloud: measure to its near side
       if (renderer.toWorld(hit.pos).distanceTo(ray.origin) - reach > blockD + 0.8) hit = null;
     }
-    if (hit && (hit.kind === 'guard')) { if (now() - lastTapReal < 950) return; lastTapReal = now(); }
     if (hit) {
       if (hit.kind === 'guard') { const r = S.tapGuard(state); if (r.ok) { audio.ui('guardHit'); haptic(12); ambientFx.chips(hit.pos.clone(), hit.pos.clone().normalize(), '#e8463c', 8, 2.2, 0.16); } }
       else if (hit.kind === 'wild') {
         const r = life.tapWild(hit);
-        if (r) { audio.ui('reward'); ui.toast(r.isNew ? `New: ${VARIANTS[r.variant] === 'normal' ? '' : cap(VARIANTS[r.variant]) + ' '}${COMPANIONS[r.species].name}` : `${COMPANIONS[r.species].name} says hi`, r.isNew ? 'Added to Discovery' : '', companionIcon(r.species, 32)); }
-      } else if (hit.kind === 'bird') { life.tapBird(hit); audio.ui('bird'); ambientFx.chips(hit.pos.clone(), hit.pos.clone().normalize(), '#ffffff', 6, 1.5, 0.12); }
+        if (r) { if (!r.isNew) S.note(state, 'friendTaps'); audio.ui('reward'); ui.toast(r.isNew ? `New: ${VARIANTS[r.variant] === 'normal' ? '' : cap(VARIANTS[r.variant]) + ' '}${COMPANIONS[r.species].name}` : `${COMPANIONS[r.species].name} says hi`, r.isNew ? 'Added to Discovery' : '', companionIcon(r.species, 32)); }
+      } else if (hit.kind === 'bird') { life.tapBird(hit); S.note(state, 'birds'); audio.ui('bird'); ambientFx.chips(hit.pos.clone(), hit.pos.clone().normalize(), '#ffffff', 6, 1.5, 0.12); }
       else if (hit.kind === 'cloud') {
         const r = ambientFx.tapCloud(hit.cloud);
         audio.ui(r === 'poof' ? 'poof' : 'cloud');
-        if (r === 'poof') state.persist.stats.cloudsPoofed = (state.persist.stats.cloudsPoofed || 0) + 1;
+        if (r === 'poof') S.note(state, 'cloudsPoofed');
       }
-      else if (hit.kind === 'dragon') { life.hearts.push({ pos: hit.pos.clone(), up: hit.pos.clone().normalize(), t: 0 }); audio.ui('tap'); }
+      else if (hit.kind === 'dragon') { S.note(state, 'dragonTaps'); life.hearts.push({ pos: hit.pos.clone(), up: hit.pos.clone().normalize(), t: 0 }); audio.ui('tap'); }
       drain();
       return;
     }
@@ -232,10 +266,9 @@ function onTap(x, y, hold) {
     return;
   }
   if (p.cell < 0) return;
-  if (now() - lastTapReal < 950) return; // digging: 1 tap a second, on real time
-  lastTapReal = now();
   const matName = MATERIALS[state._w.type[p.cell]].name;
   const r = S.tap(state, p.cell);
+  if (r.ok && r.knock) { drain(); return; } // the knock event gives its own cue
   if (r.ok) {
     lastTapCell = p.cell;
     // Cue: chips fly from the face that was hit. The break sound comes with the break event.
@@ -249,7 +282,7 @@ function onTap(x, y, hold) {
 
 function haptic(ms) { if (settings.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch { /* not allowed */ } }
 
-new Input(canvas, {
+const input = new Input(canvas, {
   activity(press) {
     lastInput = now();
     if (ambient) { setAmbient(false); return press ? 'wake' : undefined; }
@@ -274,13 +307,17 @@ function setAmbient(on) {
 }
 
 // ---------- Resize and quality ----------
+// Size from the canvas's real box, so the drawing always covers the whole screen.
 function resize() {
-  const w = window.innerWidth, h = window.innerHeight;
+  const box = canvas.getBoundingClientRect();
+  const w = Math.round(box.width) || window.innerWidth, h = Math.round(box.height) || window.innerHeight;
   const cap = settings.gfx === 'low' ? 1.25 : settings.gfx === 'mid' ? 2 : 3; // High: the full screen resolution (iPhone Pro: 3x)
   const dpr = Math.min(window.devicePixelRatio || 1, ambient ? Math.min(cap, 1.5) : cap);
   renderer.resize(w, h, dpr);
 }
 window.addEventListener('resize', resize);
+if (window.ResizeObserver) new ResizeObserver(() => resize()).observe(canvas);
+window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 window.visualViewport?.addEventListener('resize', resize);
 
 // ---------- Offline progress ----------
@@ -301,6 +338,8 @@ document.addEventListener('visibilitychange', () => {
   else { catchUp(); audio.suspend(false); lastInput = now(); }
 });
 window.addEventListener('pagehide', () => saveState(state));
+window.addEventListener('beforeunload', () => saveState(state));
+document.addEventListener('freeze', () => saveState(state));
 canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); ui.toast('Graphics paused', 'Restoring…'); });
 canvas.addEventListener('webglcontextrestored', () => { renderer.setWorld(state); });
 
@@ -342,13 +381,17 @@ function loop(t) {
     drain();
   }
   saveAcc += dt;
-  if (saveAcc > 10) { saveAcc = 0; saveState(state); }
+  if (saveAcc > 5) { saveAcc = 0; saveState(state); }
   if (Math.floor(t / 30000) !== Math.floor((t - dt * 1000) / 30000)) updateSky(false);
 
   // Ambient after 2 minutes without input.
-  const idleMin = Number(settings.ambient) || 0; // 0 = never start ambient mode by itself
+  const idleMin = GAME.idleAmbientSec / 60; // ambient mode starts quietly after 2 minutes with no touch
   if (idleMin && !ambient && !sheetOpen && document.getElementById('modal').hidden && now() - lastInput > idleMin * 60000) setAmbient(true);
-  if (ambient) renderer.rotateBy(dt * 0.035, 0);
+  if (ambient) {
+    renderer.rotateBy(dt * 0.03, Math.sin(t / 9000) * dt * 0.006);
+    renderer.dist = renderer.fitDistance() * (0.9 + 0.06 * Math.sin(t / 7000)); // slow breathing zoom
+    renderer._placeCamera();
+  }
   else if (Math.abs(spin.x) + Math.abs(spin.y) > 1e-4) { renderer.rotateBy(spin.x, spin.y); spin.x *= 0.92; spin.y *= 0.92; }
 
   // Cracks on blocks that are under work.
@@ -357,13 +400,14 @@ function loop(t) {
   if (lastTapCell >= 0 && w.type[lastTapCell] && w.hp[lastTapCell] < w.orig.hp[lastTapCell]) cr.push({ cell: lastTapCell, stage: 1 - w.hp[lastTapCell] / w.orig.hp[lastTapCell] });
   renderer.setCracks(cr);
 
+  if (life.landed) { const l = life.landed; life.landed = null; ambientFx.chips(l.pos, l.up, '#ffd45a', 18, 2.4, 0.14); audio.ui('land'); haptic(20); }
   renderer.setQuality(ambient ? 'mid' : settings.gfx);
   if (!renderPaused) { life.update(dt, { night: renderer.night }); renderer.frame(dt); }
   if (ambient) {
     const half = GAME.planet / 2 * 1.45;
     const top = renderer.toScreen(renderer.camera.position.clone().set(0, half, 0)).y;
     const bot = renderer.toScreen(renderer.camera.position.clone().set(0, -half, 0)).y;
-    ui.placeAmbient(top, bot);
+    ui.placeAmbient(top, bot, `World ${state.world} · ${FAMILIES[state._w.family].name}`);
   }
   uiAcc += dt;
   if (uiAcc > 0.25) { uiAcc = 0; ui.update(state); }
@@ -381,7 +425,34 @@ startWorld();
 catchUp();
 drain();
 requestAnimationFrame(loop);
-if (!DEV && 'serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+// Render the model icons a few at a time while the page is idle, so panels open fast.
+(() => {
+  const jobs = [...CREW.types.map((_, k) => () => studio.crew(k)), () => studio.crew(0, true), ...COMPANIONS.map((_, i) => () => studio.companion(i, 0))];
+  const ric = window.requestIdleCallback || ((f) => setTimeout(() => f({ timeRemaining: () => 8 }), 50));
+  // At least one icon per callback, and a deadline, so a busy device still finishes the warm-up.
+  const run = (d) => { do { jobs.shift()(); } while (jobs.length && d.timeRemaining() > 4); window.__iconJobs = jobs.length; if (jobs.length) ric(run, { timeout: 1000 }); };
+  window.__iconJobs = jobs.length;
+  setTimeout(() => ric(run, { timeout: 1000 }), 2500);
+})();
+if (!DEV && 'serviceWorker' in navigator && location.protocol === 'https:') {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
+  // A new version took over: save with this version, then reload into the new one at once.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController || window.__reloading) return;
+    window.__reloading = true;
+    saveState(state);
+    location.reload();
+  });
+}
+if (loadNote === 'newer') {
+  // Reload once to get the newer app. Saving stays off, so the newer save is never overwritten.
+  let tried = false;
+  try { tried = sessionStorage.getItem('kyoob.reloaded') === '1'; sessionStorage.setItem('kyoob.reloaded', '1'); } catch { /* private mode */ }
+  ui.toast('Updating Kyoob', tried ? 'Close and open the app to finish the update' : 'Your save is from a newer version');
+  if (!tried) setTimeout(() => location.reload(), 1500);
+}
+else if (loadNote === 'broken') ui.toast('Your last save could not be read', 'A copy is kept on this device');
 if (!state.persist.stats.taps) setTimeout(() => ui.toast('Tap a block to dig', 'Drag to turn your planet'), 800);
 
 function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
@@ -391,5 +462,7 @@ window.__kyoob = {
   get state() { return state; }, S, renderer, life, ui, audio, drain, saveState: () => saveState(state), startWorld,
   setAmbient, onTap, KEY, catchUp, showFps(on) { if (on && !fpsEl) { fpsEl = document.createElement('div'); fpsEl.id = 'fps'; document.body.appendChild(fpsEl); } else if (!on && fpsEl) { fpsEl.remove(); fpsEl = null; } },
   setLastInput(v) { lastInput = v; },
+  get inputLog() { return input.log; },
+  requestSave,
   pauseRender(v) { renderPaused = v; },
 };

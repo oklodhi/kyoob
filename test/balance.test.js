@@ -11,7 +11,7 @@ for (const seed of ['s1', 's2', 's3', 's4', 's5']) {
     assert.equal(r.rows.length, 66, 'all 66 worlds finished');
     assert.ok(r.hours >= 50 && r.hours <= 200, `${r.hours.toFixed(1)} h`);
     const longest = Math.max(...r.rows.map((x) => x.sec)) / 3600;
-    assert.ok(longest <= 6, `longest world ${longest.toFixed(1)} h`);
+    assert.ok(longest <= 5, `longest world ${longest.toFixed(1)} h`);
     const typesSeen = r.state.persist.stats.crewByType.filter((n) => n > 0).length;
     assert.ok(typesSeen >= CREW.types.length - 1, `${typesSeen} crew types used`);
   });

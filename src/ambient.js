@@ -3,6 +3,7 @@
 // Gravity on a face points into that face: everything falls along -normal.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GAME } from './content.js';
 import { MATERIALS, MAT, MAT_COLORS, WEATHER, CLOUD_TINTS } from './data.js';
 import { FACES } from './world.js';
@@ -46,8 +47,9 @@ function pointsMaterial() {
     uniforms: { uScale: { value: 400 } },
     vertexShader: `uniform float uScale; attribute float aSize; attribute vec4 aCol; varying vec4 vCol;
       void main(){ vCol = aCol; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = aSize * uScale / -mv.z; gl_Position = projectionMatrix * mv; }`,
-    fragmentShader: `varying vec4 vCol; void main(){ vec2 q = abs(gl_PointCoord - 0.5); float d = max(q.x, q.y); if (vCol.a < 0.01 || d > 0.5) discard;
-      float edge = smoothstep(0.5, 0.36, d); gl_FragColor = vec4(vCol.rgb * (0.9 + 0.2 * (1.0 - d)), vCol.a * edge); }`,
+    // Round, soft particles: weather reads as drops, flakes and motes, not boxes.
+    fragmentShader: `varying vec4 vCol; void main(){ float d = length(gl_PointCoord - 0.5); if (vCol.a < 0.01 || d > 0.5) discard;
+      float edge = smoothstep(0.5, 0.18, d); gl_FragColor = vec4(vCol.rgb * (0.95 + 0.15 * (1.0 - d * 2.0)), vCol.a * edge); }`,
   });
 }
 
@@ -78,17 +80,23 @@ export class Ambient {
     this.night = false;
     this._setupDebris();
     this.clouds = [];
-    this.cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.94, emissive: 0xffffff, emissiveIntensity: 0.2 });
+    this.cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.95, emissive: 0xffffff, emissiveIntensity: 0.28 });
   }
 
   // ---------- world ----------
   setWorld(w) {
     this.w = w;
     this.fam = w.family;
-    for (const p of this.wp) { p.a = (Math.random() * 2 - 1) * HALF; p.b = (Math.random() * 2 - 1) * HALF; p.h = Math.random() * CEIL_H; }
+    for (const p of this.wp) { this._discSpot(p); p.h = Math.random() * CEIL_H; }
     for (let f = 0; f < 6; f++) this.rollFace(f);
     this._buildEmitters();
     this._buildClouds();
+  }
+
+  // A random spot on a round area of the face (uniform over the disc).
+  _discSpot(p) {
+    const r = HALF * 1.05 * Math.sqrt(Math.random()), a = Math.random() * Math.PI * 2;
+    p.a = Math.cos(a) * r; p.b = Math.sin(a) * r;
   }
 
   rollFace(f) {
@@ -162,14 +170,22 @@ export class Ambient {
   }
 
   _makeCloud(f) {
-    // A Minecraft-style cloud: a random blob of flat boxes on a grid.
+    // A fluffy, square cloud: a flat base of soft boxes with a second, smaller layer of bumps on top.
     const boxes = [];
-    const W = 5 + Math.floor(Math.random() * 4), D = 3 + Math.floor(Math.random() * 3);
+    const W = 5 + Math.floor(Math.random() * 4), D = 3 + Math.floor(Math.random() * 3), cs = 1.3;
+    const filled = [];
     for (let i = 0; i < W; i++) for (let j = 0; j < D; j++) {
       const e = Math.hypot((i - W / 2 + 0.5) / (W / 2), (j - D / 2 + 0.5) / (D / 2));
       if (e > 1.05 || (e > 0.75 && Math.random() < 0.45)) continue;
-      const g = new THREE.BoxGeometry(1.3, 0.9 + (Math.random() < 0.3 ? 0.5 : 0), 1.3);
-      g.translate((i - W / 2) * 1.3, 0, (j - D / 2) * 1.3);
+      filled.push([i, j, e]);
+      const g = new RoundedBoxGeometry(cs, 0.95, cs, 2, 0.28);
+      g.translate((i - W / 2) * cs, 0, (j - D / 2) * cs);
+      boxes.push(g);
+    }
+    for (const [i, j, e] of filled) {
+      if (e > 0.6 || Math.random() < 0.35) continue;
+      const g = new RoundedBoxGeometry(cs * 1.1, 0.8, cs * 1.1, 2, 0.32);
+      g.translate((i - W / 2) * cs + (Math.random() - 0.5) * 0.4, 0.72, (j - D / 2) * cs + (Math.random() - 0.5) * 0.4);
       boxes.push(g);
     }
     const geo = mergeGeometries(boxes);
@@ -177,7 +193,7 @@ export class Ambient {
     const mesh = new THREE.Mesh(geo, this.cloudMat.clone());
     mesh.castShadow = true;
     this.group.add(mesh);
-    const wind = new THREE.Vector2(Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(0.25 + Math.random() * 0.2);
+    const wind = new THREE.Vector2(Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(0.2 + Math.random() * 0.15);
     return { f, mesh, a: (Math.random() * 2 - 1) * HALF, b: (Math.random() * 2 - 1) * HALF, h: CEIL_H - 1.5 - Math.random() * 1.2, wind, taps: 0, tapT: 0, gone: 0, wobble: 0, fade: 1, r: Math.max(W, D) * 0.75 };
   }
 
@@ -185,7 +201,7 @@ export class Ambient {
   tapCloud(c) {
     if (c.gone > 0) return 'none';
     if (c.taps && this.time - c.tapT < 2) {
-      c.taps = 0; c.gone = 25 + Math.random() * 25;
+      c.taps = 0; c.gone = 120 + Math.random() * 120; // a popped cloud stays away for 2 to 4 minutes
       const p = c.mesh.position.clone();
       this.chips(p, FRAMES[c.f].n, new THREE.Color(c.mesh.material.color), 22, 3.2, 0.45);
       return 'poof';
@@ -285,10 +301,9 @@ export class Ambient {
       if (look.drift) { p.a += Math.sin(this.time * 0.7 + p.s * 9) * look.drift * dt; p.b += Math.cos(this.time * 0.5 + p.s * 7) * look.drift * dt; }
       if (look.speed === 0) { p.a += Math.sin(this.time + p.s * 20) * 0.3 * dt; p.b += Math.cos(this.time * 0.8 + p.s * 13) * 0.3 * dt; }
       const ground = this.groundAt(p.f, p.a, p.b);
-      if (p.h < ground) { p.h = CEIL_H; p.a = (Math.random() * 2 - 1) * HALF; p.b = (Math.random() * 2 - 1) * HALF; }
-      if (p.h > CEIL_H) p.h = ground + 0.2;
-      if (Math.abs(p.a) > HALF) p.a = -Math.sign(p.a) * (HALF - 0.1);
-      if (Math.abs(p.b) > HALF) p.b = -Math.sign(p.b) * (HALF - 0.1);
+      if (p.h < ground) { p.h = CEIL_H - Math.random() * 2; this._discSpot(p); }
+      if (p.h > CEIL_H) { p.h = ground + 0.2; this._discSpot(p); }
+      if (p.a * p.a + p.b * p.b > HALF * HALF * 1.1) this._discSpot(p);
       const hh = look.speed === 0 ? Math.min(p.h, ground + 3 + p.s * 3) : p.h;
       facePoint(p.f, p.a, p.b, hh, tmp);
       pos[i * 3] = tmp.x; pos[i * 3 + 1] = tmp.y; pos[i * 3 + 2] = tmp.z;

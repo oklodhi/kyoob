@@ -9,7 +9,7 @@ const box = (p) => ({
 const touch = (a, b, tol = 0.025) => [0, 1, 2].every((i) => a.min[i] <= b.max[i] + tol && b.min[i] <= a.max[i] + tol);
 
 // Floating effects have no ground and may stand alone.
-const FLOATING = new Set(['heart', 'lantern', 'flyer', 'dragon', 'floater', 'voidEngine', 'swimmer']);
+const FLOATING = new Set(['heart', 'lantern', 'flyer', 'dragon', 'floater', 'voidEngine', 'swimmer', 'halo']);
 
 for (const [name, arch] of Object.entries(ARCHETYPES)) {
   test(`model ${name}: no loose parts`, () => {

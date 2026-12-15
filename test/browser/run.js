@@ -73,6 +73,20 @@ await t('smoke: developer build uses its own save keys', async () => {
   assert(errors.length === 0, errors.join(' | '));
   await ctx.close();
 });
+await t('layout: the canvas covers the whole screen; the dock sits near the bottom edge', async () => {
+  for (const dev of [PHONE, DESKTOP]) {
+    const { page, ctx } = await open(browser, url + '/', dev, { settle: 1200 });
+    const r = await page.evaluate(() => {
+      const c = document.getElementById('view').getBoundingClientRect(), d = document.getElementById('dock').getBoundingClientRect();
+      const k = window.__kyoob.renderer;
+      return { top: c.top, bottom: c.bottom, h: innerHeight, w: innerWidth, cw: c.width, rw: k.vw, rh: k.vh, gap: innerHeight - d.bottom };
+    });
+    assert(r.top === 0 && Math.abs(r.bottom - r.h) < 1 && Math.abs(r.cw - r.w) < 1, `canvas ${JSON.stringify(r)}`);
+    assert(Math.abs(r.rw - r.w) < 1 && Math.abs(r.rh - r.h) < 1, `drawing size ${r.rw}x${r.rh} vs screen ${r.w}x${r.h}`);
+    assert(r.gap >= 6 && r.gap <= 30, `dock gap ${r.gap}px`);
+    await ctx.close();
+  }
+});
 await t('smoke: web app kit is served', async () => {
   for (const f of ['manifest.webmanifest', 'sw.js', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/icon-maskable-512.png']) {
     const r = await fetch(`${url}/${f}`);
@@ -103,23 +117,26 @@ async function digPoint() {
 }
 let [cx, cy] = await centerOf(page);
 
-await t('tap: 1 tap = 1 hit; a second tap within 1 s is ignored', async () => {
+await t('tap: each tap is a hit, as fast as the finger', async () => {
   [cx, cy] = await digPoint();
   const a = await tapsAt(page);
-  await tc.tap(cx, cy); await page.waitForTimeout(150); await tc.tap(cx, cy);
+  await tc.tap(cx, cy); await page.waitForTimeout(120); await tc.tap(cx, cy);
   await page.waitForTimeout(400);
   const b = await tapsAt(page);
-  assert(b - a === 1, `taps went from ${a} to ${b}`);
-  await page.waitForTimeout(1100);
+  assert(b - a === 2, `taps went from ${a} to ${b}`);
+  await page.waitForTimeout(500);
 });
-await K(page, () => window.__kyoob.pauseRender(true)); // gesture tests: free the main thread
+// Gesture tests: wait for the icon warm-up, then pause drawing, so input timing is not
+// measured against a software GPU (the test machine has no real GPU).
+await page.waitForFunction(() => window.__iconJobs === 0, null, { timeout: 120000 });
+await K(page, () => window.__kyoob.pauseRender(true));
 await t('hold: 1 hit a second while held', async () => {
   [cx, cy] = await digPoint();
   const a = await tapsAt(page);
   await tc.hold(cx, cy, 2650);
   await page.waitForTimeout(300);
   const b = await tapsAt(page);
-  assert(b - a === 3, `hold of 2.65 s gave ${b - a} hits, want 3`);
+  assert(b - a === 3, `hold of 2.65 s gave ${b - a} hits, want 3. log: ${(await K(page, () => window.__kyoob.inputLog)).slice(-8).join(' | ')}`);
   await page.waitForTimeout(1100);
 });
 await t('slow swipe turns the planet and never digs', async () => {
@@ -128,7 +145,7 @@ await t('slow swipe turns the planet and never digs', async () => {
   await tc.drag(cx, cy, 90, 40, 1500, 15);
   await page.waitForTimeout(300);
   const q1 = await K(page, () => window.__kyoob.renderer.rot.toArray());
-  assert((await tapsAt(page)) === a, 'a swipe must not dig');
+  assert((await tapsAt(page)) === a, `a swipe must not dig. log: ${(await K(page, () => window.__kyoob.inputLog)).slice(-10).join(' | ')}`);
   assert(q0.some((v, i) => Math.abs(v - q1[i]) > 1e-3), 'planet did not turn');
 });
 await t('slow swipe stress: 12 runs, no digging', async () => {

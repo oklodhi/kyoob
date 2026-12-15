@@ -117,6 +117,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
   const liquid = MAT[fam.liquid];
   const structures = [];
   const heights = [];
+  const ravine = Array.from({ length: 6 }, () => new Uint8Array(P * P));
   const solidAt = (x, y, z) => inGrid(x, y, z) && type[idx(x, y, z)] !== 0;
   for (let f = 0; f < 6; f++) {
     const H = new Int8Array(P * P);
@@ -134,15 +135,34 @@ export function generateWorld(seed, worldNumber, biomeId) {
       if (T.terrace) h = Math.floor(h / T.terrace) * T.terrace;
       H[u * P + v] = Math.max(-T.depth, Math.min(T.amp, Math.round(h)));
     }
+    // Ravines: winding trenches that cut down through the ground. Some have a liquid floor.
+    const ravines = rng() < T.ravine ? rng.int(1, 2) : 0;
+    for (let r = 0; r < ravines; r++) {
+      let u = rng.int(6, P - 7), v = rng.int(6, P - 7), a = rng() * Math.PI * 2;
+      const len = rng.int(12, 22), depth = rng.int(4, 7), wide = 1 + rng();
+      for (let k = 0; k < len; k++) {
+        for (let du = -2; du <= 2; du++) for (let dv = -2; dv <= 2; dv++) {
+          const uu = Math.round(u + du), vv = Math.round(v + dv);
+          if (uu < 3 || vv < 3 || uu > P - 4 || vv > P - 4 || du * du + dv * dv > wide * wide) continue;
+          const d = -Math.round(depth * (1 - Math.sqrt(du * du + dv * dv) / (wide + 1)) * Math.sin(Math.PI * (k + 1) / (len + 1)) - 1);
+          H[uu * P + vv] = Math.min(H[uu * P + vv], d);
+          ravine[f][uu * P + vv] = 1;
+        }
+        a += (rng() - 0.5) * 0.7; u += Math.cos(a); v += Math.sin(a);
+      }
+    }
     heights.push(H);
-    // Ponds and lakes: carve down and fill with the family liquid.
+    // Ponds and lakes fill with the family liquid. Ravines stay open air, with a liquid floor in some families.
     for (let u = 0; u < P; u++) for (let v = 0; v < P; v++) {
       const h = H[u * P + v];
       if (h >= 0) continue;
+      const rv = ravine[f][u * P + v];
       for (let d = 0; d > h; d--) {
         const [x, y, z] = facePos(f, u, v, d);
         const i = idx(x, y, z);
-        if (type[i] !== MAT.core) { type[i] = liquid; cave[i] = 0; }
+        if (type[i] === MAT.core) continue;
+        const floor = d === h + 1;
+        type[i] = rv && !(floor && T.ravineFloor) ? 0 : liquid; cave[i] = 0;
       }
     }
     // Hills and mountains: soil over stone, with a top layer. High peaks get a cap.
@@ -191,7 +211,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
         if (base === null || base + tpl.h > m - 2) continue;
         mark(u0 - 1, v0 - 1, tpl.w + 2, tpl.d + 2);
         const sid = structures.length;
-        const rec = { id: sid, kind: tpl.kind, tpl: tpl.id, face: f, u0, v0, base, cells: [], room: [], hollow: tpl.hollow };
+        const rec = { id: sid, kind: tpl.kind, tpl: tpl.id, face: f, u0, v0, base, cells: [], room: [], hollow: tpl.hollow, door: -1 };
         const wall = MAT[fam.wall], wood = MAT[fam.wood];
         const doorU = u0 + Math.floor(tpl.w / 2);
         for (let u = u0; u < u0 + tpl.w; u++) for (let v = v0; v < v0 + tpl.d; v++)
@@ -202,7 +222,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
           const [x, y, z] = facePos(f, u, v, base + h);
           const i = idx(x, y, z);
           if (tpl.hollow && !edge && !roof) { rec.room.push(i); continue; }
-          if (tpl.hollow && h === 1 && u === doorU && v === v0) { rec.room.push(i); continue; } // door
+          if (tpl.hollow && h === 1 && u === doorU && v === v0) { rec.room.unshift(i); rec.door = i; continue; } // door
           const midU = u === u0 + Math.floor(tpl.w / 2) || v === v0 + Math.floor(tpl.d / 2);
           const window = tpl.hollow && h === 2 && edge && midU && !(u === doorU && v === v0);
           type[i] = roof ? wood : window ? MAT.glass : wall;
@@ -359,4 +379,67 @@ function makeNoise(rng) {
       l(l(h(xi, yi, zi), h(xi + 1, yi, zi), xf), l(h(xi, yi + 1, zi), h(xi + 1, yi + 1, zi), xf), yf),
       l(l(h(xi, yi, zi + 1), h(xi + 1, yi, zi + 1), xf), l(h(xi, yi + 1, zi + 1), h(xi + 1, yi + 1, zi + 1), xf), yf), zf);
   };
+}
+
+// ---------- World snapshots (saves) ----------
+// A save stores the planet itself, not only its seed, so a newer world generator
+// can never change a world that a player already started.
+function rle(bytes) {
+  const out = [];
+  for (let i = 0; i < bytes.length;) {
+    const v = bytes[i];
+    let n = 1;
+    while (i + n < bytes.length && bytes[i + n] === v && n < 65535) n++;
+    out.push(v, n & 255, n >> 8);
+    i += n;
+  }
+  return toB64(Uint8Array.from(out));
+}
+function unrle(str, length) {
+  const b = fromB64(str), out = new Uint8Array(length);
+  let o = 0;
+  for (let i = 0; i + 2 < b.length && o < length; i += 3) { const n = b[i + 1] | (b[i + 2] << 8); out.fill(b[i], o, Math.min(length, o + n)); o += n; }
+  return out;
+}
+export function toB64(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+  return typeof btoa === 'function' ? btoa(s) : Buffer.from(bytes).toString('base64');
+}
+export function fromB64(str) {
+  if (typeof atob === 'function') { const s = atob(str); const out = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i); return out; }
+  return new Uint8Array(Buffer.from(str, 'base64'));
+}
+
+export function snapshotWorld(w) {
+  const struct8 = new Uint8Array(w.N);
+  for (let i = 0; i < w.N; i++) struct8[i] = w.struct[i] + 1;
+  return {
+    G: w.G, P: w.P, m: w.m, N: w.N, family: w.family, biomeId: w.biomeId, worldNumber: w.worldNumber, scale: w.scale,
+    orig: rle(w.orig ? w.orig.type : w.type), cave: rle(w.cave), struct: rle(struct8),
+    heights: w.heights.map((h) => toB64(new Uint8Array(h.buffer.slice(0)))),
+    structures: w.structures.map((s) => ({ ...s, cells: undefined, damaged: !!s.damaged })),
+    chests: w.chests.map((c) => ({ cell: c.cell, scenario: c.scenario, opened: !!c.opened })),
+  };
+}
+
+// Rebuild a pristine world object from a snapshot. Broken cells are applied by the caller.
+export function worldFromSnapshot(snap, seed) {
+  const { G, N } = snap;
+  if (!(G > 0) || N !== G * G * G) return null;
+  const type = unrle(snap.orig, N), cave = unrle(snap.cave, N), s8 = unrle(snap.struct, N);
+  const struct = new Int16Array(N);
+  for (let i = 0; i < N; i++) struct[i] = s8[i] - 1;
+  const structures = (snap.structures || []).map((s) => ({ ...s, cells: [] }));
+  for (let i = 0; i < N; i++) if (struct[i] >= 0 && structures[struct[i]]) structures[struct[i]].cells.push(i);
+  const hp = new Float32Array(N);
+  let totalHp = 0, blockCount = 0;
+  for (let i = 0; i < N; i++) {
+    if (!isDiggable(type[i])) continue;
+    hp[i] = MATERIALS[type[i]].hp * snap.scale;
+    totalHp += hp[i]; blockCount++;
+  }
+  const heights = (snap.heights || []).map((b) => new Int8Array(fromB64(b).buffer));
+  return { seed, worldNumber: snap.worldNumber, biomeId: snap.biomeId, family: snap.family, P: snap.P, m: snap.m, G, N, type, hp, cave, struct,
+    reach: new Uint8Array(N), structures, chests: (snap.chests || []).map((c) => ({ ...c })), totalHp, blockCount, scale: snap.scale, heights };
 }

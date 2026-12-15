@@ -62,19 +62,31 @@ test('world gen: core is never diggable, caves start unreached, rooms are air', 
   assert.ok(Math.abs(w.totalHp - [...w.hp].reduce((a, b) => a + b, 0)) < 1);
 });
 
-test('tap: 1 tap breaks dirt or grass with the first tool; 1 tap a second', () => {
+test('tap: 1 tap breaks dirt or grass with the first tool; taps are as fast as the finger', () => {
   const s = S.newRun('t1');
   const cell = surfaceCell(s, BIOMES[S.biomeIdOf(s)].top);
   assert.ok(cell >= 0);
   const r1 = S.tap(s, cell);
   assert.ok(r1.ok && r1.broke, 'a 5-hit block breaks in 1 tap');
   const other = surfaceCell(s, BIOMES[S.biomeIdOf(s)].top);
-  assert.equal(S.tap(s, other).reason, 'cooldown');
-  S.step(s, 0.5, { online: true });
-  assert.equal(S.tap(s, other).reason, 'cooldown', 'half a second is too soon');
-  S.step(s, 0.5, { online: true });
-  assert.ok(S.tap(s, other).ok);
+  assert.ok(S.tap(s, other).ok, 'a second tap right away also hits');
   assert.equal(s.persist.stats.taps, 2);
+});
+
+test('knock: a tap next to a door knocks, gives a small gift once, and does not dig', () => {
+  const s = S.newRun('kn');
+  const st = s._w.structures.find((x) => x.door >= 0);
+  assert.ok(st, 'a structure with a door');
+  const wall = st.cells.find((c) => [1, -1, s._w.G, -s._w.G, s._w.G * s._w.G, -s._w.G * s._w.G].some((d) => c + d === st.door));
+  const hp = s._w.hp[wall], g0 = s.persist.gems;
+  const r = S.tap(s, wall);
+  assert.ok(r.ok && r.knock);
+  assert.equal(s._w.hp[wall], hp, 'no damage');
+  assert.ok(s.persist.gems > g0, 'a small gift');
+  const g1 = s.persist.gems;
+  S.tap(s, wall);
+  assert.equal(s.persist.gems, g1, 'the gift comes once per structure');
+  assert.equal(s.persist.stats.knocks, 2);
 });
 
 test('tap: hidden blocks and air are rejected', () => {
@@ -114,7 +126,7 @@ test('crew placement rules: spot, lock, price; no limit', () => {
   s.persist.shards = 1e12;
   const solid = surfaceCell(s, BIOMES[S.biomeIdOf(s)].top);
   assert.equal(S.placeCrew(s, 0, solid).reason, 'bad-spot');
-  assert.equal(S.placeCrew(s, 2, 0).reason, 'locked', 'minecrate opens at world 3');
+  assert.ok(S.placeCrew(s, 7, 0).ok, 'every crew type is open from the start');
   const c0 = S.crewCost(s, 0);
   for (let i = 0; i < 60; i++) assert.ok(S.placeCrew(s, 0, 0).ok, 'no limit on a crew type');
   assert.ok(S.crewCost(s, 0) > c0, 'price grows per unit');
@@ -256,12 +268,13 @@ test('guard: without the player it kills the nearest unit, chest gives 1 item', 
   assert.equal(items, 1);
 });
 
-test('guard taps share the 1-a-second tap limit', () => {
+test('guard taps are as fast as the finger', () => {
   const s = S.newRun('gt');
   s._w.chests[0].scenario = 'guarded';
   S.devBreak(s, s._w.chests[0].cell);
-  assert.ok(S.tapGuard(s).ok);
-  assert.equal(S.tapGuard(s).reason, 'cooldown');
+  const n = s.level.guard.taps;
+  for (let i = 0; i < n; i++) assert.ok(S.tapGuard(s).ok);
+  assert.equal(s.level.guard, null, 'defeated by fast taps');
 });
 
 test('potions: the same kind adds its time', () => {
@@ -417,4 +430,42 @@ test('villagers: each placement is a random male or female', () => {
   for (let i = 0; i < 10; i++) g.add(S.placeCrew(s, 0, 0).unit.gender);
   assert.deepEqual([...g].sort(), ['f', 'm']);
   assert.equal(s.persist.stats.villagers.m + s.persist.stats.villagers.f, 10);
+});
+
+test('saves: the planet comes from the save, not the generator', () => {
+  const s = S.newRun('snap');
+  S.devDigTo(s, 0.2);
+  const text = S.serialize(s);
+  const r = S.deserialize(text);
+  assert.ok(r.ok);
+  assert.equal(r.state.restoredFrom, 'snapshot');
+  assert.equal(hashArr(r.state._w.type), hashArr(s._w.type));
+  assert.equal(hashArr(r.state._w.orig.type), hashArr(s._w.orig.type));
+  assert.equal(r.state._w.structures.length, s._w.structures.length);
+  assert.deepEqual(r.state._w.chests.map((c) => c.cell), s._w.chests.map((c) => c.cell));
+  // A save without a snapshot (older format) still loads from the seed.
+  const wrap = JSON.parse(text), body = JSON.parse(wrap.body);
+  delete body.level.snap; wrap.body = JSON.stringify(body); wrap.hash = cyrb53(wrap.body);
+  const old = S.deserialize(JSON.stringify(wrap));
+  assert.ok(old.ok);
+  assert.equal(old.state.restoredFrom, 'seed');
+});
+
+test('saves: lifetime counts carry across worlds and reloads', () => {
+  let s = S.newRun('cnt');
+  let blocks = 0;
+  for (let w = 0; w < 4; w++) {
+    S.devDigTo(s, 0.9);
+    S.chooseReward(s, 1);
+    S.nextWorld(s);
+    blocks = s.persist.stats.blocks;
+    const gems = s.persist.gems, life = s.persist.lifetimeGems, shards = s.persist.shards;
+    s = S.deserialize(S.serialize(s)).state;
+    assert.equal(s.persist.stats.blocks, blocks, 'lifetime blocks');
+    assert.equal(s.persist.gems, gems, 'gems');
+    assert.equal(s.persist.lifetimeGems, life, 'lifetime gems');
+    assert.equal(s.persist.shards, shards, 'shards');
+    assert.equal(s.world, w + 2, 'world');
+  }
+  assert.ok(blocks > 1000);
 });

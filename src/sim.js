@@ -3,7 +3,7 @@
 import { GAME, ECONOMY, TOOLS, CREW, CHESTS, POTIONS, RARE_EVENTS, RARITY, VARIANTS, VARIANT_WEIGHTS, REWARDS } from './content.js';
 import { MATERIALS, FAMILIES, BIOMES, COMPANIONS, CREW_QUIRKS, KEEPSAKES, ACH_TIERS, ACH_WORDS } from './data.js';
 import { makeRng, cyrb53 } from './rng.js';
-import { generateWorld, floodReach, isDiggable, coords, NEIGHBORS6 } from './world.js';
+import { generateWorld, floodReach, isDiggable, coords, NEIGHBORS6, snapshotWorld, worldFromSnapshot } from './world.js';
 
 export const SAVE_VERSION = 1;
 export const RUN_LENGTH = BIOMES.length; // 66
@@ -62,7 +62,7 @@ function newStats() {
 export function biomeOf(state) { return BIOMES[state.order[(state.world - 1) % RUN_LENGTH]]; }
 export function biomeIdOf(state) { return state.order[(state.world - 1) % RUN_LENGTH]; }
 
-function startLevel(state) {
+function startLevel(state, worldObj = null) {
   const biomeId = biomeIdOf(state);
   state.level = {
     world: state.world,
@@ -83,7 +83,7 @@ function startLevel(state) {
     broken: null, damaged: null, chestsOpened: null, // only used by saves
     rng: makeRng(`${state.seed}:level:${state.world}`).state(),
   };
-  attachWorld(state, generateWorld(state.seed, state.world, biomeId));
+  attachWorld(state, worldObj || generateWorld(state.seed, state.world, biomeId));
 }
 
 // The world object is derived state: regenerated from the seed, then saved changes apply.
@@ -150,12 +150,12 @@ export function toolMult(state, hitter, matIndex) {
 }
 
 export function crewLimit() { return Infinity; } // no limit: each unit costs more than the one before
+// Fixed prices: shard income grows with block strength, so a later world buys a bigger crew.
 export function crewCost(state, type) {
   return Math.round(CREW.types[type].cost * Math.pow(CREW.costGrowth, state.level.bought[type]));
 }
-export function crewUnlocked(state, type) {
-  return state.world >= CREW.types[type].opens;
-}
+// Every crew type is open from the start: the price is the only gate.
+export function crewUnlocked() { return true; }
 
 // ---------- Damage ----------
 
@@ -235,7 +235,13 @@ export function tap(state, cell) {
   const w = state._w, L = state.level;
   if (cell < 0 || cell >= w.N || !isDiggable(w.type[cell])) return { ok: false, reason: 'not-a-block' };
   if (!touchesReach(w, cell)) return { ok: false, reason: 'hidden' };
-  if (L.time - L.lastTap < 1 / GAME.playerTapsPerSec - GAME.simStep - 1e-6) return { ok: false, reason: 'cooldown' }; // one step of slack for clock rounding
+  // Taps hit as fast as the player taps. (A hold repeats at its own rate in the input layer.)
+  // Knock on a door: a tap on a wall block next to a door knocks instead of digging.
+  const sid = w.struct[cell];
+  if (sid >= 0) {
+    const st = w.structures[sid];
+    if (st && st.door >= 0 && neighbors(w, cell).includes(st.door)) return knock(state, st);
+  }
   L.lastTap = L.time;
   state.persist.stats.taps++;
   const dmg = GAME.playerHitsPerTap * toolMult(state, 'p', w.type[cell]);
@@ -244,10 +250,29 @@ export function tap(state, cell) {
   return { ok: true, broke };
 }
 
+// Knock on a structure's door. The first knock on each structure in a world gives a small gift.
+function knock(state, st) {
+  const P = state.persist, L = state.level;
+  P.stats.knocks = (P.stats.knocks || 0) + 1;
+  P.knocked = P.knocked || {};
+  P.knocked[st.tpl] = true;
+  L.knockedHere = L.knockedHere || {};
+  let gift = 0;
+  if (!L.knockedHere[st.id]) { L.knockedHere[st.id] = true; gift = 1 + Math.floor(state._rng() * 3); addGems(state, gift); }
+  const home = L.pair && !L.pair.homeless && L.pair.structure === st.id;
+  state.events.push({ kind: 'knock', structure: st.id, door: st.door, gift, home });
+  return { ok: true, knock: true, gift, home };
+}
+
+// Small interactions that only count toward achievements (birds, clouds, friends, dragons).
+export function note(state, what) {
+  const st = state.persist.stats;
+  st[what] = (st[what] || 0) + 1;
+}
+
 export function tapGuard(state) {
   const g = state.level.guard, L = state.level;
   if (!g) return { ok: false, reason: 'no-guard' };
-  if (L.time - L.lastTap < 1 / GAME.playerTapsPerSec - GAME.simStep - 1e-6) return { ok: false, reason: 'cooldown' }; // one step of slack for clock rounding
   L.lastTap = L.time;
   state.persist.stats.taps++;
   g.taps--;
@@ -282,14 +307,14 @@ export function placeCrew(state, type, airCell) {
   return { ok: true, unit };
 }
 
-export function toolCost(state, cls) { return TOOLS.cost(state.level.tools[cls] + 1); }
+export function toolCost(state, cls) { return TOOLS.cost(state.level.tools[cls] + 1, state.world); }
 export function buyTool(state, cls) {
   const L = state.level;
   const tiers = L.tools;
   if (!(cls >= 0 && cls < 3)) return { ok: false, reason: 'bad-class' };
   const next = tiers[cls] + 1;
   if (next > TOOLS.maxTier(state._w.family)) return { ok: false, reason: 'max' };
-  const cost = TOOLS.cost(next);
+  const cost = TOOLS.cost(next, state.world);
   if (state.persist.gems < cost) return { ok: false, reason: 'gems' };
   state.persist.gems -= cost;
   tiers[cls] = next;
@@ -634,6 +659,7 @@ function healDamage(state) {
       const real = Math.min(heal, max - w.hp[cell]);
       w.hp[cell] += real;
       L.dealt = Math.max(0, L.dealt - real);
+      state.persist.stats.healsSeen = (state.persist.stats.healsSeen || 0) + 1;
       state.events.push({ kind: 'heal', cell });
     }
     if (!h[0] && !h[2]) delete L.hurt[key];
@@ -806,11 +832,20 @@ function buildAchievements() {
   add('bfound-ores', 'Ore Hunter', 'Collect every ore.', (s) => MATERIALS.filter((m) => m.ore).every((m) => s.persist.blocksFound[m.name]), 20);
   add('bfound-liquids', 'Splash Collector', 'Collect every liquid.', (s) => MATERIALS.filter((m) => m.liquid).every((m) => s.persist.blocksFound[m.name]), 15);
   add('bfound-gems', 'Gem Keeper', 'Collect every gem block.', (s) => MATERIALS.filter((m) => m.gem).every((m) => s.persist.blocksFound[m.name]), 20);
-  add('kuchu', 'Kuchu', 'A male villager earns the name Kuchu.', (s) => !!s.persist.special.kuchu, 15);
-  add('puchu', 'Puchu', 'A female villager earns the name Puchu.', (s) => !!s.persist.special.puchu, 15);
+  add('kuchu', 'Kuchu in Love', 'A male villager earns the name Kuchu.', (s) => !!s.persist.special.kuchu, 15);
+  add('puchu', 'Puchu in Love', 'A female villager earns the name Puchu.', (s) => !!s.persist.special.puchu, 15);
   add('kuchupuchu', 'Kuchu Puchu', 'Find the Kuchu Puchu easter egg.', (s) => !!s.persist.special.pair, 30);
-  add('villager-m', 'Hello, Sir', 'Place a male villager.', (s) => (s.persist.stats.villagers || {}).m > 0, 2);
-  add('villager-f', 'Hello, Madam', 'Place a female villager.', (s) => (s.persist.stats.villagers || {}).f > 0, 2);
+  add('villager-m', 'Kuchu', 'Place a male villager.', (s) => (s.persist.stats.villagers || {}).m > 0, 2);
+  add('villager-f', 'Puchu', 'Place a female villager.', (s) => (s.persist.stats.villagers || {}).f > 0, 2);
+  const tier = (key, stat, list) => list.forEach(([n, name, desc], k) => add(`${key}-${k}`, name, desc, (s) => (s.persist.stats[stat] || 0) >= n, 2 + 3 * k));
+  tier('knock', 'knocks', [[1, 'Knock Knock', 'Knock on a door.'], [10, 'Good Neighbor', 'Knock on 10 doors.'], [50, 'Door to Door', 'Knock on 50 doors.'], [200, 'Town Crier', 'Knock on 200 doors.']]);
+  for (const [tpl, nm] of [['hut', 'Hut'], ['house', 'House'], ['tower', 'Tower']]) add(`knock-${tpl}`, `${nm} Visit`, `Knock on a ${tpl} door.`, (s) => !!(s.persist.knocked || {})[tpl], 4);
+  add('knock-home', 'Anyone Home?', 'Knock on the Kuchu Puchu home.', (s) => (s.persist.stats.knockHome || 0) > 0, 10);
+  tier('cloud', 'cloudsPoofed', [[1, 'Poof!', 'Poof a cloud.'], [10, 'Cloud Popper', 'Poof 10 clouds.'], [50, 'Clear Skies', 'Poof 50 clouds.'], [150, 'Weather Maker', 'Poof 150 clouds.']]);
+  tier('bird', 'birds', [[1, 'Shoo, Bird', 'Startle a bird.'], [25, 'Bird Watcher', 'Startle 25 birds.'], [100, 'Flock Friend', 'Startle 100 birds.']]);
+  tier('hi', 'friendTaps', [[5, 'Friendly', 'Say hi to companions 5 times.'], [50, 'Best Friends', 'Say hi to companions 50 times.']]);
+  tier('dragonpet', 'dragonTaps', [[1, 'Dragon Tamer', 'Tap a visiting dragon.']]);
+  tier('heal', 'healsSeen', [[1, 'It Grew Back', 'Watch a block heal itself.']]);
   add('caves-1', 'Hollow Earth', 'Open a hidden cave.', (s) => st(s).caves > 0, 3);
   add('caves-50', 'Cave Diver', 'Open 50 hidden caves.', (s) => st(s).caves >= 50, 12);
   add('struct-1', 'Demolition Day', 'Remove a whole structure.', (s) => st(s).structuresCleared > 0, 4);
@@ -858,7 +893,7 @@ export function serialize(state) {
     // Partial damage is not saved: it heals within 30 s anyway.
   }
   const level = { ...state.level, broken: b64(bits), damaged, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)),
-    structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)) };
+    structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)), snap: snapshotWorld(w) };
   const body = JSON.stringify({ ...state, level });
   return JSON.stringify({ v: SAVE_VERSION, hash: cyrb53(body), body });
 }
@@ -902,9 +937,12 @@ function validate(d) {
   });
   if (d.meta && d.meta.settings) Object.assign(state.meta.settings, d.meta.settings);
   if (d.meta && Number.isFinite(d.meta.lastSeen)) state.meta.lastSeen = d.meta.lastSeen;
-  startLevel(state);
   const L = d.level;
+  // The planet comes from the save's snapshot, so a newer generator cannot change it.
+  const snapWorld = L && L.snap ? worldFromSnapshot(L.snap, d.seed) : null;
+  startLevel(state, snapWorld);
   if (!L || L.world !== d.world) return state; // a bad level starts the world again
+  state.restoredFrom = snapWorld ? 'snapshot' : 'seed';
   const w = state._w;
   const keep = ['blocks', 'time', 'secAcc', 'nextUnit', 'potions', 'guard', 'pair', 'eventsDone', 'deployed', 'endOffered', 'offer', 'rewardTaken', 'lastTap'];
   for (const k of keep) if (L[k] !== undefined) state.level[k] = L[k];

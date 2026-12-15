@@ -142,6 +142,11 @@ export const ARCHETYPES = {
     P('a', [0.22, 0.22, 0.1], [-0.08, 0.3, 0], '#ff5a8a', 'float'), P('b', [0.22, 0.22, 0.1], [0.08, 0.3, 0], '#ff5a8a', 'float'),
     P('c', [0.2, 0.2, 0.1], [0, 0.16, 0], '#ff5a8a', 'float'),
   ] },
+  // A small square golden halo over a companion that the player brought to the planet.
+  halo: { scale: 0.5, parts: [
+    P('n', [0.5, 0.06, 0.08], [0, 0, 0.21], '#ffd45a', 'spin', [0, 0, 0]), P('s', [0.5, 0.06, 0.08], [0, 0, -0.21], '#ffd45a', 'spin', [0, 0, 0]),
+    P('e', [0.08, 0.06, 0.5], [0.21, 0, 0], '#ffd45a', 'spin', [0, 0, 0]), P('w', [0.08, 0.06, 0.5], [-0.21, 0, 0], '#ffd45a', 'spin', [0, 0, 0]),
+  ] },
   lantern: { scale: 0.4, parts: [P('box', [0.3, 0.36, 0.3], [0, 0.3, 0], '#ffcf6a', 'float'), P('cap', [0.34, 0.06, 0.34], [0, 0.5, 0], '#8a5a2a', 'float')] },
 };
 
