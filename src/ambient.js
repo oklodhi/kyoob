@@ -1,0 +1,352 @@
+// Kyoob: the living sky and ground of each face. Weather, boxy clouds, small life,
+// and the particles that confirm each action. Each face has its own weather and life.
+// Gravity on a face points into that face: everything falls along -normal.
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GAME } from './content.js';
+import { MATERIALS, MAT, MAT_COLORS, WEATHER, CLOUD_TINTS } from './data.js';
+import { FACES } from './world.js';
+
+const HALF = GAME.planet / 2;
+export const CEIL_H = GAME.margin + 3;      // highest point for clouds, weather and flyers
+const PER_FACE_WEATHER = 150;
+const PER_FACE_LIFE = 36;                   // small life per face: kept low on purpose
+
+// Face frame in planet space: normal n, tangents t1 and t2 (match world.js FACES order).
+export const FRAMES = FACES.map((F) => {
+  const n = new THREE.Vector3(); n.setComponent(F.axis, F.sign);
+  const t1 = new THREE.Vector3(); t1.setComponent(F.u, 1);
+  const t2 = new THREE.Vector3(); t2.setComponent(F.v, 1);
+  return { n, t1, t2 };
+});
+// Point over face f: tangent coords a, b in -HALF..HALF, height h above the core surface.
+export function facePoint(f, a, b, h, out = new THREE.Vector3()) {
+  const { n, t1, t2 } = FRAMES[f];
+  return out.copy(n).multiplyScalar(HALF + h).addScaledVector(t1, a).addScaledVector(t2, b);
+}
+
+const WEATHER_LOOK = {
+  clear: { color: '#ffffff', size: 0, speed: 0 },
+  rain: { color: '#9ad0ff', size: 0.16, speed: 10, alpha: 0.7 },
+  snow: { color: '#ffffff', size: 0.24, speed: 1.3, drift: 0.6 },
+  petals: { color: '#ffb3d1', size: 0.22, speed: 0.9, drift: 1.0 },
+  fireflies: { color: '#fff27a', size: 0.2, speed: 0, glow: 1 },
+  dust: { color: '#e8d2a0', size: 0.14, speed: 0.4, drift: 1.4 },
+  bubbles: { color: '#cff4ff', size: 0.18, speed: -0.9 },
+  embers: { color: '#ff8a3a', size: 0.17, speed: -1.2, glow: 1 },
+  ash: { color: '#9a9aa0', size: 0.18, speed: 0.6, drift: 0.5 },
+  motes: { color: '#d8b8ff', size: 0.16, speed: 0, glow: 1 },
+  starfall: { color: '#ffffff', size: 0.22, speed: 15, glow: 1 },
+};
+
+// Square points, voxel style. Size in world units; color and alpha per point.
+function pointsMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: { uScale: { value: 400 } },
+    vertexShader: `uniform float uScale; attribute float aSize; attribute vec4 aCol; varying vec4 vCol;
+      void main(){ vCol = aCol; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = aSize * uScale / -mv.z; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `varying vec4 vCol; void main(){ vec2 q = abs(gl_PointCoord - 0.5); float d = max(q.x, q.y); if (vCol.a < 0.01 || d > 0.5) discard;
+      float edge = smoothstep(0.5, 0.36, d); gl_FragColor = vec4(vCol.rgb * (0.9 + 0.2 * (1.0 - d)), vCol.a * edge); }`,
+  });
+}
+
+export class Ambient {
+  constructor(renderer) {
+    this.r = renderer;
+    this.group = new THREE.Group();
+    renderer.planet.add(this.group);
+    this.time = 0;
+    // Points: weather + life in one draw call.
+    this.N = PER_FACE_WEATHER * 6 + PER_FACE_LIFE * 6;
+    const geo = new THREE.BufferGeometry();
+    this.pos = new Float32Array(this.N * 3);
+    this.size = new Float32Array(this.N);
+    this.col = new Float32Array(this.N * 4);
+    geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(this.size, 1));
+    geo.setAttribute('aCol', new THREE.BufferAttribute(this.col, 4));
+    this.ptsMat = pointsMaterial();
+    this.points = new THREE.Points(geo, this.ptsMat);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = 3;
+    this.group.add(this.points);
+    this.wp = Array.from({ length: PER_FACE_WEATHER * 6 }, (_, i) => ({ f: Math.floor(i / PER_FACE_WEATHER), a: 0, b: 0, h: Math.random() * CEIL_H, s: Math.random() }));
+    this.lp = Array.from({ length: PER_FACE_LIFE * 6 }, (_, i) => ({ f: Math.floor(i / PER_FACE_LIFE), kind: null, t: Math.random() * 5, life: 0 }));
+    this.faceWeather = Array(6).fill('clear');
+    this.faceTimer = Array.from({ length: 6 }, (_, f) => 5 + f * 40); // staggered so faces change at different times
+    this.night = false;
+    this._setupDebris();
+    this.clouds = [];
+    this.cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.94, emissive: 0xffffff, emissiveIntensity: 0.2 });
+  }
+
+  // ---------- world ----------
+  setWorld(w) {
+    this.w = w;
+    this.fam = w.family;
+    for (const p of this.wp) { p.a = (Math.random() * 2 - 1) * HALF; p.b = (Math.random() * 2 - 1) * HALF; p.h = Math.random() * CEIL_H; }
+    for (let f = 0; f < 6; f++) this.rollFace(f);
+    this._buildEmitters();
+    this._buildClouds();
+  }
+
+  rollFace(f) {
+    const list = WEATHER[this.fam];
+    const tot = list.reduce((a, [, x]) => a + x, 0);
+    let r = Math.random() * tot, pick = 'clear';
+    for (const [k, x] of list) { if ((r -= x) < 0) { pick = k; break; } }
+    if (pick === 'fireflies' && !this.night) pick = 'clear';
+    this.faceWeather[f] = pick;
+    this.faceTimer[f] = GAME.weatherSec + Math.random() * 20;
+  }
+  setFaceWeatherAll(kind) { this.faceWeather.fill(kind); }
+
+  // Ground height (above the core surface) under tangent coords a, b on face f.
+  groundAt(f, a, b) {
+    const P = GAME.planet;
+    const u = Math.max(0, Math.min(P - 1, Math.floor(a + HALF))), v = Math.max(0, Math.min(P - 1, Math.floor(b + HALF)));
+    const h = this.w.heights ? this.w.heights[f][u * P + v] : 0;
+    return Math.max(0, h) + 1;
+  }
+
+  // Small life per face, from places in the world: chimneys, ponds, trees and open ground.
+  _buildEmitters() {
+    const w = this.w, P = GAME.planet;
+    this.emit = Array.from({ length: 6 }, () => ({ smoke: [], pond: [], tree: [], ground: [] }));
+    for (const s of w.structures) if (s.kind === 'home' && s.cells.length) {
+      const top = s.cells[s.cells.length - 1];
+      this.emit[s.face].smoke.push(this.r.cellPos(top).add(FRAMES[s.face].n.clone().multiplyScalar(0.8)));
+    }
+    for (let f = 0; f < 6; f++) {
+      const H = w.heights[f];
+      for (let k = 0; k < 400; k++) {
+        const u = Math.floor(Math.random() * P), v = Math.floor(Math.random() * P), h = H[u * P + v];
+        const a = u - HALF + 0.5, b = v - HALF + 0.5;
+        if (h < 0 && this.emit[f].pond.length < 6) this.emit[f].pond.push({ a, b, h: 0.5 });
+        else if (h >= 0 && this.emit[f].ground.length < 8) this.emit[f].ground.push({ a, b, h: h + 1.2 });
+      }
+    }
+    for (let i = 0; i < w.N && i < 400000; i += 7) {
+      if (w.type[i] !== MAT.leaves && w.type[i] !== MAT.mushroom) continue;
+      const p = this.r.cellPos(i);
+      const ax = Math.abs(p.x) > Math.abs(p.y) ? (Math.abs(p.x) > Math.abs(p.z) ? 0 : 2) : (Math.abs(p.y) > Math.abs(p.z) ? 1 : 2);
+      const f = ax * 2 + (p.getComponent(ax) > 0 ? 1 : 0);
+      if (this.emit[f].tree.length < 6) this.emit[f].tree.push(p);
+    }
+  }
+
+  // Life kinds per family. Each face spawns from its own emitters.
+  _lifeKind(f) {
+    const e = this.emit[f], fam = this.fam, n = this.night;
+    const opts = [];
+    if (e.smoke.length) opts.push('smoke');
+    if (e.pond.length) opts.push(fam >= 5 ? 'ember' : 'fish', fam >= 5 ? 'ember' : 'sparkle');
+    if (e.tree.length && fam <= 4) opts.push('leaf');
+    if (e.ground.length) opts.push(n ? 'firefly' : fam <= 2 ? 'butterfly' : fam === 3 ? 'snowpuff' : fam >= 7 ? 'mote' : 'dust');
+    return opts.length ? opts[Math.floor(Math.random() * opts.length)] : null;
+  }
+
+  // ---------- clouds: boxy, per face, tap tap poof ----------
+  _buildClouds() {
+    for (const c of this.clouds) { this.group.remove(c.mesh); c.mesh.geometry.dispose(); }
+    this.clouds = [];
+    const tint = CLOUD_TINTS[this.fam][this.night ? 1 : 0];
+    this.cloudMat.color.set(tint); this.cloudMat.emissive.set(tint);
+    for (let f = 0; f < 6; f++) for (let k = 0; k < 3; k++) this.clouds.push(this._makeCloud(f));
+  }
+
+  _tintClouds() {
+    const tint = CLOUD_TINTS[this.fam][this.night ? 1 : 0];
+    for (const c of this.clouds) { c.mesh.material.color.set(tint); c.mesh.material.emissive.set(tint); c.mesh.material.emissiveIntensity = this.night ? 0.08 : 0.2; }
+  }
+
+  _makeCloud(f) {
+    // A Minecraft-style cloud: a random blob of flat boxes on a grid.
+    const boxes = [];
+    const W = 5 + Math.floor(Math.random() * 4), D = 3 + Math.floor(Math.random() * 3);
+    for (let i = 0; i < W; i++) for (let j = 0; j < D; j++) {
+      const e = Math.hypot((i - W / 2 + 0.5) / (W / 2), (j - D / 2 + 0.5) / (D / 2));
+      if (e > 1.05 || (e > 0.75 && Math.random() < 0.45)) continue;
+      const g = new THREE.BoxGeometry(1.3, 0.9 + (Math.random() < 0.3 ? 0.5 : 0), 1.3);
+      g.translate((i - W / 2) * 1.3, 0, (j - D / 2) * 1.3);
+      boxes.push(g);
+    }
+    const geo = mergeGeometries(boxes);
+    boxes.forEach((b) => b.dispose());
+    const mesh = new THREE.Mesh(geo, this.cloudMat.clone());
+    mesh.castShadow = true;
+    this.group.add(mesh);
+    const wind = new THREE.Vector2(Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(0.25 + Math.random() * 0.2);
+    return { f, mesh, a: (Math.random() * 2 - 1) * HALF, b: (Math.random() * 2 - 1) * HALF, h: CEIL_H - 1.5 - Math.random() * 1.2, wind, taps: 0, tapT: 0, gone: 0, wobble: 0, fade: 1, r: Math.max(W, D) * 0.75 };
+  }
+
+  // Tap 1: the cloud wobbles. Tap 2 within 2 s: poof.
+  tapCloud(c) {
+    if (c.gone > 0) return 'none';
+    if (c.taps && this.time - c.tapT < 2) {
+      c.taps = 0; c.gone = 25 + Math.random() * 25;
+      const p = c.mesh.position.clone();
+      this.chips(p, FRAMES[c.f].n, new THREE.Color(c.mesh.material.color), 22, 3.2, 0.45);
+      return 'poof';
+    }
+    c.taps = 1; c.tapT = this.time; c.wobble = 1;
+    this.chips(c.mesh.position.clone(), FRAMES[c.f].n, new THREE.Color(c.mesh.material.color), 5, 1.2, 0.3);
+    return 'wobble';
+  }
+
+  _stepClouds(dt) {
+    const camZ = this.r.camera.position;
+    for (const c of this.clouds) {
+      if (c.gone > 0) { c.gone -= dt; c.mesh.visible = false; if (c.gone <= 0) { c.a = -c.wind.x * (HALF + 4) * 1.2; c.b = -c.wind.y * (HALF + 4) * 1.2; c.fade = 0; } continue; }
+      c.a += c.wind.x * dt; c.b += c.wind.y * dt;
+      // Leave the face, then come back from the other side.
+      const lim = HALF + 3;
+      if (Math.abs(c.a) > lim || Math.abs(c.b) > lim) { c.a = -Math.sign(c.a) * Math.min(lim, Math.abs(c.a)) * 0.98; c.b = -Math.sign(c.b) * Math.min(lim, Math.abs(c.b)) * 0.98; c.fade = 0; }
+      c.fade = Math.min(1, c.fade + dt * 0.4);
+      const edge = Math.min(1, (lim - Math.max(Math.abs(c.a), Math.abs(c.b))) / 3);
+      facePoint(c.f, c.a, c.b, c.h, c.mesh.position);
+      const F = FRAMES[c.f];
+      c.mesh.quaternion.setFromUnitVectors(_up, F.n);
+      c.wobble = Math.max(0, c.wobble - dt * 1.5);
+      const s = 1 + Math.sin(this.time * 18) * 0.08 * c.wobble;
+      c.mesh.scale.set(s, 1 / s, s);
+      // Fade near the camera, so a deep zoom never sits inside a cloud.
+      const wp = c.mesh.getWorldPosition(_v1);
+      const near = Math.min(1, Math.max(0, (wp.distanceTo(camZ) - 6) / 10));
+      c.mesh.material.opacity = 0.94 * c.fade * Math.max(0, edge) * near;
+      c.mesh.visible = c.mesh.material.opacity > 0.02;
+    }
+  }
+
+  // ---------- action particles ----------
+  _setupDebris() {
+    this.DN = 260;
+    const geo = new THREE.BoxGeometry(1, 1, 1);
+    const mat = new THREE.MeshStandardMaterial({ roughness: 0.7 });
+    this.debris = new THREE.InstancedMesh(geo, mat, this.DN);
+    this.debris.count = 0;
+    this.debris.frustumCulled = false;
+    this.debris.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.group.add(this.debris);
+    this.chipList = [];
+  }
+
+  // n chips fly out from p along the face normal n0, then fall back into the face.
+  chips(p, n0, color, n = 8, speed = 2.2, size = 0.2) {
+    for (let i = 0; i < n; i++) {
+      if (this.chipList.length >= this.DN) this.chipList.shift();
+      const v = new THREE.Vector3().randomDirection().multiplyScalar(speed * (0.4 + Math.random() * 0.6));
+      v.addScaledVector(n0, speed * 0.9);
+      const c = new THREE.Color(color).offsetHSL(0, 0, (Math.random() - 0.5) * 0.12);
+      this.chipList.push({ p: p.clone(), v, n: n0.clone(), c, t: 0, life: 0.6 + Math.random() * 0.4, s: size * (0.6 + Math.random() * 0.6), spin: Math.random() * 6 });
+    }
+  }
+  blockChips(cell, faceN, matName, big) {
+    const col = (MAT_COLORS[matName] || ['#999999'])[0];
+    const p = this.r.cellPos(cell).addScaledVector(faceN, 0.5);
+    this.chips(p, faceN, col, big ? 16 : 6, big ? 3.2 : 2.0, big ? 0.24 : 0.17);
+  }
+
+  _stepDebris(dt) {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+    this.chipList = this.chipList.filter((c) => (c.t += dt) < c.life);
+    let k = 0;
+    for (const c of this.chipList) {
+      c.v.addScaledVector(c.n, -9.8 * dt);      // gravity into the face
+      c.p.addScaledVector(c.v, dt);
+      const fade = 1 - c.t / c.life;
+      q.setFromEuler(_e.set(c.spin * c.t, c.spin * 0.7 * c.t, 0));
+      s.setScalar(c.s * Math.max(0.05, fade));
+      m.compose(c.p, q, s);
+      this.debris.setMatrixAt(k, m);
+      this.debris.setColorAt(k, c.c);
+      k++;
+    }
+    this.debris.count = k;
+    this.debris.instanceMatrix.needsUpdate = true;
+    if (this.debris.instanceColor) this.debris.instanceColor.needsUpdate = true;
+  }
+
+  // ---------- per frame ----------
+  update(dt, night) {
+    if (!this.w) return;
+    this.time += dt;
+    if (night !== this.night) { this.night = night; this._tintClouds(); } // recolor only: clouds keep their places
+    const pos = this.pos, size = this.size, col = this.col;
+    const tmp = _v2;
+    const c = new THREE.Color();
+    // Weather per face, changing every few minutes.
+    for (let f = 0; f < 6; f++) { this.faceTimer[f] -= dt; if (this.faceTimer[f] <= 0) this.rollFace(f); }
+    this.wp.forEach((p, i) => {
+      const look = WEATHER_LOOK[this.faceWeather[p.f]] || WEATHER_LOOK.clear;
+      if (!look.size) { size[i] = 0; col[i * 4 + 3] = 0; return; }
+      p.h -= look.speed * dt;
+      if (look.drift) { p.a += Math.sin(this.time * 0.7 + p.s * 9) * look.drift * dt; p.b += Math.cos(this.time * 0.5 + p.s * 7) * look.drift * dt; }
+      if (look.speed === 0) { p.a += Math.sin(this.time + p.s * 20) * 0.3 * dt; p.b += Math.cos(this.time * 0.8 + p.s * 13) * 0.3 * dt; }
+      const ground = this.groundAt(p.f, p.a, p.b);
+      if (p.h < ground) { p.h = CEIL_H; p.a = (Math.random() * 2 - 1) * HALF; p.b = (Math.random() * 2 - 1) * HALF; }
+      if (p.h > CEIL_H) p.h = ground + 0.2;
+      if (Math.abs(p.a) > HALF) p.a = -Math.sign(p.a) * (HALF - 0.1);
+      if (Math.abs(p.b) > HALF) p.b = -Math.sign(p.b) * (HALF - 0.1);
+      const hh = look.speed === 0 ? Math.min(p.h, ground + 3 + p.s * 3) : p.h;
+      facePoint(p.f, p.a, p.b, hh, tmp);
+      pos[i * 3] = tmp.x; pos[i * 3 + 1] = tmp.y; pos[i * 3 + 2] = tmp.z;
+      c.set(look.color);
+      const tw = look.glow ? 0.55 + 0.45 * Math.sin(this.time * 3 + p.s * 30) : 1;
+      col.set([c.r * (look.glow ? 1.6 : 1), c.g * (look.glow ? 1.6 : 1), c.b * (look.glow ? 1.6 : 1), (look.alpha || 0.9) * tw], i * 4);
+      size[i] = look.size;
+    });
+    // Small life per face.
+    const off = PER_FACE_WEATHER * 6;
+    this.lp.forEach((p, j) => {
+      const i = off + j;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.kind = this._lifeKind(p.f);
+        p.life = 3 + Math.random() * 6;
+        p.t = 0;
+        const e = this.emit[p.f];
+        const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+        if (p.kind === 'smoke') p.o = pick(e.smoke).clone();
+        else if (p.kind === 'fish' || p.kind === 'sparkle' || p.kind === 'ember') { const q = pick(e.pond); p.o = facePoint(p.f, q.a, q.b, q.h); p.life = p.kind === 'fish' ? 1.4 : 2.5; }
+        else if (p.kind === 'leaf') p.o = pick(e.tree).clone();
+        else if (p.kind) { const q = pick(e.ground); p.o = facePoint(p.f, q.a + (Math.random() - 0.5) * 3, q.b + (Math.random() - 0.5) * 3, q.h + Math.random()); }
+        p.seed = Math.random();
+      }
+      p.t += dt;
+      if (!p.kind || !p.o) { size[i] = 0; col[i * 4 + 3] = 0; return; }
+      const F = FRAMES[p.f], k = p.t / (p.t + p.life);
+      tmp.copy(p.o);
+      let sz = 0.14, a = 1;
+      switch (p.kind) {
+        case 'smoke': tmp.addScaledVector(F.n, p.t * 0.7).addScaledVector(F.t1, Math.sin(p.t * 0.8 + p.seed * 5) * 0.4); sz = 0.25 + p.t * 0.09; c.set('#e8e8ee'); a = Math.max(0, 0.6 - p.t * 0.08); break;
+        case 'fish': { const u = p.t / 1.4; tmp.addScaledVector(F.n, Math.sin(Math.PI * Math.min(1, u)) * 1.1).addScaledVector(F.t1, (u - 0.5) * 1.6); sz = 0.2; c.set('#c8e0ff'); break; }
+        case 'sparkle': sz = 0.12 + 0.1 * Math.max(0, Math.sin(this.time * 9 + p.seed * 40)); tmp.addScaledVector(F.n, 0.05); c.set('#ffffff'); a = 0.9; break;
+        case 'ember': tmp.addScaledVector(F.n, p.t * 0.9).addScaledVector(F.t2, Math.sin(p.t * 2 + p.seed) * 0.3); c.set('#ffa040'); sz = 0.14; a = Math.max(0, 1 - p.t / 2.5); break;
+        case 'leaf': tmp.addScaledVector(F.n, -p.t * 0.6).addScaledVector(F.t1, Math.sin(p.t * 2 + p.seed * 6) * 0.5); c.set(p.seed < 0.3 ? '#e8a03a' : '#6fc06a'); sz = 0.16; a = Math.max(0, 1 - p.t / 6); break;
+        case 'butterfly': tmp.addScaledVector(F.t1, Math.sin(p.t * 0.9 + p.seed * 9) * 1.2).addScaledVector(F.t2, Math.cos(p.t * 0.7 + p.seed * 5) * 1.2).addScaledVector(F.n, Math.sin(p.t * 3) * 0.2); c.set(['#ff8fb8', '#ffd45a', '#8ac8ff'][Math.floor(p.seed * 3)]); sz = 0.12 + 0.08 * Math.abs(Math.sin(this.time * 14 + p.seed * 9)); break;
+        case 'firefly': tmp.addScaledVector(F.t1, Math.sin(p.t * 0.5 + p.seed * 9)).addScaledVector(F.t2, Math.cos(p.t * 0.4 + p.seed * 5)).addScaledVector(F.n, Math.sin(p.t * 0.8) * 0.4); c.set('#fff27a').multiplyScalar(1.8); sz = 0.13; a = 0.5 + 0.5 * Math.sin(this.time * 4 + p.seed * 30); break;
+        case 'snowpuff': tmp.addScaledVector(F.n, Math.abs(Math.sin(p.t * 2)) * 0.3); c.set('#ffffff'); sz = 0.18; a = Math.max(0, 1 - p.t / 3); break;
+        case 'mote': tmp.addScaledVector(F.n, p.t * 0.3).addScaledVector(F.t1, Math.sin(p.t + p.seed * 9) * 0.6); c.set('#d8b8ff').multiplyScalar(1.5); sz = 0.12; break;
+        default: tmp.addScaledVector(F.t1, p.t * 0.5); c.set('#d8c8a0'); sz = 0.1; a = 0.6;
+      }
+      pos[i * 3] = tmp.x; pos[i * 3 + 1] = tmp.y; pos[i * 3 + 2] = tmp.z;
+      col.set([c.r, c.g, c.b, a], i * 4);
+      size[i] = sz;
+    });
+    const g = this.points.geometry;
+    g.getAttribute('position').needsUpdate = true;
+    g.getAttribute('aSize').needsUpdate = true;
+    g.getAttribute('aCol').needsUpdate = true;
+    this.ptsMat.uniforms.uScale.value = this.r.pointScale || 400;
+    this._stepClouds(dt);
+    this._stepDebris(dt);
+  }
+
+  // Pickable clouds for the tap test in main.js.
+  cloudPickables() {
+    return this.clouds.filter((c) => c.gone <= 0 && c.mesh.visible).map((c) => ({ kind: 'cloud', cloud: c, pos: c.mesh.position.clone(), radius: c.r }));
+  }
+}
+const _up = new THREE.Vector3(0, 1, 0), _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _e = new THREE.Euler();

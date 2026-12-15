@@ -15,6 +15,21 @@ const CATEGORY = {};
 for (const [k, list] of Object.entries(SOUND_OF)) for (const m of list) CATEGORY[m] = k;
 export const soundCategory = (mat) => CATEGORY[mat] || 'stone';
 
+// Each material gets its own voice: its category sound, tuned by a pitch and a brightness
+// from its name, so no two blocks sound the same. Some materials have hand-set voices.
+const VOICE_SET = {
+  grass: [1.0, 0.9], dirt: [0.85, 0.7], mud: [0.6, 0.5], snow: [1.3, 1.3], sand: [1.15, 1.2], gravel: [0.9, 1.0],
+  stone: [1.0, 1.0], deepslate: [0.72, 0.8], obsidian: [0.55, 1.2], 'end stone': [1.2, 0.9], netherrack: [0.8, 0.7],
+  ice: [1.25, 1.3], glass: [1.5, 1.5], water: [1.0, 1.0], lava: [0.7, 0.8], toxic: [1.3, 1.1], log: [0.85, 0.8], planks: [1.1, 1.0],
+  'diamond ore': [1.5, 1.4], 'gold ore': [1.3, 1.2], 'iron ore': [1.1, 1.0], 'coal ore': [0.9, 0.8], emerald: [1.2, 1.3], 'void crystal': [0.8, 1.6],
+};
+export function voiceOf(mat) {
+  if (VOICE_SET[mat]) return VOICE_SET[mat];
+  let h = 7;
+  for (const ch of mat) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return [0.75 + (h % 1000) / 1000 * 0.6, 0.8 + ((h >> 10) % 1000) / 1000 * 0.5];
+}
+
 // Music: one key and mood per family.
 const FAMILY_MUSIC = [
   { root: 60, scale: [0, 2, 4, 7, 9], prog: [0, 5, 3, 4], tempo: 78 },  // Greenlands: bright pentatonic
@@ -94,11 +109,12 @@ export class Audio {
     const c = this.ctx, t = c.currentTime;
     if (opts.crew) { if (t - this.lastHit < 0.09) return; this.lastHit = t; }
     const v = (opts.crew ? 0.35 : 1) * (opts.brk ? 1.3 : 1);
-    const p = 0.9 + Math.random() * 0.2;
+    const [pitch, bright] = voiceOf(mat);
+    const p = pitch * (0.96 + Math.random() * 0.08);
     switch (soundCategory(mat)) {
-      case 'soft': this._noise(t, 0.12, 380 * p, 1.2, 0.5 * v, 'lowpass'); this._tone(t, 0.08, 140 * p, 90, 0.25 * v); break;
-      case 'grain': for (let k = 0; k < 3; k++) this._noise(t + k * 0.025, 0.05, 2200 * p, 1.5, 0.22 * v); break;
-      case 'stone': this._noise(t, 0.07, 1500 * p, 2, 0.4 * v); this._tone(t, 0.05, 420 * p, 260, 0.2 * v, 'triangle'); break;
+      case 'soft': this._noise(t, 0.12, 380 * p * bright, 1.2, 0.5 * v, 'lowpass'); this._tone(t, 0.08, 140 * p, 90, 0.25 * v); break;
+      case 'grain': for (let k = 0; k < 3; k++) this._noise(t + k * 0.025, 0.05, 2200 * p * bright, 1.5, 0.22 * v); break;
+      case 'stone': this._noise(t, 0.07, 1500 * p * bright, 2, 0.4 * v); this._tone(t, 0.05, 420 * p, 260, 0.2 * v, 'triangle'); break;
       case 'ore': this._noise(t, 0.06, 1500 * p, 2, 0.35 * v); this._tone(t, 0.35, 1320 * p, 1320 * p, 0.12 * v, 'sine'); break;
       case 'gem': this._tone(t, 0.5, 1760 * p, 1760 * p, 0.14 * v); this._tone(t + 0.04, 0.4, 2637 * p, 2637 * p, 0.08 * v); break;
       case 'glass': this._tone(t, 0.25, 2093 * p, 1900 * p, 0.12 * v, 'triangle'); this._noise(t, 0.05, 5000, 3, 0.18 * v); break;
@@ -122,6 +138,14 @@ export class Audio {
     else if (kind === 'rare') [392, 523, 659, 784, 1047, 1319].forEach((f, i) => this._tone(t + i * 0.12, 0.8, f, f, 0.07));
     else if (kind === 'chest') { this._noise(t, 0.2, 700, 1, 0.2); [659, 880, 1175].forEach((f, i) => this._tone(t + 0.1 + i * 0.06, 0.3, f, f, 0.1)); }
     else if (kind === 'guard') this._tone(t, 0.4, 140, 90, 0.2, 'sawtooth');
+    else if (kind === 'press') this._tone(t, 0.04, 1200, 900, 0.05, 'triangle');
+    else if (kind === 'bird') { this._tone(t, 0.08, 2400, 3200, 0.05); this._tone(t + 0.09, 0.07, 2600, 3400, 0.04); this._noise(t, 0.15, 3000, 1, 0.05); }
+    else if (kind === 'cloud') { this._noise(t, 0.25, 900, 0.7, 0.12, 'lowpass'); this._tone(t, 0.12, 300, 420, 0.05); }
+    else if (kind === 'poof') { this._noise(t, 0.45, 1400, 0.5, 0.22, 'lowpass'); this._tone(t, 0.18, 600, 200, 0.08); [880, 1320].forEach((f, i) => this._tone(t + 0.08 + i * 0.06, 0.2, f, f, 0.05)); }
+    else if (kind === 'guardHit') { this._noise(t, 0.08, 700, 2, 0.3); this._tone(t, 0.12, 220, 150, 0.15, 'square'); }
+    else if (kind === 'claim') [659, 880, 1175, 1568].forEach((f, i) => this._tone(t + i * 0.05, 0.25, f, f, 0.08));
+    else if (kind === 'found') [523, 784, 1047].forEach((f, i) => this._tone(t + i * 0.06, 0.3, f, f, 0.08, 'triangle'));
+    else if (kind === 'upgrade') { this._tone(t, 0.3, 330, 990, 0.1, 'triangle'); this._noise(t + 0.1, 0.2, 5000, 2, 0.06); }
   }
 
   // Generative lofi: soft piano chords, a bass note, a gentle beat and vinyl hiss.

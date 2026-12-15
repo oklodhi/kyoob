@@ -9,12 +9,15 @@ export const GAME = {
   playerTapsPerSec: 1,   // tap or hold: at most 1 tap a second
   playerHitsPerTap: 5,   // 1 tap = 5 hits (1 tap breaks dirt with the first tool)
   crewHitsPerSec: 1,     // base hit speed of the first crew type
+  crewHealSec: 5,         // crew damage on a block heals this long after the last crew hit
+  playerHealSec: 30,      // tap damage on a block heals this long after the last tap
   crewRunSpeed: 2,       // cells per second when a crew unit walks to a new block
   localSearch: 8,        // crew walks this many cells at most before a long search
   worldGrowth: 1.07,     // block strength per world number
   tierGrowth: 1.18,      // block strength per biome tier (family)
   simStep: 0.25,         // seconds between rule steps
-  idleAmbientSec: 120,   // no input for this long starts ambient mode
+  idleAmbientSec: 120,   // no input for this long starts ambient mode (Settings can change it)
+  weatherSec: 300,       // each face rolls new weather about every 5 minutes
   maxOfflineSec: 30 * 24 * 3600,
   rareEventLimitPerWorld: 1, // each rare event kind happens at most once per world
 };
@@ -37,8 +40,8 @@ export const TOOLS = {
   classes: ['shovel', 'pick', 'axe'],
   tierNames: ['Wud', 'Stoan', 'Copr', 'Ironn', 'Goald', 'Dimond', 'Netheright', 'Glimmersteel', 'Voidheart'],
   mult: [1, 1.8, 3.2, 5.6, 9.5, 16, 27, 45, 75],
-  // Gem cost of tier t for a hitter. Crew type k pays more for later types.
-  cost: (t, hitter) => Math.round(2 * Math.pow(2.05, t - 1) * (hitter === 'p' ? 1 : 1 + 0.35 * hitter)),
+  // Gem cost of tier t. One tool set serves the player and every crew type, so it costs more.
+  cost: (t) => Math.round(10 * Math.pow(2.3, t - 1)),
   maxTier: (family) => Math.min(8, family + 2),
 };
 
@@ -46,8 +49,7 @@ export const TOOLS = {
 // The next type opens only when the type before it is at its limit.
 export const CREW = {
   costGrowth: 1.10,
-  limit: (type, world) => 10 + Math.floor((world - 1) / 12),
-  // A type opens at world `opens`, and only when the type before it is at its limit.
+  // A type opens at world `opens`. There is no limit: each unit costs more than the one before.
   types: [
     { id: 'villager', name: 'Villager',       hitsPerSec: 1,   cost: 40,    opens: 1 },
     { id: 'goalem',  name: 'Iron Goalem',     hitsPerSec: 2,   cost: 300,   opens: 1 },

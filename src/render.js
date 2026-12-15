@@ -8,12 +8,13 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { MATERIALS, MAT_COLORS, MAT_GLOW, SKIES, CLOUD_TINTS } from './data.js';
+import { MATERIALS, MAT_COLORS, MAT_GLOW, SKIES } from './data.js';
+import { CEIL_H } from './ambient.js';
 import { GAME } from './content.js';
 import { isDiggable } from './world.js';
 
 const CHUNK = 8;
-export const CEIL_H = GAME.margin + 3; // above the highest terrain: clouds, weather and flyers stay under it
+export { CEIL_H } from './ambient.js';
 
 // ---------- helpers ----------
 const colorCache = new Map();
@@ -52,7 +53,7 @@ export class Renderer {
     this.time = 0;
     this.quality = 'high';
     this.night = false;
-    this.zoom = 1;          // 1 = fit planet to screen
+    this.dist = 0;          // camera distance; 0 = fit the planet and clouds
     this.pan = new THREE.Vector2();
     this.rot = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.42, -0.62, 0, 'XYZ'));
     this.planet.quaternion.copy(this.rot);
@@ -65,16 +66,15 @@ export class Renderer {
     this._setupSky();
     this._setupMaterials();
     this._setupCracks();
-    this._setupClouds();
-    this._setupWeather();
+    this._setupSkyExtras();
     this._setupPost();
   }
 
   // ---------- setup ----------
   _setupLights() {
-    this.hemi = new THREE.HemisphereLight(0xdfe8ff, 0x8a7aa8, 1.0);
+    this.hemi = new THREE.HemisphereLight(0xdfe8ff, 0x8a7aa8, 0.7);
     this.scene.add(this.hemi);
-    this.key = new THREE.DirectionalLight(0xfff0dc, 2.4);
+    this.key = new THREE.DirectionalLight(0xfff0dc, 3.4);
     this.key.position.set(-40, 55, 60);
     this.key.castShadow = true;
     const s = this.key.shadow;
@@ -92,12 +92,28 @@ export class Renderer {
     const geo = new THREE.SphereGeometry(500, 32, 16);
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false,
-      uniforms: { top: { value: new THREE.Color() }, bottom: { value: new THREE.Color() }, uRes: { value: new THREE.Vector2(1, 1) } },
+      uniforms: { top: { value: new THREE.Color() }, bottom: { value: new THREE.Color() }, uRes: { value: new THREE.Vector2(1, 1) }, uNight: { value: 0 }, uTime: this.uniforms.uTime },
       vertexShader: 'void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `uniform vec3 top; uniform vec3 bottom; uniform vec2 uRes;
-        void main(){ vec2 q = gl_FragCoord.xy / uRes; float h = q.y; vec3 c = mix(bottom, top, smoothstep(0.0, 1.0, h));
-        float g = exp(-6.0 * distance(q, vec2(0.18, 0.92))); c += vec3(1.0, 0.92, 0.85) * g * 0.35;
-        gl_FragColor = vec4(c, 1.0); }`,
+      // Layers: gradient, a warm band near the bottom, soft haze bands, and the sun or moon
+      // where the key light comes from (top left), so light and sky agree.
+      fragmentShader: `uniform vec3 top; uniform vec3 bottom; uniform vec2 uRes; uniform float uNight; uniform float uTime;
+        float hh(vec2 p){ return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
+        void main(){ vec2 q = gl_FragCoord.xy / uRes; float asp = uRes.x / uRes.y;
+          vec3 c = mix(bottom, top, smoothstep(0.0, 1.0, q.y));
+          c = mix(c, bottom * 1.12, (1.0 - smoothstep(0.0, 0.35, q.y)) * 0.35);
+          float band = sin(q.y * 9.0 + sin(q.x * 3.0 + uTime * 0.02) * 0.6) * 0.5 + 0.5;
+          c += vec3(1.0) * band * 0.025 * (1.0 - q.y);
+          vec2 sp = vec2(0.16, 0.9); vec2 d = (q - sp) * vec2(asp, 1.0); float r = length(d);
+          if (uNight < 0.5) {
+            c += vec3(1.0, 0.86, 0.66) * exp(-r * 6.0) * 0.22 + vec3(1.0, 0.95, 0.85) * exp(-r * 22.0) * 0.25;
+            c = mix(c, vec3(1.0, 0.95, 0.82) * 0.97, smoothstep(0.04, 0.034, r));
+          } else {
+            c += vec3(0.75, 0.8, 1.0) * exp(-r * 7.0) * 0.25;
+            float moon = smoothstep(0.04, 0.034, r);
+            float crater = smoothstep(0.012, 0.008, length(d - vec2(0.01, 0.006))) * 0.12 + smoothstep(0.008, 0.005, length(d + vec2(0.012, -0.004))) * 0.1;
+            c = mix(c, vec3(0.93, 0.94, 1.0) - crater, moon);
+          }
+          gl_FragColor = vec4(c, 1.0); }`,
     });
     this.sky = new THREE.Mesh(geo, this.skyMat);
     this.scene.add(this.sky);
@@ -134,7 +150,7 @@ export class Renderer {
             vec3 base = diffuseColor.rgb;
             if (vKind > 1.5) { diffuseColor.rgb = r > 0.74 ? vAccent : base; }          // ore speckles
             else { diffuseColor.rgb = mix(base, vAccent, step(0.55, r) * 0.7); }       // soft pixel texture
-            ${liquid ? 'diffuseColor.rgb *= 0.92 + 0.08 * sin(uTime*1.7 + (vEdge.x+vEdge.y)*9.0 + vSeed*6.0);' : ''}
+            ${liquid ? 'diffuseColor.rgb *= 0.9 + 0.1 * sin(uTime*1.7 + (vEdge.x+vEdge.y)*9.0 + vSeed*6.0);' : ''}
             float e = min(min(vEdge.x, 1.0 - vEdge.x), min(vEdge.y, 1.0 - vEdge.y));
             float bevel = smoothstep(0.0, 0.07, e);                                   // rounded edge look
             diffuseColor.rgb *= mix(0.8, 1.0, bevel);
@@ -142,11 +158,15 @@ export class Renderer {
             diffuseColor.rgb *= vAO;
           }`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-          totalEmissiveRadiance += diffuseColor.rgb * vGlow * uGlow;`);
+          totalEmissiveRadiance += diffuseColor.rgb * vGlow * uGlow;
+          ${liquid ? `{ vec2 gp = floor(vEdge * 5.0) + vSeed * 31.0; float tw = sin(uTime * 2.3 + h21(gp) * 40.0);
+            totalEmissiveRadiance += vec3(1.0) * smoothstep(0.996, 1.0, tw) * (0.5 - 0.25 * uNight);
+            totalEmissiveRadiance += diffuseColor.rgb * (0.32 - 0.12 * uNight); }` : ''}`);
     };
     this.solidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 });
     this.solidMat.onBeforeCompile = (s) => patch(s, false);
-    this.liquidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.15, metalness: 0, transparent: true, opacity: 0.78, depthWrite: false });
+    // Liquids: Phong with a strong specular, so sun and moon light glint on water and lava.
+    this.liquidMat = new THREE.MeshPhongMaterial({ vertexColors: true, specular: 0xffffff, shininess: 120, transparent: true, opacity: 0.86, depthWrite: false });
     this.liquidMat.onBeforeCompile = (s) => patch(s, true);
   }
 
@@ -189,46 +209,57 @@ export class Renderer {
     this.planet.add(this.cracks);
   }
 
-  _setupClouds() {
-    this.cloudGroup = new THREE.Group();
-    this.planet.add(this.cloudGroup);
-    this.cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.92, emissive: 0xffffff, emissiveIntensity: 0.18 });
-    this.clouds = [];
-    const puff = new RoundedBoxGeometry(1, 1, 1, 3, 0.45);
-    for (let i = 0; i < 14; i++) {
+  _setupSkyExtras() {
+    // Atmosphere: a soft rim of light around the planet.
+    const hm = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { uColor: { value: new THREE.Color('#9ad0ff') } },
+      vertexShader: 'varying vec2 vP; void main(){ vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: `uniform vec3 uColor; varying vec2 vP; void main(){ float r = length(vP);
+        float a = smoothstep(36.0, 24.0, r) * 0.07 + smoothstep(29.0, 24.0, r) * 0.05; gl_FragColor = vec4(uColor * a, 1.0); }`,
+    });
+    this.halo = new THREE.Mesh(new THREE.PlaneGeometry(100, 100), hm);
+    this.halo.renderOrder = -1;
+    this.scene.add(this.halo);
+    // Far planets: small voxel worlds in the distance.
+    this.far = [];
+    const specs = [[-170, 95, -360, 9, '#e8d2a0', '#c27a52'], [230, -70, -420, 6, '#b88ac7', '#e8e6b0'], [130, 170, -480, 13, '#8fbbe8', '#f4f8ff'], [-260, -140, -520, 7, '#8a3a3a', '#ff8a2a']];
+    for (const [x, y, z, size, a, b] of specs) {
       const g = new THREE.Group();
-      const n = 3 + (i % 4);
-      for (let k = 0; k < n; k++) {
-        const m = new THREE.Mesh(puff, g.userData.mat || (g.userData.mat = this.cloudMat.clone()));
-        const s = 1.4 + ((i * 7 + k * 3) % 5) * 0.35;
-        m.scale.set(s * 1.5, s * 0.8, s);
-        m.position.set((k - n / 2) * 1.3, ((k * 5) % 3) * 0.3, ((k * 3) % 4) * 0.5 - 0.7);
-        g.add(m);
-      }
-      const dir = new THREE.Vector3().randomDirection();
-      this.clouds.push({ g, dir, axis: new THREE.Vector3().randomDirection(), speed: 0.006 + Math.random() * 0.01, h: CEIL_H - 2.5 + Math.random() * 2 });
-      this.cloudGroup.add(g);
+      const core = new THREE.Mesh(new RoundedBoxGeometry(size, size, size, 2, size * 0.08), new THREE.MeshStandardMaterial({ color: a, roughness: 0.9 }));
+      const cap = new THREE.Mesh(new RoundedBoxGeometry(size * 1.02, size * 0.25, size * 1.02, 2, size * 0.05), new THREE.MeshStandardMaterial({ color: b, roughness: 0.9 }));
+      cap.position.y = size * 0.4;
+      g.add(core, cap);
+      g.position.set(x, y, z);
+      g.rotation.set(Math.random(), Math.random(), 0);
+      this.scene.add(g);
+      this.far.push(g);
     }
+    // Shooting stars at night.
+    this.meteor = new THREE.Mesh(new THREE.BoxGeometry(14, 0.35, 0.35), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+    this.meteor.position.z = -300;
+    this.scene.add(this.meteor);
+    this.meteorT = 6;
   }
 
-  _setupWeather() {
-    this.weatherN = 700;
-    const pos = new Float32Array(this.weatherN * 3);
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.weatherMat = new THREE.PointsMaterial({ size: 0.18, transparent: true, opacity: 0.9, depthWrite: false, color: 0xffffff });
-    this.weatherPts = new THREE.Points(geo, this.weatherMat);
-    this.weatherPts.frustumCulled = false;
-    this.planet.add(this.weatherPts);
-    this.wDirs = Array.from({ length: this.weatherN }, () => new THREE.Vector3().randomDirection());
-    this.wH = new Float32Array(this.weatherN).map(() => Math.random() * CEIL_H);
-    this.weather = 'clear';
+  _stepSkyExtras(dt) {
+    for (const g of this.far) { g.rotation.y += dt * 0.02; g.rotation.x += dt * 0.007; g.visible = this.quality !== 'low'; }
+    this.meteorT -= dt;
+    const m = this.meteor;
+    if (this.night && this.meteorT <= 0) { this.meteorT = 9 + Math.random() * 14; m.userData = { t: 0, x: -150 + Math.random() * 300, y: 60 + Math.random() * 120 }; }
+    if (m.userData.t !== undefined && m.userData.t < 1.2) {
+      m.userData.t += dt;
+      const k = m.userData.t;
+      m.position.set(m.userData.x + k * 160, m.userData.y - k * 70, -300);
+      m.rotation.z = -0.41;
+      m.material.opacity = Math.sin(Math.min(1, k / 1.2) * Math.PI) * 0.9;
+    } else m.material.opacity = 0;
   }
 
   _setupPost() {
     this.composer = new EffectComposer(this.gl);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.32, 0.55, 0.82);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.28, 0.5, 0.92);
     this.composer.addPass(this.bloom);
     // Tilt-shift: soft blur at the top and bottom gives a small diorama feel.
     this.tilt = new ShaderPass({
@@ -236,7 +267,7 @@ export class Renderer {
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       fragmentShader: `uniform sampler2D tDiffuse; uniform vec2 res; uniform float amount; varying vec2 vUv;
         void main(){ float d = smoothstep(0.22, 0.55, abs(vUv.y - 0.5)) * amount; vec4 c = vec4(0.0); float tot = 0.0;
-          for (int i=-3;i<=3;i++){ for (int j=-3;j<=3;j++){ vec2 o = vec2(float(i), float(j)) * d * 2.2 / res; float w = 1.0/(1.0+float(i*i+j*j)); c += texture2D(tDiffuse, vUv+o)*w; tot += w; } }
+          for (int i=-2;i<=2;i++){ for (int j=-2;j<=2;j++){ vec2 o = vec2(float(i), float(j)) * d * 2.2 / res; float w = 1.0/(1.0+float(i*i+j*j)); c += texture2D(tDiffuse, vUv+o)*w; tot += w; } }
           vec4 col = c/tot; float vig = smoothstep(1.15, 0.35, length(vUv-0.5)); col.rgb *= mix(0.82, 1.0, vig); gl_FragColor = col; }`,
     });
     this.composer.addPass(this.tilt);
@@ -266,16 +297,18 @@ export class Renderer {
     this.skyMat.uniforms.top.value.set(n ? p[2] : p[0]);
     this.skyMat.uniforms.bottom.value.set(n ? p[3] : p[1]);
     this.stars.visible = n || (this.w && this.w.family >= 5);
-    this.hemi.intensity = n ? 0.95 : 1.0;
+    this.hemi.intensity = n ? 0.7 : 0.62;
     this.hemi.color.set(n ? 0xa8b4ff : 0xdfe8ff);
     this.hemi.groundColor.set(n ? 0x5a4a8a : 0x9a88b8);
     this.key.color.set(n ? 0xc8d0ff : 0xfff0dc);
-    this.key.intensity = n ? 1.5 : 2.4;
-    this.rim.intensity = n ? 0.7 : 1.1;
+    this.key.intensity = n ? 2.1 : 3.6;
+    this.rim.intensity = n ? 0.9 : 0.9;
     this.uniforms.uGlow.value = n ? 1.4 : 0.35;
     this.uniforms.uNight.value = n ? 1 : 0;
-    const tint = CLOUD_TINTS[this.w ? this.w.family : 0][n ? 1 : 0];
-    for (const c of this.clouds || []) { const m = c.g.userData.mat; m.color.set(tint); m.emissive.set(tint); m.emissiveIntensity = n ? 0.08 : 0.18; }
+    this.skyMat.uniforms.uNight.value = n ? 1 : 0;
+    const halo = this.palette ? (n ? this.palette[3] : this.palette[0]) : '#9ad0ff';
+    this.halo.material.uniforms.uColor.value.set(halo).lerp(new THREE.Color(n ? '#b8a8ff' : '#cfe6ff'), 0.5);
+    this.shadowDirty = true;
     this.shadowDirty = true;
   }
 
@@ -419,19 +452,38 @@ export class Renderer {
     this.skyMat.uniforms.uRes.value.set(w * dpr, h * dpr);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.pointScale = (h * dpr) / (2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)));
     this._placeCamera();
   }
 
+  // Far limit: the planet and its clouds fit the narrow side of the screen, edge to edge.
   fitDistance() {
-    const R = (GAME.planet / 2) * 1.8 + 2; // the planet with trees fits the narrow side
-    const vf = THREE.MathUtils.degToRad(this.camera.fov / 2);
-    const hf = Math.atan(Math.tan(vf) * this.camera.aspect);
-    return R / Math.sin(Math.min(vf, hf));
+    const R = GAME.planet / 2 + CEIL_H + 1.5;
+    return R / Math.tan(this.halfNarrow()) + R * 0.12;
   }
+  halfNarrow() {
+    const vf = THREE.MathUtils.degToRad(this.camera.fov / 2);
+    return Math.min(vf, Math.atan(Math.tan(vf) * this.camera.aspect));
+  }
+  // Near limit: 2 blocks fill the narrow side of the screen, measured to the ground under the center.
+  nearDistance() {
+    let hitZ = GAME.planet / 2;
+    if (this.w && this.vw) {
+      const p = this.pick(this.vw / 2, this.vh / 2);
+      if (p && p.cell >= 0) hitZ = this.toWorld(this.cellPos(p.cell)).z + 0.5;
+    }
+    return hitZ + 1 / Math.tan(this.halfNarrow());
+  }
+  get zoom() { return this.fitDistance() / (this.dist || this.fitDistance()); }
 
   _placeCamera() {
-    const d = this.fitDistance() / this.zoom;
-    this.camera.position.set(this.pan.x, this.pan.y, d);
+    if (!this.dist) this.dist = this.fitDistance();
+    const far = this.fitDistance();
+    this.dist = Math.min(this.dist, far);
+    const t = Math.max(0, Math.min(1, (far - this.dist) / Math.max(1, far - GAME.planet)));
+    const lim = t * (GAME.planet / 2 + 2);
+    this.pan.clampScalar(-lim, lim);
+    this.camera.position.set(this.pan.x, this.pan.y, this.dist);
     this.camera.lookAt(this.pan.x, this.pan.y, 0);
     this.shadowDirty = true;
   }
@@ -448,19 +500,17 @@ export class Renderer {
     this.shadowDirty = true;
   }
   zoomBy(f) {
-    this.zoom = THREE.MathUtils.clamp(this.zoom * f, 0.75, 2.4);
-    const lim = 12 * (this.zoom - 0.75);
-    this.pan.clampScalar(-lim, lim);
+    this.planet.updateMatrixWorld();
+    const near = this.nearDistance(), far = this.fitDistance();
+    this.dist = THREE.MathUtils.clamp((this.dist || far) / f, Math.min(near, far), far);
     this._placeCamera();
   }
   panBy(dx, dy) {
-    const k = this.fitDistance() / this.zoom / this.vh * 0.8;
+    const k = this.dist / this.vh * 0.9;
     this.pan.x -= dx * k; this.pan.y += dy * k;
-    const lim = 12 * (this.zoom - 0.75);
-    this.pan.clampScalar(-lim, lim);
     this._placeCamera();
   }
-  resetView() { this.zoom = 1; this.pan.set(0, 0); this._placeCamera(); }
+  resetView() { this.dist = this.fitDistance(); this.pan.set(0, 0); this._placeCamera(); }
 
   // ---------- picking ----------
   // Returns { cell, air, liquid } for the first block on the ray, or null.
@@ -545,62 +595,28 @@ export class Renderer {
     attr.needsUpdate = true;
   }
 
+  setQuality(q) { if (q !== this.quality) { this.quality = q; this.shadowDirty = true; } }
+  // Weather on every face at once (rare events). 'restore' gives each face its own weather again.
   setWeather(kind) {
+    if (!this.ambient) return;
+    if (kind === 'restore') for (let f = 0; f < 6; f++) this.ambient.rollFace(f);
+    else this.ambient.setFaceWeatherAll(kind);
     this.weather = kind;
-    const look = {
-      clear: [0xffffff, 0], rain: [0x9ad0ff, 0.16], snow: [0xffffff, 0.24], petals: [0xffb3d1, 0.22], fireflies: [0xfff27a, 0.16],
-      dust: [0xe8d2a0, 0.14], bubbles: [0xcff4ff, 0.18], embers: [0xff8a3a, 0.16], ash: [0x9a9aa0, 0.18], motes: [0xd8b8ff, 0.16], starfall: [0xffffff, 0.2],
-    }[kind] || [0xffffff, 0];
-    this.weatherMat.color.set(look[0]);
-    this.weatherMat.size = look[1];
-    this.weatherPts.visible = kind !== 'clear';
   }
-
-  _stepWeather(dt) {
-    if (!this.weatherPts.visible) return;
-    const arr = this.weatherPts.geometry.getAttribute('position').array;
-    const half = GAME.planet / 2;
-    const k = this.weather;
-    const speed = { rain: 9, snow: 1.2, petals: 0.9, fireflies: 0, dust: 0.5, bubbles: -0.8, embers: -1.1, ash: 0.6, motes: 0, starfall: 14 }[k] ?? 1;
-    for (let i = 0; i < this.weatherN; i++) {
-      const d = this.wDirs[i];
-      this.wH[i] -= speed * dt;
-      if (speed === 0) d.applyAxisAngle(_axisY, dt * 0.05 * ((i % 3) - 1));
-      // Everything stays between the ground and the cloud ceiling.
-      if (this.wH[i] < 0.3) this.wH[i] = CEIL_H;
-      if (this.wH[i] > CEIL_H) this.wH[i] = 0.4;
-      const r = cubeDist(d, half) + this.wH[i] + (speed === 0 ? Math.sin(this.time * 1.3 + i) * 0.2 : 0);
-      arr[i * 3] = d.x * r; arr[i * 3 + 1] = d.y * r; arr[i * 3 + 2] = d.z * r;
-    }
-    this.weatherPts.geometry.getAttribute('position').needsUpdate = true;
-  }
-
-  _stepClouds(dt) {
-    const half = GAME.planet / 2;
-    for (const c of this.clouds) {
-      c.dir.applyAxisAngle(c.axis, c.speed * dt).normalize();
-      const r = cubeDist(c.dir, half) + c.h;
-      c.g.position.copy(c.dir).multiplyScalar(r);
-      c.g.lookAt(0, 0, 0);
-      // Fade clouds that come close to the camera, so a deep zoom never sits inside one.
-      const wp = c.g.getWorldPosition(_tmpV);
-      const d = wp.distanceTo(this.camera.position);
-      const m = c.g.userData.mat;
-      m.opacity = 0.92 * Math.min(1, Math.max(0, (d - 8) / 14));
-      c.g.visible = m.opacity > 0.02;
-    }
-  }
-
-  setQuality(q) { this.quality = q; this.shadowDirty = true; }
 
   frame(dt) {
     this.time += dt;
     this.uniforms.uTime.value = this.time;
     this.rebuild(this.quality === 'low' ? 2 : 6);
-    this._stepClouds(dt);
-    this._stepWeather(dt);
+    if (this.ambient) this.ambient.update(dt, this.night);
+    this._stepSkyExtras(dt);
     this.stars.rotation.y += dt * 0.004;
     this.planet.updateMatrixWorld();
+    if (this.dist && this.w && this.dist < this.fitDistance() * 0.6 && (this._nearT = (this._nearT || 0) + dt) > 0.1) {
+      this._nearT = 0;
+      const near = this.nearDistance();
+      if (this.dist < near) { this.dist += (near - this.dist) * 0.5; this._placeCamera(); }
+    }
     // Shadows only when something changed, and at most 20 times a second when idle.
     const now = this.time;
     if (this.shadowDirty || now - this.lastShadow > (this.quality === 'high' ? 0.05 : 0.25)) {

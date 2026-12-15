@@ -90,6 +90,7 @@ test('shards: 1 per hit point; dirt pays 5 in world 1', () => {
   const cell = surfaceCell(s, BIOMES[S.biomeIdOf(s)].top);
   S.tap(s, cell);
   assert.equal(Math.round(s.persist.shards), 5);
+  assert.ok(Object.keys(s.persist.blocksFound).length === 1, 'a block broken by a tap joins the collection');
 });
 
 test('crew: a kuchu deals 1 hit a second and digs its 6 neighbors', () => {
@@ -107,33 +108,48 @@ test('crew: a kuchu deals 1 hit a second and digs its 6 neighbors', () => {
   assert.equal(s._w.type[r.unit.pos], 0);
 });
 
-test('crew placement rules: spot, limit, lock, price', () => {
+test('crew placement rules: spot, lock, price; no limit', () => {
   const s = S.newRun('c2');
   assert.equal(S.placeCrew(s, 0, 0).reason, 'shards');
-  s.persist.shards = 1e9;
-  const solid = surfaceCell(s, 'dirt') >= 0 ? surfaceCell(s, 'dirt') : surfaceCell(s, BIOMES[S.biomeIdOf(s)].top);
+  s.persist.shards = 1e12;
+  const solid = surfaceCell(s, BIOMES[S.biomeIdOf(s)].top);
   assert.equal(S.placeCrew(s, 0, solid).reason, 'bad-spot');
-  assert.equal(S.placeCrew(s, 1, 0).reason, 'locked', 'goalem waits for the kuchu limit');
   assert.equal(S.placeCrew(s, 2, 0).reason, 'locked', 'minecrate opens at world 3');
-  const lim = S.crewLimit(s, 0);
   const c0 = S.crewCost(s, 0);
-  for (let i = 0; i < lim; i++) assert.ok(S.placeCrew(s, 0, 0).ok);
+  for (let i = 0; i < 60; i++) assert.ok(S.placeCrew(s, 0, 0).ok, 'no limit on a crew type');
   assert.ok(S.crewCost(s, 0) > c0, 'price grows per unit');
-  assert.equal(S.placeCrew(s, 0, 0).reason, 'limit');
-  assert.ok(S.placeCrew(s, 1, 0).ok, 'goalem opens at the kuchu limit');
+  assert.ok(S.placeCrew(s, 1, 0).ok, 'goalem opens at world 1');
 });
 
-test('tools: gem cost, max tier per family, reset each world', () => {
+test('tools: one shared set, gem cost, max tier per family, reset each world', () => {
   const s = S.newRun('tl');
-  assert.equal(S.buyTool(s, 'p', 1).reason, 'gems');
+  assert.equal(S.buyTool(s, 1).reason, 'gems');
   s.persist.gems = 1e6;
   const max = TOOLS.maxTier(s._w.family);
-  for (let t = 1; t <= max; t++) assert.ok(S.buyTool(s, 'p', 1).ok);
-  assert.equal(S.buyTool(s, 'p', 1).reason, 'max');
+  for (let t = 1; t <= max; t++) assert.ok(S.buyTool(s, 1).ok);
+  assert.equal(S.buyTool(s, 1).reason, 'max');
   assert.equal(S.toolMult(s, 'p', MAT.stone), TOOLS.mult[max]);
+  assert.equal(S.toolMult(s, 3, MAT.stone), TOOLS.mult[max], 'crew uses the same tools');
+  assert.ok(TOOLS.cost(2) > TOOLS.cost(1));
   S.devDigTo(s, GAME.gate);
   S.nextWorld(s);
-  assert.deepEqual(s.level.tools.p, [0, 0, 0]);
+  assert.deepEqual(s.level.tools, [0, 0, 0]);
+});
+
+test('damage heals: crew damage after 5 s, tap damage after 30 s', () => {
+  const s = S.newRun('hl');
+  const w = s._w;
+  const cell = [...w.frontier].find((c) => w.type[c] === MAT.stone || MATERIALS[w.type[c]].hp >= 15);
+  assert.ok(cell >= 0);
+  const full = w.hp[cell];
+  S.tap(s, cell);
+  assert.ok(w.hp[cell] < full);
+  const dealt = s.level.dealt;
+  for (let i = 0; i < 28; i++) S.step(s, 1, { online: true });
+  assert.ok(w.hp[cell] < full, 'tap damage stays for 30 s');
+  for (let i = 0; i < 3; i++) S.step(s, 1, { online: true });
+  assert.equal(w.hp[cell], full, 'tap damage heals after 30 s');
+  assert.ok(s.level.dealt < dealt, 'progress goes back too');
 });
 
 test('world end opens at 90% of total hits, digging continues online, not offline', () => {
@@ -159,9 +175,8 @@ test('next world: crew and tools reset; shards and gems carry; leftovers do not 
   s.persist.shards = 5000;
   S.chooseReward(s, 1);
   const gems = s.persist.gems;
-  const had = new Set(Object.keys(s.persist.ach));
   S.nextWorld(s);
-  const achGems = S.ACHIEVEMENTS.filter((a) => s.persist.ach[a.id] && !had.has(a.id)).reduce((t, a) => t + a.gems, 0);
+  const achGems = 0; // achievement gems wait for a claim
   assert.equal(s.world, 2);
   assert.equal(s.persist.shards, 5000);
   assert.equal(s.persist.gems, gems + ECONOMY.worldClearGems(1) + achGems);
@@ -336,7 +351,10 @@ test('achievements: many, unique, they pay gems', () => {
   const g0 = s.persist.gems;
   S.checkAchievements(s, 123);
   assert.equal(s.persist.ach['taps-0'], 123);
+  assert.equal(s.persist.gems, g0, 'gems wait for a claim');
+  assert.ok(S.claimAchievement(s, 'taps-0').ok);
   assert.ok(s.persist.gems > g0);
+  assert.equal(S.claimAchievement(s, 'taps-0').reason, 'claimed');
 });
 
 test('saves: round trip keeps the world, crew and wallet', () => {
@@ -346,7 +364,7 @@ test('saves: round trip keeps the world, crew and wallet', () => {
   for (let i = 0; i < 120; i++) S.step(s, 1, { online: true });
   S.devDigTo(s, 0.3);
   const t = clone(s);
-  assert.ok(Math.abs(t.level.dealt - s.level.dealt) < 1e-3 * s._w.totalHp);
+  assert.ok(t.level.dealt <= s.level.dealt && s.level.dealt - t.level.dealt < 0.02 * s._w.totalHp, 'only partial damage is dropped');
   assert.equal(t.persist.shards, s.persist.shards);
   assert.equal(t.level.units.length, s.level.units.length);
   assert.equal(hashArr(t._w.type), hashArr(s._w.type));

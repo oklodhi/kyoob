@@ -2,8 +2,9 @@
 import * as S from './sim.js';
 import { CREW, TOOLS, POTIONS, RARITY, VARIANTS, RARE_EVENTS, ECONOMY, GAME } from './content.js';
 import { COMPANIONS, MATERIALS, BIOMES, CREW_QUIRKS, KEEPSAKES } from './data.js';
-import { badge, achievementIcon, crewIcon, companionIcon, SHARD_SVG, GEM_SVG, BLOCK_SVG, GEAR_SVG } from './art.js';
+import { badge, achievementIcon, crewIcon, companionIcon, blockIcon, SHARD_SVG, GEM_SVG, BLOCK_SVG, GEAR_SVG } from './art.js';
 
+export const full = (n) => Math.floor(n).toLocaleString('en-US');
 export const fmt = (n) => {
   n = Math.floor(n);
   if (n < 1000) return String(n);
@@ -33,9 +34,9 @@ export class UI {
       <div id="top">
         <button class="round glass" id="gear" aria-label="Settings">${GEAR_SVG}</button>
         <div class="chips">
-          <button class="chip glass" id="cBlocks" data-what="Blocks broken in this world">${BLOCK_SVG}<span>0</span></button>
-          <button class="chip glass" id="cShards" data-what="Shards: buy crew">${SHARD_SVG}<span>0</span></button>
-          <button class="chip glass" id="cGems" data-what="Gems: tools and companions">${GEM_SVG}<span>0</span></button>
+          <button class="chip glass" id="cBlocks" data-what="Lifetime blocks">${BLOCK_SVG}<span>0</span></button>
+          <button class="chip glass" id="cShards" data-what="Shards">${SHARD_SVG}<span>0</span></button>
+          <button class="chip glass" id="cGems" data-what="Gems">${GEM_SVG}<span>0</span></button>
         </div>
       </div>
       <div id="toasts" aria-live="polite"></div>
@@ -60,7 +61,11 @@ export class UI {
     };
     $('sheetClose').onclick = () => this.closeSheet();
     $('placeCancel').onclick = () => this.h.cancelPlace();
-    for (const id of ['cBlocks', 'cShards', 'cGems']) $(id).onclick = (e) => this.bubble(e.currentTarget, e.currentTarget.dataset.what);
+    // Each counter shows at most 3 digits. A tap shows what it is and the full number.
+    const value = { cBlocks: () => this.state.persist.stats.blocks, cShards: () => this.state.persist.shards, cGems: () => this.state.persist.gems };
+    for (const id of ['cBlocks', 'cShards', 'cGems']) $(id).onclick = (e) => { this.h.press(); this.bubble(e.currentTarget, `${e.currentTarget.dataset.what} · ${full(value[id]())}`); };
+    // Every button press gets a sound. The CSS gives each a press animation.
+    document.body.addEventListener('pointerdown', (e) => { if (e.target.closest('button') && !e.target.closest('#sheetBody,#modalBox')) this.h.press(); }, true);
     $('sheetBody').addEventListener('click', (e) => this.onSheetClick(e));
     $('modalBox').addEventListener('click', (e) => this.onModalClick(e));
   }
@@ -96,7 +101,7 @@ export class UI {
     this.$('aBar').style.width = `${Math.min(100, pr * 100)}%`;
     this.$('cShards').lastChild.textContent = fmt(P.shards);
     this.$('cGems').lastChild.textContent = fmt(P.gems);
-    this.$('cBlocks').lastChild.textContent = fmt(this.blocksThisWorld || 0);
+    this.$('cBlocks').lastChild.textContent = fmt(P.stats.blocks);
     const ready = L.endOffered;
     const nx = this.$('dNext');
     if (nx.classList.contains('next') !== ready) { nx.classList.toggle('next', ready); nx.classList.toggle('locked', !ready); nx.setAttribute('aria-disabled', String(!ready)); }
@@ -158,85 +163,80 @@ export class UI {
     let h = '';
     CREW.types.forEach((c, k) => {
       const open = S.crewUnlocked(s, k);
-      const lim = S.crewLimit(s, k), n = L.bought[k], cost = S.crewCost(s, k);
-      let sub;
-      if (s.world < c.opens) sub = `Opens at world ${c.opens}`;
-      else if (!open) sub = `Fill ${CREW.types[k - 1].name} first`;
-      else sub = `${n} of ${lim} · ${c.hitsPerSec} hit${c.hitsPerSec > 1 ? 's' : ''} a second`;
-      const btn = !open ? '' : n >= lim ? '<button class="btn soft" disabled>Full</button>'
-        : `<button class="btn" data-act="place" data-k="${k}" ${P.shards < cost ? 'disabled' : ''}>${SHARD_SVG}${fmt(cost)}</button>`;
+      const n = L.bought[k], cost = S.crewCost(s, k);
+      const sub = !open ? `Opens at world ${c.opens}` : `${n} on this planet · ${c.hitsPerSec} hit${c.hitsPerSec > 1 ? 's' : ''} a second`;
+      const btn = !open ? '' : `<button class="btn" data-act="place" data-k="${k}" ${P.shards < cost ? 'disabled' : ''}>${SHARD_SVG}${fmt(cost)}</button>`;
       h += `<div class="row"><div class="ic">${crewIcon(k, 44, !open)}</div><div class="tx"><b>${esc(c.name)}</b><span>${sub}</span></div>${btn}</div>`;
     });
-    // Tools: for you and for each crew type with units.
-    const hitters = [['p', 'You'], ...CREW.types.map((c, k) => [String(k), c.name]).filter(([k]) => L.bought[k] > 0)];
-    if (!hitters.some(([k]) => k === this.toolHitter)) this.toolHitter = 'p';
-    h += `<h3>Tools · this world</h3><div class="who">${hitters.map(([k, n]) => `<button data-act="hitter" data-k="${k}" class="${k === this.toolHitter ? 'on' : ''}">${esc(n)}</button>`).join('')}</div>`;
-    const hk = this.toolHitter === 'p' ? 'p' : Number(this.toolHitter);
-    const tiers = L.tools[hk];
+    // One tool set for you and the whole crew. It resets at each new world.
+    h += `<h3>Tools · you and your crew · this world</h3>`;
     const max = TOOLS.maxTier(s._w.family);
     TOOLS.classes.forEach((cls, ci) => {
-      const t = tiers[ci];
-      const next = t + 1;
+      const t = L.tools[ci], next = t + 1, cost = TOOLS.cost(next);
       const name = `${TOOLS.tierNames[t]} ${CLASS_NAMES[ci]}`;
       const btn = next > max ? '<button class="btn soft" disabled>Best here</button>'
-        : `<button class="btn gem" data-act="tool" data-k="${this.toolHitter}" data-c="${ci}" ${P.gems < TOOLS.cost(next, hk) ? 'disabled' : ''}>${GEM_SVG}${fmt(TOOLS.cost(next, hk))}</button>`;
-      h += `<div class="row"><div class="ic">${badge(['leaf', 'pick', 'drill'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40)}</div><div class="tx"><b>${esc(name)}</b><span>×${TOOLS.mult[t]} on ${cls === 'shovel' ? 'soil and sand' : cls === 'pick' ? 'stone and ore' : 'wood and plants'}</span></div>${btn}</div>`;
+        : `<button class="btn gem" data-act="tool" data-c="${ci}" ${P.gems < cost ? 'disabled' : ''}>${GEM_SVG}${fmt(cost)}</button>`;
+      h += `<div class="row"><div class="ic">${badge(['shovel', 'pick', 'axe'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40, { tier: t })}</div><div class="tx"><b>${esc(name)}</b><span>×${TOOLS.mult[t]} on ${cls === 'shovel' ? 'soil and sand' : cls === 'pick' ? 'stone and ore' : 'wood and plants'}</span></div>${btn}</div>`;
     });
     return h;
   }
 
   discHTML(s) {
-    let h = `<div class="tabs"><button data-act="tab" data-k="ach" class="${this.tab === 'ach' ? 'on' : ''}">Achievements</button><button data-act="tab" data-k="comp" class="${this.tab === 'comp' ? 'on' : ''}">Companions</button></div>`;
-    return h + (this.tab === 'ach' ? this.achHTML(s) : this.compHTML(s));
+    const n = S.unclaimed(s);
+    const tab = (k, label) => `<button data-act="tab" data-k="${k}" class="${this.tab === k ? 'on' : ''}">${label}</button>`;
+    let h = `<div class="tabs">${tab('ach', `Achievements${n ? ` <i class="dot">${n}</i>` : ''}`)}${tab('comp', 'Companions')}${tab('blocks', 'Blocks')}</div>`;
+    return h + (this.tab === 'ach' ? this.achHTML(s) : this.tab === 'comp' ? this.compHTML(s) : this.blocksHTML(s));
   }
 
+  // All achievements: earned ones first by date (newest first), then the locked ones.
+  // No dates. An earned one keeps its gems until the player taps to claim them.
   achHTML(s) {
-    const P = s.persist, st = P.stats;
-    const lvl = S.playerLevel(P.lifetimeGems);
-    const a = ECONOMY.levelGems(lvl), b = ECONOMY.levelGems(lvl + 1);
-    const got = S.ACHIEVEMENTS.filter((x) => P.ach[x.id]);
-    const fav = Object.entries(st.matBlocks).sort((x, y) => y[1] - x[1])[0];
-    const scenes = Object.values(P.scenes).reduce((t, m) => t + popcount(m), 0);
-    const hours = st.playSec / 3600;
-    const stats = [
-      [`Level ${lvl}`, `${fmt(P.lifetimeGems - a)} / ${fmt(b - a)} gems to next`],
-      [fmt(st.blocks), 'Blocks broken'], [fmt(st.taps), 'Taps'], [fmt(st.shardsLife), 'Shards found'],
-      [String(st.worlds), 'Worlds finished'], [fav ? cap(fav[0]) : '—', 'Favorite block'],
-      [String(st.chests), 'Chests opened'], [String(st.guards), 'Guards stopped'], [String(st.caves), 'Caves found'],
-      [`${scenes} / 25`, 'Rare scenes'], [hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`, 'Time with Kyoob'],
-      [`${Object.keys(P.keepsakes).length} / ${KEEPSAKES.length}`, 'Keepsakes'],
-    ];
-    let h = `<div class="stats">${stats.map(([v, l]) => `<div class="stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('')}</div>`;
-    h += `<h3>Earned · ${got.length} of ${S.ACHIEVEMENTS.length}</h3>`;
-    if (!got.length) return h + '<div class="empty">Break your first blocks to earn one.</div>';
-    got.sort((x, y) => (P.ach[y.id] - P.ach[x.id]) || x.name.localeCompare(y.name));
-    h += got.map((x) => `<div class="row"><div class="ic">${achievementIcon(x.id, 40)}</div><div class="tx"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></div><span style="font-size:12px;color:var(--text-2)">${P.ach[x.id] > 1 ? new Date(P.ach[x.id]).toLocaleDateString() : ''}</span></div>`).join('');
+    const P = s.persist;
+    const got = S.ACHIEVEMENTS.filter((x) => P.ach[x.id]).sort((x, y) => (P.ach[y.id] - P.ach[x.id]) || x.name.localeCompare(y.name));
+    const locked = S.ACHIEVEMENTS.filter((x) => !P.ach[x.id]);
+    let h = `<h3>${got.length} of ${S.ACHIEVEMENTS.length}</h3>`;
+    h += got.map((x) => {
+      const btn = P.claimed[x.id] ? `<span class="got">${GEM_SVG}${x.gems}</span>` : `<button class="btn gem claim" data-act="claim" data-k="${x.id}">Claim ${GEM_SVG}${x.gems}</button>`;
+      return `<div class="row ach"><div class="ic">${achievementIcon(x.id, 44)}</div><div class="tx"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></div>${btn}</div>`;
+    }).join('');
+    h += locked.map((x) => `<div class="row ach locked"><div class="ic">${achievementIcon(x.id, 44, true)}</div><div class="tx"><b>${x.secret ? '???' : esc(x.name)}</b><span>${x.secret ? 'A secret. Keep watching your planet.' : esc(x.desc)}</span></div><span class="got">${GEM_SVG}${x.gems}</span></div>`).join('');
     return h;
   }
 
+  // Companions: found ones by date found, then by name. The Kuchu Puchu pair joins the list once found.
   compHTML(s) {
     const P = s.persist, L = s.level;
-    const known = Object.keys(P.discovered).length;
-    const sp = P.special;
-    const pairBtn = !sp.pair ? '' : L.pair && !L.pair.homeless ? '<button class="btn soft" disabled>On planet</button>'
-      : `<button class="btn" data-act="pair" ${P.gems < ECONOMY.pairDeploy ? 'disabled' : ''}>Bring ${GEM_SVG}${ECONOMY.pairDeploy}</button>`;
-    const special = [
-      ['Kuchu', sp.kuchu, crewIcon(0, 44, !sp.kuchu), 'The villager who found love'],
-      ['Puchu', sp.puchu, badge('heart', '#ff8fb8', 44, { locked: !sp.puchu }), 'The villager who said yes'],
-      ['Kuchu Puchu', sp.pair, badge('house', '#ff7ab0', 44, { locked: !sp.pair }), 'Together, one pair per planet'],
-    ];
-    let h = `<h3>Easter egg</h3><div class="grid">${special.map(([n, got, ic, sub], i) => `<div class="card">${ic}<b>${got ? n : '???'}</b><span class="rar">${got ? sub : 'A rare moment'}</span>${i === 2 ? pairBtn : ''}</div>`).join('')}</div>`;
-    h += `<h3>${known} of ${COMPANIONS.length} found</h3><div class="grid">`;
-    COMPANIONS.forEach((c, i) => {
-      const mask = P.discovered[i] || 0;
-      if (!mask) { h += `<div class="card">${companionIcon(i, 44, false)}<b>???</b><span class="rar">${RARITY.names[c.rarity]}</span></div>`; return; }
+    const known = COMPANIONS.map((c, i) => i).filter((i) => P.discovered[i]);
+    known.sort((a, b) => ((P.discoveredAt[a] || 0) - (P.discoveredAt[b] || 0)) || COMPANIONS[a].name.localeCompare(COMPANIONS[b].name));
+    const unknown = COMPANIONS.map((c, i) => i).filter((i) => !P.discovered[i]).sort((a, b) => COMPANIONS[a].name.localeCompare(COMPANIONS[b].name));
+    let h = `<h3>${known.length + (P.special.pair ? 1 : 0)} of ${COMPANIONS.length + 1} found</h3><div class="grid">`;
+    if (P.special.pair) {
+      const pairBtn = L.pair && !L.pair.homeless ? '<button class="btn soft" disabled>On planet</button>'
+        : `<button class="btn" data-act="pair" ${P.gems < ECONOMY.pairDeploy ? 'disabled' : ''}>Bring ${GEM_SVG}${ECONOMY.pairDeploy}</button>`;
+      h += `<div class="card special">${badge('heart', '#ff7ab0', 52, { tier: 4 })}<b>Kuchu Puchu</b><span class="rar">One pair per planet</span>${pairBtn}</div>`;
+    }
+    for (const i of known) {
+      const c = COMPANIONS[i], mask = P.discovered[i];
       const dots = VARIANTS.map((v, k) => `<i style="${mask & (1 << k) ? `background:${VARIANT_DOT[k]}` : ''}" title="${v}"></i>`).join('');
       let btn;
       if (!P.unlocked[i]) btn = `<button class="btn gem" data-act="unlock" data-k="${i}" ${P.gems < S.companionUnlockCost(i) ? 'disabled' : ''}>${GEM_SVG}${S.companionUnlockCost(i)}</button>`;
       else if (L.deployed[i]) btn = '<button class="btn soft" disabled>On planet</button>';
       else btn = `<button class="btn" data-act="deploy" data-k="${i}" ${P.gems < S.companionDeployCost(i) ? 'disabled' : ''}>Bring ${GEM_SVG}${S.companionDeployCost(i)}</button>`;
-      h += `<div class="card">${companionIcon(i, 44)}<b>${esc(c.name)}</b><span class="rar">${RARITY.names[c.rarity]}</span><div class="dots">${dots}</div>${btn}</div>`;
-    });
+      h += `<div class="card">${companionIcon(i, 52)}<b>${esc(c.name)}</b><span class="rar">${RARITY.names[c.rarity]}</span><div class="dots">${dots}</div>${btn}</div>`;
+    }
+    for (const i of unknown) h += `<div class="card unknown">${companionIcon(i, 52, false)}<b>???</b><span class="rar">${RARITY.names[COMPANIONS[i].rarity]}</span></div>`;
+    return h + '</div>';
+  }
+
+  // Block collection: a block joins when your own tap breaks one.
+  blocksHTML(s) {
+    const P = s.persist;
+    const all = MATERIALS.filter((m) => !m.air && !m.core);
+    const got = all.filter((m) => P.blocksFound[m.name]).sort((a, b) => (P.blocksFound[a.name] - P.blocksFound[b.name]) || a.name.localeCompare(b.name));
+    const rest = all.filter((m) => !P.blocksFound[m.name]).sort((a, b) => a.name.localeCompare(b.name));
+    let h = `<h3>${got.length} of ${all.length} collected · break one with a tap</h3><div class="grid blocks">`;
+    for (const m of got) h += `<div class="card">${blockIcon(m.name, 48)}<b>${esc(cap(m.name))}</b><span class="rar">${m.ore ? 'ore' : m.gem ? 'gem' : m.liquid ? 'liquid' : m.tool}</span></div>`;
+    for (const m of rest) h += `<div class="card unknown">${blockIcon(m.name, 48, true)}<b>???</b><span class="rar">${m.ore ? 'ore' : m.gem ? 'gem' : m.liquid ? 'liquid' : 'block'}</span></div>`;
     return h + '</div>';
   }
 
@@ -247,27 +247,51 @@ export class UI {
     const row = (name, ctl, sub = '') => `<div class="row"><div class="tx"><b>${name}</b>${sub ? `<span>${sub}</span>` : ''}</div>${ctl}</div>`;
     const pr = Math.min(100, S.progress(s) * 100);
     const eot = `<div class="eot"><div class="lbl"><b>End of Time</b><span>${this.pctText()}</span></div><div class="bar"><i style="width:${pr.toFixed(1)}%"></i><b></b></div><span>World ${s.world} · the next world opens at 90%</span></div>`;
-    return eot + row('Sky', seg('sky', [['auto', 'Auto'], ['day', 'Day'], ['night', 'Night']]), 'Auto follows your clock')
+    return eot
+      + row('Ambient mode', seg('ambient', [['0', 'Off'], ['1', '1 min'], ['2', '2 min'], ['5', '5 min']]), 'Starts after this long with no touch')
+      + row('Ambient now', '<button class="btn soft" data-act="set" data-k="ambientNow" data-v="1">Start</button>', 'A living wallpaper. Touch to return')
+      + row('Sky', seg('sky', [['auto', 'Auto'], ['day', 'Day'], ['night', 'Night']]), 'Auto follows your clock')
       + row('Sound', tog('sound')) + row('Music', tog('music'))
       + row('Frame rate', seg('fps', [['30', '30'], ['60', '60'], ['0', 'Max']]), 'Max uses your screen rate')
-      + row('Graphics', seg('gfx', [['low', 'Low'], ['mid', 'Mid'], ['high', 'High']]), 'Low saves battery')
+      + row('Graphics', seg('gfx', [['low', 'Low'], ['mid', 'Mid'], ['high', 'High']]), 'High uses the full screen resolution')
       + row('Reduce motion', tog('reduceMotion')) + row('Haptics', tog('haptics'))
       + row('Text size', seg('textSize', [['1', 'A'], ['1.15', 'A+'], ['1.3', 'A++']]))
+      + '<h3>Your stats</h3>' + this.statsHTML(s)
       + '<h3>Save</h3>'
       + row('Export', '<button class="btn soft" data-act="export">Copy</button>', 'Copies your save as text')
       + row('Import', '<button class="btn soft" data-act="import">Paste</button>', 'Loads a save from text')
       + row('New run', '<button class="btn soft" data-act="newrun">Start</button>', 'Starts again from world 1')
-      + `<div class="empty" style="font-size:12px">Kyoob 1.0 · offline · no tracking</div>`;
+      + `<div class="empty" style="font-size:12px">Kyoob 1.1 · offline · no tracking</div>`;
+  }
+
+  statsHTML(s) {
+    const P = s.persist, st = P.stats;
+    const lvl = S.playerLevel(P.lifetimeGems);
+    const a = ECONOMY.levelGems(lvl), b = ECONOMY.levelGems(lvl + 1);
+    const fav = Object.entries(st.matBlocks).sort((x, y) => y[1] - x[1])[0];
+    const scenes = Object.values(P.scenes).reduce((t, m) => t + popcount(m), 0);
+    const hours = st.playSec / 3600;
+    const stats = [
+      [`Level ${lvl}`, `${fmt(P.lifetimeGems - a)} / ${fmt(b - a)} gems to next`],
+      [fmt(st.blocks), 'Lifetime blocks'], [fmt(st.taps), 'Taps'], [fmt(st.shardsLife), 'Shards found'],
+      [String(st.worlds), 'Worlds finished'], [fav ? cap(fav[0]) : '—', 'Favorite block'],
+      [String(st.chests), 'Chests opened'], [String(st.guards), 'Guards stopped'], [String(st.caves), 'Caves found'],
+      [String(st.cloudsPoofed || 0), 'Clouds poofed'], [`${scenes} / 25`, 'Rare scenes'],
+      [hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`, 'Time with Kyoob'],
+      [`${Object.keys(P.keepsakes).length} / ${KEEPSAKES.length}`, 'Keepsakes'],
+    ];
+    return `<div class="stats">${stats.map(([v, l]) => `<div class="stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('')}</div>`;
   }
 
   onSheetClick(e) {
     const b = e.target.closest('[data-act]');
     if (!b || b.disabled) return;
+    this.h.press();
     const k = b.dataset.k;
     switch (b.dataset.act) {
       case 'place': this.h.placeMode('crew', Number(k)); break;
-      case 'hitter': this.toolHitter = k; this.renderSheet(); break;
-      case 'tool': this.h.buyTool(k === 'p' ? 'p' : Number(k), Number(b.dataset.c)); this.renderSheet(); break;
+      case 'tool': this.h.buyTool(Number(b.dataset.c)); this.renderSheet(); break;
+      case 'claim': { const r = this.h.claim(k); if (r && r.ok) this.flyGems(b, r.gems); this.renderSheet(); break; }
       case 'tab': this.tab = k; this.renderSheet(); this.$('sheetBody').scrollTop = 0; break;
       case 'unlock': this.h.unlock(Number(k)); this.renderSheet(); break;
       case 'deploy': this.h.placeMode('companion', Number(k)); break;
@@ -285,6 +309,19 @@ export class UI {
     b.dataset.armed = '1';
     b.textContent = 'Tap again';
     setTimeout(() => { delete b.dataset.armed; b.textContent = 'Start'; }, 3000);
+  }
+
+  flyGems(from, n) {
+    const a = from.getBoundingClientRect(), t = this.$('cGems').getBoundingClientRect();
+    for (let i = 0; i < Math.min(8, 2 + Math.floor(n / 4)); i++) {
+      const g = el('div', 'flygem', GEM_SVG);
+      g.style.left = `${a.left + a.width / 2}px`; g.style.top = `${a.top + a.height / 2}px`;
+      document.body.appendChild(g);
+      requestAnimationFrame(() => { g.style.transitionDelay = `${i * 50}ms`; g.style.transform = `translate(${t.left - a.left - a.width / 2 + 8}px, ${t.top - a.top - a.height / 2 + 6}px) scale(0.7)`; g.style.opacity = '0.2'; });
+      setTimeout(() => g.remove(), 900 + i * 50);
+    }
+    this.$('cGems').classList.add('bump');
+    setTimeout(() => this.$('cGems').classList.remove('bump'), 700);
   }
 
   // ---------- World end ----------

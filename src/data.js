@@ -166,7 +166,7 @@ export const MAT_COLORS = {
   'end stone': ['#e8e6b0', '#d6d49a'], purpur: ['#b88ac7', '#a477b4'], obsidian: ['#2a1f3d', '#3a2b55'],
   'void stone': ['#2b2440', '#3b3258'], 'void crystal': ['#b48cff', '#e1d0ff'],
   log: ['#8a6440', '#6f4f31'], planks: ['#c79b63', '#b3874f'], leaves: ['#5cb85a', '#4aa448'], cobble: ['#8e8e93', '#77777d'],
-  bricks: ['#b5654e', '#9c5240'], glass: ['#cfeaff', '#b8dcf7'], water: ['#4aa8ff', '#3b93e6'], lava: ['#ff7a1a', '#ffb347'],
+  bricks: ['#b5654e', '#9c5240'], glass: ['#cfeaff', '#b8dcf7'], water: ['#5ec4ff', '#4ab0f0'], lava: ['#ff7a1a', '#ffb347'],
   toxic: ['#7dff6a', '#55e04a'], mushroom: ['#d9534f', '#f2efe8'], cactus: ['#4f9a4a', '#6fc06a'], core: ['#ffd27a', '#ffb347'],
 };
 export const MAT_GLOW = { 'diamond ore': 0.35, emerald: 0.3, 'void crystal': 0.7, magma: 0.6, lava: 1.0, toxic: 0.6, 'quartz ore': 0.15, core: 1 };

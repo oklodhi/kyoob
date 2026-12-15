@@ -56,13 +56,13 @@ fs.writeFileSync(path.join(out, 'index.html'), html);
 fs.writeFileSync(path.join(devOut, 'index.html'), page(devJs, true));
 
 // Icons
-const svg = Buffer.from(appIconSVG());
-fs.writeFileSync(path.join(out, 'icons', 'icon.svg'), svg);
+// The icon art is rendered from a real planet by tools/make-icon.mjs and kept in assets/.
+const svg = fs.existsSync('assets/icon-art.png') ? fs.readFileSync('assets/icon-art.png') : Buffer.from(appIconSVG());
 for (const [file, size] of [['icon-192.png', 192], ['icon-512.png', 512], ['apple-touch-icon.png', 180], ['icon-1024.png', 1024]]) {
   await sharp(svg).resize(size, size).png().toFile(path.join(out, 'icons', file));
 }
 // Maskable: the art inside the safe circle.
-await sharp({ create: { width: 512, height: 512, channels: 4, background: '#a8c4ff' } })
+await sharp({ create: { width: 512, height: 512, channels: 4, background: '#b8d4ff' } })
   .composite([{ input: await sharp(svg).resize(400, 400).png().toBuffer(), top: 56, left: 56 }]).png()
   .toFile(path.join(out, 'icons', 'icon-maskable-512.png'));
 

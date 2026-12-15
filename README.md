@@ -6,9 +6,14 @@ Kyoob is a calm idle game on a voxel cube planet. You dig the planet block by bl
 
 - Tap a block to hit it. Hold to hit 1 time each second.
 - Drag with 1 finger to turn the planet. Pinch to zoom. Move 2 fingers to pan. Twist 2 fingers to roll.
-- Open **Crew**, select a crew type, then tap the planet to place it. Each Villager is a random male or female.
+- Tap a cloud two times to make it poof.
+- Open **Crew**, select a crew type, then tap the planet to place it. There is no limit; each unit costs more. Each Villager is a random male or female.
+- One tool set (shovel, pick, axe) serves you and the whole crew. Tools reset at each new world.
+- Damage heals: a block that the crew stops hitting heals after 5 seconds. Tap damage heals after 30 seconds.
+- Break a block with your own tap to add its kind to your block collection (Discovery > Blocks).
+- Earned achievements wait in Discovery. Tap **Claim** to take their gems.
 - At 90% of End of Time, the **Next world** button opens. Pick a reward, then go to the next world.
-- After 2 minutes without input, the game goes into ambient mode: a clock above the planet and a progress bar below it. The first touch wakes the game and does not dig.
+- After 2 minutes without input, the game goes into ambient mode: a clock above the planet and a progress bar below it. The first touch wakes the game and does not dig. Settings > Ambient mode sets the delay or turns it off.
 
 ## Install on an iPhone
 
@@ -34,7 +39,7 @@ You need Node.js 22.
 npm install
 npm test               # rules, models and the 66-world balance bot (5 seeds)
 npm run build          # dist/ (player build) and dev-build/ (developer build)
-npm run test:browser   # 22 browser tests on the built files (needs Google Chrome)
+npm run test:browser   # 26 browser tests on the built files (needs Google Chrome)
 npm run balance s1,s2  # balance report per world
 ```
 
@@ -52,7 +57,8 @@ The developer build (`dev-build/index.html`) has a **DEV** panel: dig to 90%, gi
 | `src/data.js` | Lists: 42 block materials, 66 biomes in 9 families, 42 companions, colors, weather |
 | `src/world.js` | World generation: core, terrain height maps, ponds, beaches, caves, features, structures, chests |
 | `src/sim.js` | All rules. Pure and deterministic. Saves, offline progress and 352 achievements |
-| `src/render.js` | three.js renderer: chunked voxel meshes, soft edges, light, sky, clouds, weather, post effects, picking |
+| `src/render.js` | three.js renderer: chunked voxel meshes, soft edges, light, sky, sun and moon, halo, camera, post effects, picking |
+| `src/ambient.js` | Per-face weather, boxy clouds, small life (smoke, fish, leaves, butterflies, fireflies), action particles |
 | `src/models.js` | Rounded voxel models, drawn with instancing |
 | `src/life.js` | Crew figures, companions, guards, birds, the Kuchu Puchu pair, rare event scenes |
 | `src/ui.js`, `src/style.css` | Interface |
@@ -61,6 +67,7 @@ The developer build (`dev-build/index.html`) has a **DEV** panel: dig to 90%, gi
 | `src/main.js` | Boot, frame loop, saves, offline catch-up |
 | `src/dev.js` | Developer panel (developer build only) |
 | `build.js` | Bundles one self-contained HTML file, the web app kit and the icons |
+| `tools/make-icon.mjs`, `assets/icon-art.png` | Renders the app icon from a real planet and adds the title (needs Chrome) |
 
 ## Known limits
 

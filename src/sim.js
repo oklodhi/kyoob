@@ -36,6 +36,9 @@ export function newRun(seed = String(Date.now())) {
       quirks: {},         // crew type -> bitmask of 4 quirks
       keepsakes: {},      // biome id -> true
       special: { kuchu: false, puchu: false, pair: false }, // named by the pair event
+      discoveredAt: {},   // species -> date first found
+      blocksFound: {},    // material name -> date the player first broke one
+      claimed: {},        // achievement id -> true once its gems were taken
       ach: {},            // achievement id -> date earned (ms)
       stats: newStats(),
     },
@@ -66,7 +69,8 @@ function startLevel(state) {
     time: 0, dealt: 0, secAcc: 0,
     units: [], nextUnit: 1,
     bought: Array(CREW.types.length).fill(0),
-    tools: { p: [0, 0, 0], ...Object.fromEntries(CREW.types.map((_, k) => [k, [0, 0, 0]])) },
+    tools: [0, 0, 0],     // shovel, pick, axe: one set for the player and every crew type
+    hurt: {},             // cell -> [player damage, last player hit, crew damage, last crew hit]
     potions: [],          // { kind, left }
     guard: null,
     pair: null,           // { structure, scene }
@@ -139,18 +143,18 @@ export function effects(state) {
   return e;
 }
 
+// One tool set for everyone. The hitter argument stays for callers; it does not change the result.
 export function toolMult(state, hitter, matIndex) {
   const cls = TOOLS.classes.indexOf(MATERIALS[matIndex].tool);
-  return TOOLS.mult[state.level.tools[hitter][cls]];
+  return TOOLS.mult[state.level.tools[cls]];
 }
 
-export function crewLimit(state, type) { return CREW.limit(type, state.world); }
+export function crewLimit() { return Infinity; } // no limit: each unit costs more than the one before
 export function crewCost(state, type) {
   return Math.round(CREW.types[type].cost * Math.pow(CREW.costGrowth, state.level.bought[type]));
 }
 export function crewUnlocked(state, type) {
-  if (state.world < CREW.types[type].opens) return false;
-  return type === 0 || state.level.bought[type - 1] >= crewLimit(state, type - 1);
+  return state.world >= CREW.types[type].opens;
 }
 
 // ---------- Damage ----------
@@ -161,6 +165,10 @@ function applyDamage(state, cell, amount, source) {
   const dealt = Math.min(amount, before);
   w.hp[cell] = before - dealt;
   L.dealt += dealt;
+  if (source === 'player' || source === 'crew') {
+    const h = L.hurt[cell] || (L.hurt[cell] = [0, 0, 0, 0]);
+    if (source === 'player') { h[0] += dealt; h[1] = L.time; } else { h[2] += dealt; h[3] = L.time; }
+  }
   const st = state.persist.stats;
   st.dealt += dealt;
   const mat = MATERIALS[w.type[cell]];
@@ -181,6 +189,12 @@ function breakBlock(state, cell, source) {
   w.hp[cell] = 0;
   w.type[cell] = 0;
   w.frontier.delete(cell);
+  delete L.hurt[cell];
+  // Block collection: the player's own tap must break the block.
+  if (source === 'player' && !state.persist.blocksFound[name]) {
+    state.persist.blocksFound[name] = state.now || 1;
+    state.events.push({ kind: 'blockFound', mat: name });
+  }
   st.blocks++;
   L.blocks = (L.blocks || 0) + 1;
   st.matBlocks[name] = (st.matBlocks[name] || 0) + 1;
@@ -249,7 +263,6 @@ export function tapGuard(state) {
 export function placeCrew(state, type, airCell) {
   const w = state._w, L = state.level;
   if (!crewUnlocked(state, type)) return { ok: false, reason: 'locked' };
-  if (L.bought[type] >= crewLimit(state, type)) return { ok: false, reason: 'limit' };
   if (airCell < 0 || airCell >= w.N || w.type[airCell] !== 0 || !w.reach[airCell]) return { ok: false, reason: 'bad-spot' };
   const cost = crewCost(state, type);
   if (state.persist.shards < cost) return { ok: false, reason: 'shards' };
@@ -269,17 +282,18 @@ export function placeCrew(state, type, airCell) {
   return { ok: true, unit };
 }
 
-export function buyTool(state, hitter, cls) {
+export function toolCost(state, cls) { return TOOLS.cost(state.level.tools[cls] + 1); }
+export function buyTool(state, cls) {
   const L = state.level;
-  const tiers = L.tools[hitter];
-  if (!tiers) return { ok: false, reason: 'bad-hitter' };
+  const tiers = L.tools;
+  if (!(cls >= 0 && cls < 3)) return { ok: false, reason: 'bad-class' };
   const next = tiers[cls] + 1;
   if (next > TOOLS.maxTier(state._w.family)) return { ok: false, reason: 'max' };
-  const cost = TOOLS.cost(next, hitter);
+  const cost = TOOLS.cost(next);
   if (state.persist.gems < cost) return { ok: false, reason: 'gems' };
   state.persist.gems -= cost;
   tiers[cls] = next;
-  state.events.push({ kind: 'tool', hitter, cls, tier: next });
+  state.events.push({ kind: 'tool', cls, tier: next });
   return { ok: true, tier: next };
 }
 
@@ -288,6 +302,7 @@ export function discover(state, species, variant) {
   const d = state.persist.discovered;
   const bit = 1 << variant;
   const isNew = !(d[species] & bit);
+  if (!d[species]) state.persist.discoveredAt[species] = state.now || 1;
   d[species] = (d[species] || 0) | bit;
   if (isNew) state.events.push({ kind: 'discover', species, variant });
   return { ok: true, isNew };
@@ -605,6 +620,26 @@ export function fireEvent(state, ev) {
 
 // ---------- World end ----------
 
+// Damage heals: crew damage 5 s after the last crew hit, player damage 30 s after the last tap.
+function healDamage(state) {
+  const L = state.level, w = state._w;
+  for (const key of Object.keys(L.hurt)) {
+    const cell = Number(key), h = L.hurt[key];
+    if (!w.type[cell]) { delete L.hurt[key]; continue; }
+    let heal = 0;
+    if (h[2] > 0 && L.time - h[3] >= GAME.crewHealSec) { heal += h[2]; h[2] = 0; }
+    if (h[0] > 0 && L.time - h[1] >= GAME.playerHealSec) { heal += h[0]; h[0] = 0; }
+    if (heal > 0) {
+      const max = w.orig.hp[cell];
+      const real = Math.min(heal, max - w.hp[cell]);
+      w.hp[cell] += real;
+      L.dealt = Math.max(0, L.dealt - real);
+      state.events.push({ kind: 'heal', cell });
+    }
+    if (!h[0] && !h[2]) delete L.hurt[key];
+  }
+}
+
 function checkGate(state) {
   const L = state.level;
   if (L.endOffered || progress(state) < GAME.gate) return;
@@ -676,6 +711,7 @@ export function addGems(state, n) {
 // env: { night: bool, online: bool, ambient: bool, now: ms }
 export function step(state, dt, env = {}) {
   const L = state.level;
+  if (env.now) state.now = env.now;
   if (!env.online && L.endOffered) return; // idle digging stops at the world end
   L.time += dt;
   state.persist.stats.playSec += dt;
@@ -689,6 +725,7 @@ export function step(state, dt, env = {}) {
   if (whole >= 1) {
     L.secAcc -= whole;
     rollEvents(state, whole, env);
+    healDamage(state);
     checkAchievements(state, env.now || 0);
   }
   checkGate(state);
@@ -714,7 +751,7 @@ export const ACHIEVEMENTS = buildAchievements();
 
 function buildAchievements() {
   const list = [];
-  const add = (id, name, desc, test, gems) => list.push({ id, name, desc, test, gems });
+  const add = (id, name, desc, test, gems) => list.push({ id, name, desc, test, gems, secret: ['kuchu', 'puchu', 'kuchupuchu', 'ev-pair', 'ev-pair-all'].includes(id) });
   const tierGems = (k) => 2 + 3 * k;
   const fmt = (n) => (n >= 1e12 ? `${n / 1e12}T` : n >= 1e9 ? `${n / 1e9}B` : n >= 1e6 ? `${n / 1e6}M` : n >= 1e3 ? `${n / 1e3}K` : `${n}`);
   const fam = (key, value, desc) => ACH_TIERS[key].forEach((n, k) =>
@@ -763,6 +800,12 @@ function buildAchievements() {
   POTIONS.kinds.forEach((k) => add(`potion-${k.id}`, `${k.name} Taster`, `Drink a ${k.name} potion.`, (s) => (st(s).potionByKind[k.id] || 0) > 0, 3));
   // Families: finish a world in each.
   FAMILIES.forEach((f) => add(`fam-${f.id}`, `${f.name} Visitor`, `Reach a ${f.name} world.`, (s) => s.order.slice(0, s.world).some((b) => BIOMES[b].family === f.id), 4 + f.id));
+  const blockKinds = MATERIALS.filter((m) => !m.air && !m.core).length;
+  [[1, 'First Find'], [5, 'Pocket Museum'], [10, 'Block Binder'], [20, 'Rock Collector'], [30, 'Curator'], [blockKinds, 'Every Block']].forEach(([n, name], k) =>
+    add(`bfound-${k}`, name, n === blockKinds ? 'Collect every kind of block.' : n === 1 ? 'Collect your first block.' : `Collect ${n} kinds of blocks.`, (s) => Object.keys(s.persist.blocksFound).length >= n, 3 + 4 * k));
+  add('bfound-ores', 'Ore Hunter', 'Collect every ore.', (s) => MATERIALS.filter((m) => m.ore).every((m) => s.persist.blocksFound[m.name]), 20);
+  add('bfound-liquids', 'Splash Collector', 'Collect every liquid.', (s) => MATERIALS.filter((m) => m.liquid).every((m) => s.persist.blocksFound[m.name]), 15);
+  add('bfound-gems', 'Gem Keeper', 'Collect every gem block.', (s) => MATERIALS.filter((m) => m.gem).every((m) => s.persist.blocksFound[m.name]), 20);
   add('kuchu', 'Kuchu', 'A male villager earns the name Kuchu.', (s) => !!s.persist.special.kuchu, 15);
   add('puchu', 'Puchu', 'A female villager earns the name Puchu.', (s) => !!s.persist.special.puchu, 15);
   add('kuchupuchu', 'Kuchu Puchu', 'Find the Kuchu Puchu easter egg.', (s) => !!s.persist.special.pair, 30);
@@ -776,6 +819,17 @@ function buildAchievements() {
   return list;
 }
 
+export function claimAchievement(state, id) {
+  const P = state.persist;
+  const a = ACHIEVEMENTS.find((x) => x.id === id);
+  if (!a || !P.ach[id]) return { ok: false, reason: 'not-earned' };
+  if (P.claimed[id]) return { ok: false, reason: 'claimed' };
+  P.claimed[id] = true;
+  addGems(state, a.gems);
+  return { ok: true, gems: a.gems };
+}
+export function unclaimed(state) { return Object.keys(state.persist.ach).filter((id) => !state.persist.claimed[id]).length; }
+
 function popcount(m) { let c = 0; while (m) { c += m & 1; m >>>= 1; } return c; }
 function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
@@ -784,8 +838,7 @@ export function checkAchievements(state, now) {
   for (const a of ACHIEVEMENTS) {
     if (got[a.id]) continue;
     if (a.test(state)) {
-      got[a.id] = now || 1;
-      addGems(state, a.gems);
+      got[a.id] = now || state.now || 1;   // earned; the gems wait for a tap
       state.events.push({ kind: 'achievement', id: a.id });
     }
   }
@@ -802,7 +855,7 @@ export function serialize(state) {
   const damaged = [];
   for (let i = 0; i < w.N; i++) {
     if (gen.type[i] !== 0 && w.type[i] === 0) bits[i >> 3] |= 1 << (i & 7);
-    else if (w.type[i] !== 0 && w.hp[i] < gen.hp[i] - 1e-4) damaged.push(i, w.hp[i]); // exact: rounding would lose progress on reload
+    // Partial damage is not saved: it heals within 30 s anyway.
   }
   const level = { ...state.level, broken: b64(bits), damaged, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)),
     structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)) };
@@ -844,6 +897,7 @@ function validate(d) {
     discovered: obj(P.discovered), unlocked: obj(P.unlocked), scenes: obj(P.scenes),
     quirks: obj(P.quirks), keepsakes: obj(P.keepsakes), ach: obj(P.ach),
     special: { kuchu: false, puchu: false, pair: false, ...obj(P.special) },
+    discoveredAt: obj(P.discoveredAt), blocksFound: obj(P.blocksFound), claimed: obj(P.claimed),
     stats: { ...newStats(), ...obj(P.stats) },
   });
   if (d.meta && d.meta.settings) Object.assign(state.meta.settings, d.meta.settings);
@@ -852,10 +906,10 @@ function validate(d) {
   const L = d.level;
   if (!L || L.world !== d.world) return state; // a bad level starts the world again
   const w = state._w;
-  const keep = ['blocks', 'time', 'dealt', 'secAcc', 'nextUnit', 'potions', 'guard', 'pair', 'eventsDone', 'deployed', 'endOffered', 'offer', 'rewardTaken', 'lastTap'];
+  const keep = ['blocks', 'time', 'secAcc', 'nextUnit', 'potions', 'guard', 'pair', 'eventsDone', 'deployed', 'endOffered', 'offer', 'rewardTaken', 'lastTap'];
   for (const k of keep) if (L[k] !== undefined) state.level[k] = L[k];
   if (Array.isArray(L.bought) && L.bought.length === CREW.types.length) state.level.bought = L.bought.map((x) => num(x));
-  if (L.tools) for (const k of Object.keys(state.level.tools)) if (Array.isArray(L.tools[k]) && L.tools[k].length === 3) state.level.tools[k] = L.tools[k].map((t) => Math.min(8, num(t)));
+  if (Array.isArray(L.tools) && L.tools.length === 3) state.level.tools = L.tools.map((t) => Math.min(8, Math.floor(num(t))));
   if (Array.isArray(L.rng) && L.rng.length === 4) { state.level.rng = L.rng; state._rng.setState(L.rng); }
   // Apply broken cells and damage.
   const bits = unb64(L.broken || '');

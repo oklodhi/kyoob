@@ -22,7 +22,7 @@ export class Life {
     const g = renderer.planet;
     this.banks = {};
     for (const a of ['biped', 'goalem', 'cart', 'tnt', 'beacon', 'sculk', 'bore', 'voidEngine', 'quad', 'hopper', 'flyer', 'swimmer', 'floater', 'dragon', 'heart', 'lantern']) {
-      this.banks[a] = new ModelBank(g, a, a === 'biped' ? 160 : a === 'heart' || a === 'lantern' ? 48 : 96);
+      this.banks[a] = new ModelBank(g, a, a === 'biped' ? 480 : a === 'heart' || a === 'lantern' ? 48 : 240);
     }
     this.units = new Map();   // unit id -> visual state
     this.wild = [];           // wild companions on the planet
@@ -48,26 +48,29 @@ export class Life {
     this.fam = this.w.family;
   }
 
-  // Up vector for a cell: a direction with a solid block under it, the planet's outward face first.
+  // Gravity points into the face that a cell is over: up is that face's outward normal.
   upFor(cell) {
-    const w = this.w, G = w.G, h = w.G / 2;
-    const x = cell % G, y = ((cell / G) | 0) % G, z = (cell / (G * G)) | 0;
-    const c = [x - h + 0.5, y - h + 0.5, z - h + 0.5];
-    const order = [0, 1, 2].sort((a, b) => Math.abs(c[b]) - Math.abs(c[a]));
-    const dirs = [];
-    for (const a of order) { const d = [0, 0, 0]; d[a] = Math.sign(c[a]) || 1; dirs.push(d); }
-    for (const a of order) { const d = [0, 0, 0]; d[a] = -(Math.sign(c[a]) || 1); dirs.push(d); }
-    for (const d of dirs) {
-      const nx = x - d[0], ny = y - d[1], nz = z - d[2];
-      if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) continue;
-      const t = w.type[nx + G * (ny + G * nz)];
-      if (t !== 0 && !MATERIALS[t].liquid) return V().set(d[0], d[1], d[2]);
-    }
-    return V().set(...dirs[0]);
+    const w = this.w, G = w.G, h = G / 2;
+    const c = [cell % G - h + 0.5, ((cell / G) | 0) % G - h + 0.5, ((cell / (G * G)) | 0) - h + 0.5];
+    const ax = [0, 1, 2].reduce((a, b) => (Math.abs(c[b]) > Math.abs(c[a]) ? b : a), 0);
+    const d = [0, 0, 0]; d[ax] = Math.sign(c[ax]) || 1;
+    return V().set(d[0], d[1], d[2]);
   }
 
-  // Feet position: the floor of the cell under the chosen up vector.
-  feet(cell, up) { return this.r.cellPos(cell).addScaledVector(up, -0.5); }
+  // Feet position: on top of the first solid block below the cell, along -up (gravity).
+  feet(cell, up) {
+    const w = this.w, G = w.G;
+    let x = cell % G, y = ((cell / G) | 0) % G, z = (cell / (G * G)) | 0, drop = 0;
+    for (let k = 0; k < 8; k++) {
+      const nx = x - up.x, ny = y - up.y, nz = z - up.z;
+      if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) break;
+      const t = w.type[nx + G * (ny + G * nz)];
+      if (t !== 0 && !MATERIALS[t].liquid) break;
+      x = nx; y = ny; z = nz; drop++;
+      if (t !== 0) break; // stand on the water surface
+    }
+    return this.r.cellPos(cell).addScaledVector(up, -0.5 - drop);
+  }
 
   // A random air cell on the surface where something can stand.
   surfaceSpot(rng = Math.random) {
@@ -114,10 +117,13 @@ export class Life {
   }
 
   // Hit test for taps. Returns the nearest pickable on the ray, or null.
-  pickRay(ray) {
+  // accept(p) can skip targets (for example birds over the planet), so the next one can take the tap.
+  pickRay(ray, accept = null) {
     let best = null, bd = Infinity;
     const wp = V();
-    for (const p of this.pickables) {
+    const all = this.r.ambient ? this.pickables.concat(this.r.ambient.cloudPickables()) : this.pickables;
+    for (const p of all) {
+      if (accept && !accept(p)) continue;
       this.r.toWorld(p.pos, wp);
       const d = ray.distanceSqToPoint(wp);
       if (d < p.radius * p.radius) {
@@ -269,7 +275,7 @@ export class Life {
     this.fx = this.fx.filter((fx) => {
       fx.t += dt;
       this._drawFx(fx, dt);
-      if (fx.t >= fx.dur && fx.restore) this.r.setWeather(this.weatherBase || 'clear');
+      if (fx.t >= fx.dur && fx.restore) this.r.setWeather('restore');
       return fx.t < fx.dur;
     });
 

@@ -38,7 +38,7 @@ async function touch(page) {
 }
 // Click by screen position: fails if anything covers the element.
 async function clickAt(page, selector) {
-  const box = await page.locator(selector).boundingBox();
+  const box = await page.locator(selector).first().boundingBox();
   assert(box, `${selector} is not on screen`);
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
   const topEl = await page.evaluate(([x, y, sel]) => { const e = document.elementFromPoint(x, y); return !!(e && e.closest(sel)); }, [x, y, selector]);
@@ -151,9 +151,9 @@ await K(page, () => window.__kyoob.pauseRender(false));
 await t('counters are tappable and say what they are', async () => {
   await page.locator('#cShards').click();
   const txt = await page.locator('.bubble').innerText();
-  assert(/Shards/.test(txt), txt);
+  assert(/Shards · [0-9,]+/.test(txt), txt);
   await page.locator('#cBlocks').click();
-  assert(/Blocks/.test(await page.locator('.bubble').innerText()), 'blocks bubble');
+  assert(/Lifetime blocks · [0-9,]+/.test(await page.locator('.bubble').innerText()), 'blocks bubble');
   await page.locator('#cGems').click();
   assert(/Gems/.test(await page.locator('.bubble').innerText()), 'gems bubble');
 });
@@ -184,7 +184,7 @@ await t('dragging the world closes an open menu', async () => {
   assert((await tapsAt(page)) === a, 'closing tap must not dig');
 });
 await t('every panel and tab opens and its safe buttons work', async () => {
-  for (const [btn, tabs] of [['#dCrew', []], ['#dDisc', ['ach', 'comp']], ['#gear', []]]) {
+  for (const [btn, tabs] of [['#dCrew', []], ['#dDisc', ['ach', 'comp', 'blocks']], ['#gear', []]]) {
     await clickAt(page, btn);
     await page.waitForTimeout(450);
     for (const tab of tabs) { await clickAt(page, `[data-act="tab"][data-k="${tab}"]`); await page.waitForTimeout(200); }
@@ -224,12 +224,13 @@ await t('ambient mode after 2 minutes idle; the first touch only wakes', async (
 await t('saves: reload keeps world, wallet and crew', async () => {
   await K(page, () => { const k = window.__kyoob, s = k.state; s.persist.shards = 1e5; for (let i = 0; i < 3; i++) k.S.placeCrew(s, 0, k.life.surfaceSpot()); });
   await page.waitForTimeout(3000);
-  const before = await K(page, () => { const k = window.__kyoob; k.saveState(); const s = k.state; return { w: s.world, dealt: s.level.dealt, units: s.level.units.length, shards: s.persist.shards }; });
+  const before = await K(page, () => { const k = window.__kyoob; k.saveState(); const s = k.state; return { w: s.world, blocks: s.level.blocks || 0, units: s.level.units.length, shards: s.persist.shards }; });
   await page.reload();
   await page.waitForFunction(() => window.__kyoob && window.__kyoob.state);
-  const after = await K(page, () => { const s = window.__kyoob.state; return { w: s.world, dealt: s.level.dealt, units: s.level.units.length, shards: s.persist.shards }; });
+  const after = await K(page, () => { const s = window.__kyoob.state; return { w: s.world, blocks: s.level.blocks || 0, units: s.level.units.length, shards: s.persist.shards }; });
   assert(after.w === before.w && after.units === before.units, `${JSON.stringify(before)} vs ${JSON.stringify(after)}`);
-  assert(after.dealt >= before.dealt - 1e-3 && after.shards >= before.shards - 1e-3, 'progress kept');
+  // Broken blocks and shards persist. Partial damage heals by design and is not saved.
+  assert(after.blocks >= before.blocks && after.shards >= before.shards - 1e-3, `progress kept ${JSON.stringify({ before, after })}`);
 });
 await t('offline: time away digs with the same rules, stops at the world end', async () => {
   // The same catch-up path that runs when the page comes back from the background.
@@ -239,6 +240,67 @@ await t('offline: time away digs with the same rules, stops at the world end', a
   assert(r.end && r.p < 0.92, JSON.stringify(r));
   await page.waitForTimeout(1200);
   await K(page, () => { const k = window.__kyoob; k.ui.hideModal(); k.S.nextWorld(k.state); k.drain(); k.ui.hideModal(); });
+});
+await t('clouds: tap tap poof', async () => {
+  const r = await K(page, () => {
+    const k = window.__kyoob, amb = k.renderer.ambient; amb.update(0.01, k.renderer.night);
+    const c = amb.cloudPickables().map((p) => ({ p, sc: k.renderer.toScreen(k.renderer.toWorld(p.pos)) }))
+      .filter((o) => !o.sc.behind && o.sc.x > 20 && o.sc.x < innerWidth - 20 && o.sc.y > 120 && o.sc.y < innerHeight - 140)
+      .sort((a, b) => k.renderer.toWorld(b.p.pos).z - k.renderer.toWorld(a.p.pos).z)[0]; // the cloud nearest the camera
+    if (!c) return null;
+    return { x: c.sc.x, y: c.sc.y, n: amb.cloudPickables().length };
+  });
+  assert(r, 'a cloud is on screen');
+  const n0 = await K(page, () => window.__kyoob.state.persist.stats.cloudsPoofed || 0);
+  await K(page, ([x, y]) => { window.__kyoob.onTap(x, y, false); }, [r.x, r.y]);
+  await page.waitForTimeout(200);
+  await K(page, ([x, y]) => { window.__kyoob.onTap(x, y, false); }, [r.x, r.y]);
+  const n1 = await K(page, () => window.__kyoob.state.persist.stats.cloudsPoofed || 0);
+  assert(n1 === n0 + 1, `poofs ${n0} -> ${n1}`);
+});
+await t('zoom: out to the planet and clouds, in to 2 blocks across the screen', async () => {
+  const r = await K(page, () => {
+    const k = window.__kyoob, rd = k.renderer;
+    rd.resetView();
+    const far = rd.dist, fit = rd.fitDistance();
+    for (let i = 0; i < 60; i++) rd.zoomBy(1.25);
+    const p = rd.pick(rd.vw / 2, rd.vh / 2);
+    const hitZ = rd.toWorld(rd.cellPos(p.cell)).z + 0.5;
+    const across = 2 * (rd.dist - hitZ) * Math.tan(rd.halfNarrow());
+    rd.resetView();
+    return { far, fit, across };
+  });
+  assert(Math.abs(r.far - r.fit) < 1e-6, 'zoomed out = fit');
+  assert(r.across > 1.6 && r.across < 2.6, `${r.across.toFixed(2)} blocks across at full zoom`);
+});
+await t('gravity: every crew figure stands with up = its face normal', async () => {
+  const bad = await K(page, () => {
+    const k = window.__kyoob, s = k.state, L = k.life; s.persist.shards = 1e9;
+    for (let i = 0; i < 10; i++) k.S.placeCrew(s, 0, L.surfaceSpot());
+    for (let i = 0; i < 20; i++) k.S.step(s, 0.5, { online: true });
+    L.update(0.01, {});
+    let n = 0;
+    for (const u of s.level.units) {
+      const up = L.upFor(u.pos), p = k.renderer.cellPos(u.pos);
+      const ax = ['x', 'y', 'z'].reduce((a, b) => (Math.abs(p[b]) > Math.abs(p[a]) ? b : a), 'x');
+      if (up[ax] !== Math.sign(p[ax]) || Math.abs(up.x) + Math.abs(up.y) + Math.abs(up.z) !== 1) n++;
+    }
+    return n;
+  });
+  assert(bad === 0, `${bad} figures with the wrong up`);
+});
+await t('achievements: earned ones wait for a tap to claim', async () => {
+  await K(page, () => { const k = window.__kyoob; k.S.checkAchievements(k.state, Date.now()); k.drain(); });
+  await clickAt(page, '#dDisc');
+  await page.waitForTimeout(450);
+  await clickAt(page, '[data-act="tab"][data-k="ach"]');
+  await page.waitForTimeout(250);
+  const g0 = await K(page, () => window.__kyoob.state.persist.gems);
+  await clickAt(page, '[data-act="claim"]');
+  await page.waitForTimeout(300);
+  const g1 = await K(page, () => window.__kyoob.state.persist.gems);
+  assert(g1 > g0, `gems ${g0} -> ${g1}`);
+  await clickAt(page, '#sheetClose');
 });
 await t('wild companion: a tap discovers it', async () => {
   const r = await K(page, () => { const k = window.__kyoob; k.life._spawnWild(); k.life.update(0.01, {}); const p = k.life.pickables.find((x) => x.kind === 'wild'); if (!p) return null; return k.renderer.toScreen(k.renderer.toWorld(p.pos)); });
@@ -274,6 +336,7 @@ await t('performance: rules and life layer script time with 100 crew', async () 
     for (let i = 0; i < 100; i++) k.life.update(1 / 60, {});
     const life = (performance.now() - t0) / 100;
     s.events.length = 0;
+    if (window.gc) window.gc(); // measure live memory, not garbage that waits for collection
     return { units, step, life, heap: performance.memory ? performance.memory.usedJSHeapSize / 1048576 : 0 };
   });
   console.log('     ', JSON.stringify(r));

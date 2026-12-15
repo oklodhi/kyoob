@@ -2,6 +2,7 @@
 import * as S from './sim.js';
 import { Renderer } from './render.js';
 import { Life } from './life.js';
+import { Ambient, FRAMES } from './ambient.js';
 import { Audio } from './audio.js';
 import { UI, fmt } from './ui.js';
 import { Input } from './input.js';
@@ -43,15 +44,18 @@ const canvas = document.getElementById('view');
 let state = loadState() || S.newRun(Math.random().toString(36).slice(2, 10));
 const settings = state.meta.settings;
 const isPhone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820;
-if (!settings.gfx) settings.gfx = isPhone ? 'mid' : 'high';
+if (!settings.gfx) settings.gfx = 'high'; // full screen resolution by default; Low and Mid save battery
+if (settings.ambient === undefined) settings.ambient = '2';
 
 const renderer = new Renderer(canvas, { preserve: DEV });
+const ambientFx = new Ambient(renderer);
+renderer.ambient = ambientFx;
 const life = new Life(renderer);
 const audio = new Audio();
 audio.sound = settings.sound; audio.music = settings.music;
 
 let ambient = false, lastInput = performance.now(), sheetOpen = false, placing = null, lastTapCell = -1;
-let weatherTimer = 0, displayHz = 60, hzSamples = [], spin = { x: 0, y: 0 };
+let displayHz = 60, hzSamples = [], spin = { x: 0, y: 0 };
 const now = () => performance.now();
 
 const ui = new UI(document.body, {
@@ -63,9 +67,11 @@ const ui = new UI(document.body, {
     ui.setPlacing(kind === 'crew' ? `Tap the planet to place a ${name}` : `Tap the planet to bring ${name}`);
   },
   cancelPlace() { placing = null; ui.setPlacing(null); },
-  buyTool(hitter, cls) { const r = S.buyTool(state, hitter, cls); audio.ui(r.ok ? 'place' : 'deny'); drain(); },
+  buyTool(cls) { const r = S.buyTool(state, cls); audio.ui(r.ok ? 'upgrade' : 'deny'); drain(); },
   unlock(sp) { const r = S.unlockCompanion(state, sp); audio.ui(r.ok ? 'reward' : 'deny'); if (r.ok) ui.toast(`${COMPANIONS[sp].name} joined your friends`, 'Tap Bring to visit a planet', companionIcon(sp, 32)); drain(); },
   setting(k, v) { applySetting(k, v); },
+  claim(id) { const r = S.claimAchievement(state, id); if (r.ok) { audio.ui('claim'); haptic(14); } drain(); return r; },
+  press() { audio.ui('press'); },
   exportSave() {
     const text = S.serialize(state);
     (navigator.clipboard?.writeText(text) || Promise.reject()).then(() => ui.toast('Save copied'), () => { window.prompt('Copy your save', text); });
@@ -95,6 +101,7 @@ function applySetting(k, v) {
   if (k === 'reduceMotion') document.body.classList.toggle('reduce-motion', !!v);
   if (k === 'textSize') document.documentElement.style.setProperty('--fs', v);
   if (k === 'sky') updateSky(true);
+  if (k === 'ambientNow') { settings.ambientNow = undefined; ui.closeSheet(); setTimeout(() => setAmbient(true), 300); }
 }
 
 function startWorld() {
@@ -103,20 +110,9 @@ function startWorld() {
   audio.setFamily(state._w.family);
   ui.blocksThisWorld = state.level.blocks || 0;
   placing = null; ui.setPlacing(null);
-  rollWeather();
+  ambientFx.setWorld(state._w);
   updateSky(true);
   ui.update(state);
-}
-
-function rollWeather() {
-  const list = WEATHER[state._w.family];
-  const tot = list.reduce((a, [, w]) => a + w, 0);
-  let r = Math.random() * tot, pick = 'clear';
-  for (const [k, w] of list) { if ((r -= w) < 0) { pick = k; break; } }
-  if (pick === 'fireflies' && !renderer.night) pick = 'clear';
-  life.weatherBase = pick;
-  renderer.setWeather(pick);
-  weatherTimer = 300;
 }
 
 function isNight() {
@@ -144,7 +140,7 @@ function drain() {
       case 'break':
         renderer.markCell(ev.cell);
         if (ev.source === 'player') audio.hit(ev.mat, { brk: true });
-        else if (ev.source === 'crew') audio.hit(ev.mat, { brk: true, crew: true });
+        else if (ev.source === 'crew') { audio.hit(ev.mat, { brk: true, crew: true }); if (Math.random() < 0.5) ambientFx.blockChips(ev.cell, life.upFor(ev.cell), ev.mat, false); }
         ui.blocksThisWorld = state.level.blocks || 0;
         break;
       case 'cave': for (const c of ev.cells) renderer.markCell(c); ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
@@ -177,7 +173,9 @@ function drain() {
         break;
       }
       case 'deployPair': audio.ui('reward'); break;
-      case 'crewPlaced': audio.ui('place'); break;
+      case 'crewPlaced': { audio.ui('place'); const u = state.level.units.find((x) => x.id === ev.unit); if (u) { const up = life.upFor(u.pos); ambientFx.chips(life.feet(u.pos, up), up, '#e8dcc8', 10, 1.4, 0.12); } break; }
+      case 'blockFound': ui.toast(`New block: ${cap(ev.mat)}`, 'Added to your block collection', badge('block', '#c79b63', 32)); audio.ui('found'); break;
+      case 'heal': renderer.markCell(ev.cell); break;
       case 'deploy': audio.ui('place'); break;
     }
   }
@@ -190,23 +188,30 @@ function onTap(x, y, hold) {
   const ray = renderer.ray(x, y).world;
   const p = renderer.pick(x, y);
   if (!placing) {
-    let hit = life.pickRay(ray);
-    // Birds are background life: they only take a tap that misses the planet.
-    if (hit && hit.kind === 'bird' && p && p.cell >= 0) hit = null;
-    // A hold is for digging: only a guard can take it.
-    if (hit && hold && hit.kind !== 'guard') hit = null;
+    const overPlanet = p && p.cell >= 0;
+    let hit = life.pickRay(ray, (c) =>
+      // A hold is for digging: only a guard can take it.
+      (!hold || c.kind === 'guard') &&
+      // Birds are background life: they only take a tap that misses the planet.
+      !(c.kind === 'bird' && overPlanet));
     // A creature behind the planet cannot be tapped through it.
     if (hit && p && p.cell >= 0) {
       const blockD = renderer.toWorld(renderer.cellPos(p.cell)).distanceTo(ray.origin);
-      if (renderer.toWorld(hit.pos).distanceTo(ray.origin) > blockD + 0.8) hit = null;
+      const reach = hit.kind === 'cloud' ? hit.radius * 0.5 : 0; // a big cloud: measure to its near side
+      if (renderer.toWorld(hit.pos).distanceTo(ray.origin) - reach > blockD + 0.8) hit = null;
     }
     if (hit && (hit.kind === 'guard')) { if (now() - lastTapReal < 950) return; lastTapReal = now(); }
     if (hit) {
-      if (hit.kind === 'guard') { const r = S.tapGuard(state); if (r.ok) { audio.hit('planks', {}); haptic(12); } }
+      if (hit.kind === 'guard') { const r = S.tapGuard(state); if (r.ok) { audio.ui('guardHit'); haptic(12); ambientFx.chips(hit.pos.clone(), hit.pos.clone().normalize(), '#e8463c', 8, 2.2, 0.16); } }
       else if (hit.kind === 'wild') {
         const r = life.tapWild(hit);
         if (r) { audio.ui('reward'); ui.toast(r.isNew ? `New: ${VARIANTS[r.variant] === 'normal' ? '' : cap(VARIANTS[r.variant]) + ' '}${COMPANIONS[r.species].name}` : `${COMPANIONS[r.species].name} says hi`, r.isNew ? 'Added to Discovery' : '', companionIcon(r.species, 32)); }
-      } else if (hit.kind === 'bird') { life.tapBird(hit); audio.ui('tap'); }
+      } else if (hit.kind === 'bird') { life.tapBird(hit); audio.ui('bird'); ambientFx.chips(hit.pos.clone(), hit.pos.clone().normalize(), '#ffffff', 6, 1.5, 0.12); }
+      else if (hit.kind === 'cloud') {
+        const r = ambientFx.tapCloud(hit.cloud);
+        audio.ui(r === 'poof' ? 'poof' : 'cloud');
+        if (r === 'poof') state.persist.stats.cloudsPoofed = (state.persist.stats.cloudsPoofed || 0) + 1;
+      }
       else if (hit.kind === 'dragon') { life.hearts.push({ pos: hit.pos.clone(), up: hit.pos.clone().normalize(), t: 0 }); audio.ui('tap'); }
       drain();
       return;
@@ -229,11 +234,15 @@ function onTap(x, y, hold) {
   if (p.cell < 0) return;
   if (now() - lastTapReal < 950) return; // digging: 1 tap a second, on real time
   lastTapReal = now();
+  const matName = MATERIALS[state._w.type[p.cell]].name;
   const r = S.tap(state, p.cell);
   if (r.ok) {
     lastTapCell = p.cell;
-    if (!r.broke) audio.hit(MATERIALS[state._w.type[p.cell]].name, {});
-    haptic(8);
+    // Cue: chips fly from the face that was hit. The break sound comes with the break event.
+    const n = p.air >= 0 ? renderer.cellPos(p.air).sub(renderer.cellPos(p.cell)).normalize() : life.upFor(p.cell);
+    ambientFx.blockChips(p.cell, n, matName, r.broke);
+    if (!r.broke) audio.hit(matName, {});
+    haptic(r.broke ? 16 : 8);
   }
   drain();
 }
@@ -267,7 +276,7 @@ function setAmbient(on) {
 // ---------- Resize and quality ----------
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
-  const cap = settings.gfx === 'low' ? 1 : settings.gfx === 'mid' ? 1.5 : 2;
+  const cap = settings.gfx === 'low' ? 1.25 : settings.gfx === 'mid' ? 2 : 3; // High: the full screen resolution (iPhone Pro: 3x)
   const dpr = Math.min(window.devicePixelRatio || 1, ambient ? Math.min(cap, 1.5) : cap);
   renderer.resize(w, h, dpr);
 }
@@ -334,12 +343,11 @@ function loop(t) {
   }
   saveAcc += dt;
   if (saveAcc > 10) { saveAcc = 0; saveState(state); }
-  weatherTimer -= dt;
-  if (weatherTimer <= 0) rollWeather();
   if (Math.floor(t / 30000) !== Math.floor((t - dt * 1000) / 30000)) updateSky(false);
 
   // Ambient after 2 minutes without input.
-  if (!ambient && !sheetOpen && document.getElementById('modal').hidden && now() - lastInput > GAME.idleAmbientSec * 1000) setAmbient(true);
+  const idleMin = Number(settings.ambient) || 0; // 0 = never start ambient mode by itself
+  if (idleMin && !ambient && !sheetOpen && document.getElementById('modal').hidden && now() - lastInput > idleMin * 60000) setAmbient(true);
   if (ambient) renderer.rotateBy(dt * 0.035, 0);
   else if (Math.abs(spin.x) + Math.abs(spin.y) > 1e-4) { renderer.rotateBy(spin.x, spin.y); spin.x *= 0.92; spin.y *= 0.92; }
 

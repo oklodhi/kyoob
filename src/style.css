@@ -154,3 +154,20 @@ body.ambient #top *, body.ambient #dock * { pointer-events: none !important; }
 #top, #dock, #effects, #toasts { transition: opacity 0.8s ease; }
 #ambient { display: block !important; opacity: 0; transition: opacity 0.8s ease; }
 body.ambient #ambient { opacity: 1; }
+
+/* Discovery */
+.tabs .dot { font-style: normal; display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: #ff4a8a; color: #fff; font-size: 11px; margin-left: 4px; }
+.row.ach.locked .tx { opacity: 0.55; }
+.got { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; font-size: 13px; color: var(--text-2); }
+.got svg { width: 14px; height: 14px; }
+.btn.claim { background: linear-gradient(135deg, #f5b83a, #ffd45a); color: #4a2a00; animation: claimPulse 1.6s ease-in-out infinite; }
+@keyframes claimPulse { 50% { box-shadow: 0 0 0 6px rgba(245, 184, 58, 0.28); } }
+.card.unknown { opacity: 0.6; }
+.card.special { background: linear-gradient(160deg, rgba(255, 122, 176, 0.22), rgba(138, 122, 255, 0.18)); }
+.grid.blocks { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
+.flygem { position: fixed; z-index: 60; pointer-events: none; transition: transform 0.75s cubic-bezier(0.3, 0.7, 0.4, 1), opacity 0.75s ease; }
+.chip.bump { animation: bump 0.6s ease; }
+@keyframes bump { 30% { transform: scale(1.18); } }
+/* Every press gives a visual cue. */
+button { transition: transform 0.12s ease, filter 0.12s ease; }
+button:active { transform: scale(0.94); filter: brightness(1.08); }

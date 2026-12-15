@@ -36,8 +36,9 @@ export function runBot(seed, opts = {}) {
       }
     }
     rows.push({ world: state.world, family: state._w.family, sec: t, units: L().units.length,
-      shards: state.persist.shards, gems: state.persist.gems, tools: Math.max(...L().tools[0]), types: L().bought.filter((b) => b > 0).length });
+      shards: state.persist.shards, gems: state.persist.gems, tools: Math.max(...L().tools), types: L().bought.filter((b) => b > 0).length });
     if (!L().endOffered) break;
+    for (const id of Object.keys(state.persist.ach)) S.claimAchievement(state, id);
     // A collector takes the convert reward on every third world, else an unlock.
     S.chooseReward(state, n % 3 === 2 ? 0 : 1);
     S.nextWorld(state);
@@ -48,34 +49,28 @@ export function runBot(seed, opts = {}) {
 
 function buyAll(state, rng) {
   const w = state._w;
-  // Crew: the best unlocked type that the player can pay for, many times.
-  for (let guard = 0; guard < 40; guard++) {
+  // Crew: buy the type with the most hits per shard, many times. There is no limit.
+  for (let guard = 0; guard < 60; guard++) {
+    let best = -1, score = 0;
+    for (let k = 0; k < CREW.types.length; k++) {
+      if (!S.crewUnlocked(state, k)) continue;
+      const cost = S.crewCost(state, k);
+      if (state.persist.shards < cost) continue;
+      const sc = CREW.types[k].hitsPerSec / cost;
+      if (sc > score) { score = sc; best = k; }
+    }
+    if (best < 0) break;
+    const spot = randomStand(state, rng);
+    if (spot < 0 || !S.placeCrew(state, best, spot).ok) break;
+  }
+  // Tools: one shared set. Pick first (most blocks are stone), then shovel, then axe.
+  for (let guard = 0; guard < 10; guard++) {
     let bought = false;
-    for (let k = CREW.types.length - 1; k >= 0; k--) {
-      if (!S.crewUnlocked(state, k) || state.level.bought[k] >= S.crewLimit(state, k)) continue;
-      if (state.persist.shards < S.crewCost(state, k)) continue;
-      const spot = randomStand(state, rng);
-      if (spot < 0) return;
-      if (S.placeCrew(state, k, spot).ok) { bought = true; break; }
+    for (const cls of [1, 0, 2]) {
+      if (state.level.tools[cls] >= TOOLS.maxTier(w.family)) continue;
+      if (state.persist.gems >= S.toolCost(state, cls)) { S.buyTool(state, cls); bought = true; break; }
     }
     if (!bought) break;
-  }
-  // Tools: the cheapest upgrade among crew types that have units, pick first.
-  for (let guard = 0; guard < 20; guard++) {
-    let best = null;
-    for (let k = 0; k < CREW.types.length; k++) {
-      if (!state.level.bought[k]) continue;
-      for (const cls of [1, 0, 2]) {
-        const next = state.level.tools[k][cls] + 1;
-        if (next > TOOLS.maxTier(w.family)) continue;
-        const cost = TOOLS.cost(next, k);
-        const value = CREW.types[k].hitsPerSec * state.level.bought[k] * (cls === 1 ? 3 : 1);
-        const score = value / cost;
-        if (!best || score > best.score) best = { k, cls, cost, score };
-      }
-    }
-    if (!best || state.persist.gems < best.cost) break;
-    S.buyTool(state, best.k, best.cls);
   }
 }
 
