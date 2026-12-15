@@ -167,7 +167,12 @@ function applyDamage(state, cell, amount, source) {
   L.dealt += dealt;
   if (source === 'player' || source === 'crew') {
     const h = L.hurt[cell] || (L.hurt[cell] = [0, 0, 0, 0]);
-    if (source === 'player') { h[0] += dealt; h[1] = L.time; } else { h[2] += dealt; h[3] = L.time; }
+    if (source === 'player') { h[0] += dealt; h[1] = L.time; } else {
+      h[2] += dealt; h[3] = L.time;
+      // Crew hits for the view (flying shards). Kept on the world object, so saves never hold it.
+      const ch = w.crewHits || (w.crewHits = []);
+      if (ch.length < 24) ch.push(cell);
+    }
   }
   const st = state.persist.stats;
   st.dealt += dealt;

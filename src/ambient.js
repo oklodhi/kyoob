@@ -1,9 +1,7 @@
-// Kyoob: the living sky and ground of each face. Weather, boxy clouds, small life,
+// Kyoob: the living sky and ground of each face. Weather, layered clouds, small life,
 // and the particles that confirm each action. Each face has its own weather and life.
 // Gravity on a face points into that face: everything falls along -normal.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GAME } from './content.js';
 import { MATERIALS, MAT, MAT_COLORS, WEATHER, CLOUD_TINTS } from './data.js';
 import { FACES } from './world.js';
@@ -80,7 +78,7 @@ export class Ambient {
     this.night = false;
     this._setupDebris();
     this.clouds = [];
-    this.cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.95, emissive: 0xffffff, emissiveIntensity: 0.28 });
+    this.cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.95, vertexColors: true, emissive: 0xffffff, emissiveIntensity: 0.14 });
   }
 
   // ---------- world ----------
@@ -166,35 +164,67 @@ export class Ambient {
 
   _tintClouds() {
     const tint = CLOUD_TINTS[this.fam][this.night ? 1 : 0];
-    for (const c of this.clouds) { c.mesh.material.color.set(tint); c.mesh.material.emissive.set(tint); c.mesh.material.emissiveIntensity = this.night ? 0.08 : 0.2; }
+    for (const c of this.clouds) { c.mesh.material.color.set(tint); c.mesh.material.emissive.set(tint); c.mesh.material.emissiveIntensity = this.night ? 0.05 : 0.12; }
   }
 
   _makeCloud(f) {
-    // A fluffy, square cloud: a flat base of soft boxes with a second, smaller layer of bumps on top.
-    const boxes = [];
-    const W = 5 + Math.floor(Math.random() * 4), D = 3 + Math.floor(Math.random() * 3), cs = 1.3;
-    const filled = [];
-    for (let i = 0; i < W; i++) for (let j = 0; j < D; j++) {
-      const e = Math.hypot((i - W / 2 + 0.5) / (W / 2), (j - D / 2 + 0.5) / (D / 2));
-      if (e > 1.05 || (e > 0.75 && Math.random() < 0.45)) continue;
-      filled.push([i, j, e]);
-      const g = new RoundedBoxGeometry(cs, 0.95, cs, 2, 0.28);
-      g.translate((i - W / 2) * cs, 0, (j - D / 2) * cs);
-      boxes.push(g);
+    // A soft, layered cloud in the block style: a wide flat base from a few overlapping
+    // ovals, then smaller tiers on top. Each row of cells is one long slab, so the cloud
+    // reads as one body, not a heap of cubes. Bevels stay small. Shading is lighter on top.
+    const cs = 1.0;
+    const W = 9 + Math.floor(Math.random() * 6), D = 5 + Math.floor(Math.random() * 3);
+    const blobs = [];
+    const nb = 2 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < nb; k++) blobs.push({ x: (Math.random() - 0.5) * W * 0.55, z: (Math.random() - 0.5) * D * 0.4, rx: W * (0.28 + Math.random() * 0.22), rz: D * (0.32 + Math.random() * 0.2) });
+    const inside = (x, z, shrink) => blobs.some((o) => ((x - o.x) / Math.max(0.5, o.rx - shrink)) ** 2 + ((z - o.z) / Math.max(0.5, o.rz - shrink)) ** 2 <= 1);
+    // Three tiers stacked flush. Only outer faces are drawn, so the cloud is one solid
+    // body with a stepped outline: no grooves between rows, no rounded corners.
+    const tiers = [
+      { shrink: 0, y0: 0, y1: 0.8 },
+      { shrink: 1.4 + Math.random() * 0.6, y0: 0.8, y1: 1.45 },
+      { shrink: 3 + Math.random() * 0.8, y0: 1.45, y1: 1.95 },
+    ];
+    const RW = Math.ceil(W) + 1, RD = Math.ceil(D) + 1;
+    const mask = tiers.map((t) => {
+      const m = new Set();
+      for (let j = -RD; j <= RD; j++) for (let i = -RW; i <= RW; i++) if (inside(i * cs, j * cs, t.shrink)) m.add(i + ',' + j);
+      return m;
+    });
+    const P = [], N = [];
+    const quad = (v, n) => { // v: 4 corners, counter-clockwise seen from n
+      for (const k of [0, 1, 2, 0, 2, 3]) { P.push(...v[k]); N.push(...n); }
+    };
+    tiers.forEach((t, ti) => {
+      const m = mask[ti], above = mask[ti + 1], below = mask[ti - 1];
+      for (const key of m) {
+        const [i, j] = key.split(',').map(Number);
+        const x0 = (i - 0.5) * cs, x1 = (i + 0.5) * cs, z0 = (j - 0.5) * cs, z1 = (j + 0.5) * cs, y0 = t.y0, y1 = t.y1;
+        if (!above || !above.has(key)) quad([[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]], [0, 1, 0]);
+        if (!below || !below.has(key)) quad([[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [0, -1, 0]);
+        if (!m.has(i + 1 + ',' + j)) quad([[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]], [1, 0, 0]);
+        if (!m.has(i - 1 + ',' + j)) quad([[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [-1, 0, 0]);
+        if (!m.has(i + ',' + (j + 1))) quad([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [0, 0, 1]);
+        if (!m.has(i + ',' + (j - 1))) quad([[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]], [0, 0, -1]);
+      }
+    });
+    if (!P.length) quad([[-1, 0.8, 1], [1, 0.8, 1], [1, 0.8, -1], [-1, 0.8, -1]], [0, 1, 0]);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
+    geo.translate(0, -0.6, 0);
+    // Vertex shading: a cool, darker belly and a bright top.
+    const pos = geo.attributes.position, col = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const y = Math.min(1, Math.max(0, (pos.getY(i) + 0.6) / 2.0));
+      const k = 0.74 + 0.26 * Math.pow(y, 0.7);
+      col[i * 3] = k * 0.97; col[i * 3 + 1] = k * 0.98; col[i * 3 + 2] = Math.min(1, k * 1.04);
     }
-    for (const [i, j, e] of filled) {
-      if (e > 0.6 || Math.random() < 0.35) continue;
-      const g = new RoundedBoxGeometry(cs * 1.1, 0.8, cs * 1.1, 2, 0.32);
-      g.translate((i - W / 2) * cs + (Math.random() - 0.5) * 0.4, 0.72, (j - D / 2) * cs + (Math.random() - 0.5) * 0.4);
-      boxes.push(g);
-    }
-    const geo = mergeGeometries(boxes);
-    boxes.forEach((b) => b.dispose());
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     const mesh = new THREE.Mesh(geo, this.cloudMat.clone());
     mesh.castShadow = true;
     this.group.add(mesh);
     const wind = new THREE.Vector2(Math.random() - 0.5, Math.random() - 0.5).normalize().multiplyScalar(0.2 + Math.random() * 0.15);
-    return { f, mesh, a: (Math.random() * 2 - 1) * HALF, b: (Math.random() * 2 - 1) * HALF, h: CEIL_H - 1.5 - Math.random() * 1.2, wind, taps: 0, tapT: 0, gone: 0, wobble: 0, fade: 1, r: Math.max(W, D) * 0.75 };
+    return { f, mesh, a: (Math.random() * 2 - 1) * HALF, b: (Math.random() * 2 - 1) * HALF, h: CEIL_H - 1.6 - Math.random() * 1.2, wind, taps: 0, tapT: 0, gone: 0, wobble: 0, fade: 1, r: Math.max(W, D) * 0.55, spin: Math.random() * Math.PI * 2 };
   }
 
   // Tap 1: the cloud wobbles. Tap 2 within 2 s: poof.
@@ -224,6 +254,7 @@ export class Ambient {
       facePoint(c.f, c.a, c.b, c.h, c.mesh.position);
       const F = FRAMES[c.f];
       c.mesh.quaternion.setFromUnitVectors(_up, F.n);
+      c.mesh.rotateY(c.spin); // each cloud keeps its own heading on the face
       c.wobble = Math.max(0, c.wobble - dt * 1.5);
       const s = 1 + Math.sin(this.time * 18) * 0.08 * c.wobble;
       c.mesh.scale.set(s, 1 / s, s);

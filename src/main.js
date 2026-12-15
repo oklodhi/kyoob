@@ -6,6 +6,7 @@ import { Ambient, FRAMES } from './ambient.js';
 import { IconStudio } from './icons3d.js';
 import { Audio } from './audio.js';
 import { UI, fmt } from './ui.js';
+import { FlyLayer } from './fly.js';
 import { Input } from './input.js';
 import { GAME, CREW, VARIANTS } from './content.js';
 import { COMPANIONS, WEATHER, MATERIALS, FAMILIES } from './data.js';
@@ -116,6 +117,7 @@ const ui = new UI(document.body, {
     saveState(state);
   },
 });
+const fly = new FlyLayer(ui.$('cShards'), ui.$('cShards').querySelector('.gauge'));
 
 function applySetting(k, v) {
   if (k === 'textSize') v = String(v);
@@ -271,6 +273,7 @@ function onTap(x, y, hold) {
   if (r.ok && r.knock) { drain(); return; } // the knock event gives its own cue
   if (r.ok) {
     lastTapCell = p.cell;
+    flyFrom(p.cell, Math.max(1, Math.min(6, Math.round(r.dealt || GAME.playerHitsPerTap))), false);
     // Cue: chips fly from the face that was hit. The break sound comes with the break event.
     const n = p.air >= 0 ? renderer.cellPos(p.air).sub(renderer.cellPos(p.cell)).normalize() : life.upFor(p.cell);
     ambientFx.blockChips(p.cell, n, matName, r.broke);
@@ -278,6 +281,13 @@ function onTap(x, y, hold) {
     haptic(r.broke ? 16 : 8);
   }
   drain();
+}
+
+function flyFrom(cell, n, crew) {
+  if (settings.reduceMotion) return;
+  const p = renderer.toScreen(renderer.toWorld(renderer.cellPos(cell)));
+  if (p.behind || p.x < -40 || p.y < -40 || p.x > renderer.vw + 40 || p.y > renderer.vh + 40) return;
+  fly.spawn(p.x, p.y, n, crew);
 }
 
 function haptic(ms) { if (settings.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch { /* not allowed */ } }
@@ -409,6 +419,11 @@ function loop(t) {
     const bot = renderer.toScreen(renderer.camera.position.clone().set(0, -half, 0)).y;
     ui.placeAmbient(top, bot, `World ${state.world} · ${FAMILIES[state._w.family].name}`);
   }
+  // Shards fly from hit blocks to the counter.
+  const ch = state._w.crewHits;
+  if (ch && ch.length) { if (!ambient && !document.hidden) for (const c of ch) flyFrom(c, 1, true); ch.length = 0; }
+  if (ambient) fly.clear();
+  fly.step(dt);
   uiAcc += dt;
   if (uiAcc > 0.25) { uiAcc = 0; ui.update(state); }
   fpsCount++;

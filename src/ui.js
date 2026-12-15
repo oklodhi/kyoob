@@ -1,4 +1,5 @@
 // Kyoob: the interface. Plain DOM over the canvas. Short words, few panels.
+import { Ticker } from './fly.js';
 import * as S from './sim.js';
 import { CREW, TOOLS, POTIONS, RARITY, VARIANTS, RARE_EVENTS, ECONOMY, GAME } from './content.js';
 import { COMPANIONS, MATERIALS, BIOMES, CREW_QUIRKS, KEEPSAKES } from './data.js';
@@ -34,9 +35,9 @@ export class UI {
       <div id="top">
         <button class="round glass" id="gear" aria-label="Settings">${GEAR_SVG}</button>
         <div class="chips">
-          <button class="chip glass" id="cBlocks" data-what="Lifetime blocks">${BLOCK_SVG}<span>0</span></button>
-          <button class="chip glass" id="cShards" data-what="Shards">${SHARD_SVG}<span>0</span></button>
-          <button class="chip glass" id="cGems" data-what="Gems">${GEM_SVG}<span>0</span></button>
+          <button class="chip glass" id="cBlocks" data-what="Lifetime blocks"><i class="gauge"></i><i class="glint"></i>${BLOCK_SVG}<span>0</span></button>
+          <button class="chip glass" id="cShards" data-what="Shards"><i class="gauge"></i><i class="glint"></i>${SHARD_SVG}<span>0</span></button>
+          <button class="chip glass" id="cGems" data-what="Gems"><i class="gauge"></i><i class="glint"></i>${GEM_SVG}<span>0</span></button>
         </div>
       </div>
       <div id="toasts" aria-live="polite"></div>
@@ -102,6 +103,9 @@ export class UI {
     this.$('cShards').lastChild.textContent = fmt(P.shards);
     this.$('cGems').lastChild.textContent = fmt(P.gems);
     this.$('cBlocks').lastChild.textContent = fmt(P.stats.blocks);
+    // A short animation on each counter when its value goes up.
+    if (!this.tick) this.tick = { b: new Ticker(this.$('cBlocks'), 'tick-block', 300), g: new Ticker(this.$('cGems'), 'tick-gem', 500), s: new Ticker(this.$('cShards'), 'tick-shard', 350) };
+    this.tick.b.set(P.stats.blocks); this.tick.g.set(P.gems); this.tick.s.set(P.shards);
     const c = this.counts(state), total = c.ach + c.comp + c.blocks;
     const dd = this.$('dDisc');
     if (dd.dataset.n !== String(total)) { dd.dataset.n = String(total); dd.querySelector('.dockdot')?.remove(); if (total) dd.insertAdjacentHTML('beforeend', `<i class="dockdot">${total > 99 ? '99+' : total}</i>`); }
