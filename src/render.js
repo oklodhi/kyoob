@@ -863,11 +863,13 @@ export class Renderer {
     this.stars.rotation.y += dt * 0.004;
     this.planet.updateMatrixWorld();
     this._stepCamera(dt);
-    // Shadows only when something changed, and at most 20 times a second when idle.
-    // Ambient mode (slow turn, nobody touching): at most 4 times a second, even when dirty.
+    // Shadows: whenever something changed, else 20 (high) or 10 (mid) times a second for drifting
+    // clouds and life. Ambient mode turns the planet all the time, so its shadows (clouds, objects,
+    // the clock) redraw every frame; main.js caps ambient mode at 30 fps, which bounds the cost.
+    // (A 4-per-second cap here made ambient shadows jump: owner report, round 7.)
     const now = this.time;
     const since = now - this.lastShadow;
-    const due = this.ambientMode ? since > 0.25 && (this.shadowDirty || since > 1) : this.shadowDirty || since > (this.quality === 'high' ? 0.05 : 0.25);
+    const due = this.ambientMode || this.shadowDirty || since > (this.quality === 'high' ? 0.05 : 0.1);
     if (due) {
       this.gl.shadowMap.needsUpdate = true;
       this.shadowDirty = false;

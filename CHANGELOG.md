@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.4](docs/releases/v0.6.4.md) | 2026-12-19 | Ambient shadows of clouds, buildings and the clock glide instead of jumping. |
 | [v0.6.3](docs/releases/v0.6.3.md) | 2026-12-19 | No more auto-level after you rotate; ambient mode starts from your orientation. |
 | [v0.6.2](docs/releases/v0.6.2.md) | 2026-12-19 | Dock reordered: Crew, Tools, Discovery, Next world. |
 | [v0.6.1](docs/releases/v0.6.1.md) | 2026-12-19 | Tap the "A chest!" toast and the camera flies to the chest. |

@@ -226,6 +226,19 @@ await t('world end: prompt at 90%, buttons clickable at their position, next wor
   const s = await K(page, () => ({ w: window.__kyoob.state.world, u: window.__kyoob.state.level.units.length }));
   assert(s.w === 2 && s.u === 0, JSON.stringify(s));
 });
+await t('ambient: shadows redraw with every frame while the planet turns (no choppy shadows)', async () => {
+  const r = await K(page, async () => {
+    const k = window.__kyoob, R = k.renderer;
+    k.setAmbient(true);
+    let frames = 0, shadows = 0, last = R.lastShadow;
+    await new Promise((ok) => { const t0 = performance.now(); const f = () => { frames++; if (R.lastShadow !== last) { shadows++; last = R.lastShadow; } if (performance.now() - t0 < 2500) requestAnimationFrame(f); else ok(); }; requestAnimationFrame(f); });
+    k.setAmbient(false);
+    return { frames, shadows };
+  });
+  // Frames here are slow (software GPU); the check is the ratio, not the rate.
+  assert(r.frames >= 4 && r.shadows >= r.frames * 0.8, `shadow redraws ${r.shadows} for ${r.frames} frames`);
+  return `${r.shadows}/${r.frames} frames`;
+});
 await t('ambient mode after 2 minutes idle; the first touch only wakes', async () => {
   await K(page, () => window.__kyoob.setLastInput(performance.now() - 121000));
   await page.waitForTimeout(800);
