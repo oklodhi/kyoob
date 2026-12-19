@@ -360,7 +360,7 @@ function setAmbient(on) {
   ambient = on;
   renderer.ambientMode = on; // caps shadow redraws in ambient mode
   ui.setAmbient(on);
-  if (on) { placing = null; ui.setPlacing(null); renderer.saveView(); renderer.resetView(); }
+  if (on) { placing = null; ui.setPlacing(null); renderer.saveView(); renderer.resetView({ level: false }); } // ambient turns on from the player's own orientation
   else renderer.restoreView(); // the player's zoom comes back after ambient mode
 }
 

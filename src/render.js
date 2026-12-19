@@ -518,8 +518,8 @@ export class Renderer {
   //   pinch ratio changes what you see by the same factor at every zoom level.
   // - Zoom keeps the point under the cursor or between the fingers where it is.
   // - A drag turns the planet less when zoomed in, so the ground follows the finger.
-  // - After 1.5 s without camera input, a gentle roll levels the planet (the face axis that points
-  //   most up turns to screen up). It never runs while the player touches the camera.
+  // - The planet keeps the orientation the player gives it. Nothing rolls it back by itself
+  //   (owner request, round 7). Only the reset-view key levels it on purpose.
   // - The camera only moves out by itself when it would clip into terrain.
   _userCam() { this._camAt = performance.now(); this._focus = null; }
   _height() { return Math.max(0.05, (this.dist || this.fitDistance()) - GAME.planet / 2); }
@@ -575,10 +575,11 @@ export class Renderer {
     if (Math.hypot(best.x, best.y) < 0.2) return 0; // looking straight along it: nothing to level
     return Math.atan2(best.x, best.y);
   }
-  resetView() {
+  // opts.level: also roll the planet level (the reset-view key). Ambient mode keeps the roll.
+  resetView(opts = { level: true }) {
     this._focus = null;
     this.dist = this.fitDistance(); this.pan.set(0, 0); this._zoomGoal = 0;
-    const a = this._levelAngle();
+    const a = opts.level ? this._levelAngle() : 0;
     if (a) this.rollBy(a, false);
     this._placeCamera();
   }
@@ -656,14 +657,13 @@ export class Renderer {
     this.dist = this._saved.dist; this.pan.copy(this._saved.pan); this._saved = null;
     this._placeCamera();
   }
-  // Called once a frame: eased wheel zoom, auto-level when idle, push out of terrain.
-  // Real time, not the capped frame dt: the camera is presentation, and a slow device must level
-  // and ease at the same speed.
+  // Called once a frame: eased wheel zoom and focus, push out of terrain.
+  // Real time, not the capped frame dt: the camera is presentation, and a slow device must ease
+  // at the same speed.
   _stepCamera() {
     const t = performance.now(), dt = Math.min(0.25, (t - (this._camT || t)) / 1000);
     this._camT = t;
     if (this._focus) this._stepFocus(t);
-    const idle = (t - (this._camAt || 0)) / 1000;
     if (this._zoomGoal) {
       let part = this._zoomGoal * Math.min(1, dt * 14);
       if (Math.abs(this._zoomGoal - part) < 1e-3) part = this._zoomGoal;
@@ -671,10 +671,6 @@ export class Renderer {
       const at = this._zoomAt, at0 = this._camAt;
       this.zoomBy(Math.exp(part), at ? at[0] : undefined, at ? at[1] : undefined);
       this._camAt = at0; // easing is not new input
-    }
-    if (idle > 1.5) {
-      const a = this._levelAngle();
-      if (Math.abs(a) > 0.002) this.rollBy(a * (1 - Math.exp(-dt * 1.2)), false);
     }
     // Clip guard: the near plane must stay above the ground under the center.
     if (this.dist && this.w && (this._nearT = (this._nearT || 0) + dt) > 0.1) {

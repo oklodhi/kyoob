@@ -97,7 +97,7 @@ try {
     return `first slice ${r.first.toFixed(0)} ms, rest over frames ${r.total.toFixed(0)} ms`;
   });
 
-  await t('camera: wheel zooms toward the cursor, gently; tilt levels when idle; ambient keeps zoom', async () => {
+  await t('camera: wheel zooms toward the cursor, gently; the player\'s tilt stays; ambient keeps zoom and tilt', async () => {
     const { page, ctx } = await open(browser, url + '/', DESKTOP);
     await K(page, () => window.__kyoob.setLastInput(performance.now()));
     const rd = (f, a) => K(page, f, a);
@@ -125,12 +125,15 @@ try {
     assert(after && after.zoom > 1.2, `zoom ${after && after.zoom}`);
     const drift = after.cells;
     assert(drift <= 2.5, `the ground under the cursor moved ${drift.toFixed(1)} blocks`);
-    // Tilt: roll the planet, then wait; the level angle goes back near 0.
+    // Tilt: roll the planet, then wait; the player's orientation stays (no auto-level).
     const tilt0 = await rd(() => { const r = window.__kyoob.renderer; r.rollBy(0.5); return r._levelAngle(); });
     await K(page, () => window.__kyoob.setLastInput(performance.now()));
     await page.waitForTimeout(5000);
     const tilt1 = await rd(() => window.__kyoob.renderer._levelAngle());
-    assert(Math.abs(tilt0) > 0.3 && Math.abs(tilt1) < 0.12, `tilt ${tilt0.toFixed(2)} -> ${tilt1.toFixed(2)}`);
+    assert(Math.abs(tilt0) > 0.3 && Math.abs(tilt1 - tilt0) < 0.02, `tilt ${tilt0.toFixed(2)} -> ${tilt1.toFixed(2)} (must stay)`);
+    // Ambient mode starts from the player's tilt.
+    const tiltA = await rd(() => { const k = window.__kyoob, r = k.renderer; k.setAmbient(true); const a = r._levelAngle(); k.setAmbient(false); return a; });
+    assert(Math.abs(tiltA - tilt0) < 0.05, `ambient leveled the planet: ${tilt0.toFixed(2)} -> ${tiltA.toFixed(2)}`);
     // Ambient on and off: the zoom comes back; nothing springs back by itself.
     const z = await rd(async () => {
       const k = window.__kyoob, r = k.renderer; const z0 = r.zoom;
