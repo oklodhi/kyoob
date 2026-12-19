@@ -89,8 +89,8 @@ export class UI {
         <div class="dprog" aria-label="World progress"><i><b id="dBar"></b><u style="left:${GAME.gate * 100}%"></u></i><span id="dPct">0%</span></div>
         <button id="dCrew">${badge('crew', '#4a8ef0', 26)}<span>Crew</span></button>
         <button id="dTools">${badge('pick', '#8f949c', 26, { tier: 2 })}<span>Tools</span></button>
-        <button id="dNext" class="locked" aria-disabled="true">${badge('globe', '#8a7aff', 26)}<span>Next world</span></button>
         <button id="dDisc">${badge('spark', '#ffb02a', 26)}<span>Discovery</span></button>
+        <button id="dNext" class="locked" aria-disabled="true">${badge('globe', '#8a7aff', 26)}<span>Next world</span></button>
       </nav>
       <section id="sheet" class="glass" hidden role="dialog" aria-modal="false"><header><h2 id="sheetTitle"></h2><button class="close" id="sheetClose" aria-label="Close">✕</button></header><div class="body" id="sheetBody"></div></section>
       <div id="modal" hidden><div class="box glass" id="modalBox"></div></div>
