@@ -80,6 +80,7 @@ function startLevel(state, worldObj = null) {
     offer: null,
     rewardTaken: null,
     lastTap: -1e9,
+    cavesOpened: {},      // real cave id -> true once it opened (one notice per cave)
     broken: null, damaged: null, chestsOpened: null, chestsFound: null, // only used by saves
     rng: makeRng(`${state.seed}:level:${state.world}`).state(),
   };
@@ -296,7 +297,19 @@ function breakBlock(state, cell, source) {
     w.queue[0] = cell;
     const opened = [];
     const qt = floodReach(w, w.queue, 0, 1, opened);
-    if (opened.length) { st.caves++; state.events.push({ kind: 'cave', cells: opened }); }
+    if (opened.length) {
+      // Every newly reached cave cell is redrawn; only a real cave (w.caves) that has not
+      // opened before gives a notice, once. Tiny pockets open silently.
+      state.events.push({ kind: 'caveAir', cells: opened });
+      const done = L.cavesOpened;
+      for (const c of opened) {
+        const id = w.caveId[c];
+        if (id < 0 || done[id]) continue;
+        done[id] = true;
+        st.caves++;
+        state.events.push({ kind: 'cave', id, mouth: cell, n: Object.keys(done).length, of: w.caves.length });
+      }
+    }
     // All newly reached air makes its diggable neighbors part of the frontier.
     for (let k = 0; k < qt; k++) for (const n of neighbors(w, w.queue[k])) if (isDiggable(w.type[n])) w.frontier.add(n);
   }
@@ -1244,6 +1257,12 @@ function validate(d) {
   }
   floodReach(w, w.queue, 0, qt);
   buildFrontier(w);
+  // Opened caves: valid ids from the save, plus any real cave already reached (an older save
+  // has no cavesOpened; this also stops a notice flood after load).
+  const co = {};
+  for (const [k, v] of Object.entries(obj(L.cavesOpened))) if (v === true && w.caves[Number(k)]) co[Number(k)] = true;
+  for (let i = 0; i < w.N; i++) if (w.reach[i] && w.caveId[i] >= 0) co[w.caveId[i]] = true;
+  lv.cavesOpened = co;
   // Units: keep the ones that stand in reachable air.
   state.level.units = (Array.isArray(L.units) ? L.units : []).filter((u) =>
     u && Number.isInteger(u.type) && u.type >= 0 && u.type < CREW.types.length &&

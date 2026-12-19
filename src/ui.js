@@ -507,7 +507,7 @@ export class UI {
       [`Level ${lvl}`, `${fmt(P.lifetimeGems - a)} / ${fmt(b - a)} gems to next`],
       [fmt(st.blocks), 'Lifetime blocks'], [fmt(st.taps), 'Taps'], [fmt(st.shardsLife), 'Shards found'],
       [String(st.worlds), 'Worlds finished'], [fav ? cap(fav[0]) : '—', 'Favorite block'],
-      [String(st.chests), 'Chests opened'], [String(st.guards), 'Guards stopped'], [String(st.caves), 'Caves found'],
+      [String(st.chests), 'Chests opened'], [String(st.guards), 'Guards stopped'], [String(st.caves), 'Caves opened'],
       [String(st.cloudsPoofed || 0), 'Clouds poofed'], [`${scenes} / 25`, 'Rare scenes'],
       [hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`, 'Time with Kyoob'],
       [`${Object.keys(P.keepsakes).length} / ${KEEPSAKES.length}`, 'Keepsakes'],

@@ -159,4 +159,7 @@ export const WORLD_GEN = {
   caverns: [1, 2],
   cavernRadius: [2.2, 3.4],
   pocketRate: 0.012,
+  caveMinCells: 12,
+  minCaves: 3,          // a planet with fewer real caves gets small closed caverns to reach this
+  fillCaveRadius: 2.2,     // a closed group of cave air this big is a real cave (one notice); smaller pockets open silently
 };

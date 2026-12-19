@@ -13,6 +13,8 @@ for (const seed of ['s1', 's2', 's3', 's4', 's5']) {
     assert.ok(r.hours >= 95 && r.hours <= 115, `${r.hours.toFixed(1)} h`);
     const longest = Math.max(...r.rows.map((x) => x.sec)) / 3600;
     assert.ok(longest <= 5, `longest world ${longest.toFixed(1)} h`);
+    // K1: one cave notice per real cave at most, on every world.
+    for (const row of r.rows) assert.ok(row.caveEvents <= row.caves, `world ${row.world}: ${row.caveEvents} cave events, ${row.caves} caves`);
     const typesSeen = r.state.persist.stats.crewByType.filter((n) => n > 0).length;
     assert.ok(typesSeen >= CREW.types.length - 1, `${typesSeen} crew types used`);
     // The pair also needs a kuchu, a puchu and an undamaged home, so it is rarer than the rest.

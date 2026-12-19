@@ -20,7 +20,7 @@ export function runBot(seed, opts = {}) {
   for (let n = 0; n < worlds; n++) {
     const L = () => state.level;
     const w = () => state._w;
-    let t = 0, lastDealt = 0, stall = 0;
+    let t = 0, lastDealt = 0, stall = 0, caveEvents = 0;
     const present = rng() < 0.5;
     while (!L().endOffered) {
       // Taps on a frontier cell near the planet's top face.
@@ -32,7 +32,7 @@ export function runBot(seed, opts = {}) {
       if (present) w().chests.forEach((c, k) => { if (c.found && !c.opened) S.openChestAt(state, k); });
       if (t % 5 === 0) buyAll(state, rng);
       S.step(state, 1, { online: true, night: t % 1200 > 800 });
-      for (const e of state.events) if (e.kind === 'rare') rare[e.id] = (rare[e.id] || 0) + 1;
+      for (const e of state.events) { if (e.kind === 'rare') rare[e.id] = (rare[e.id] || 0) + 1; else if (e.kind === 'cave') caveEvents++; }
       state.events.length = 0;
       t++;
       if (t % 600 === 0) {
@@ -42,7 +42,8 @@ export function runBot(seed, opts = {}) {
       }
     }
     rows.push({ world: state.world, family: state._w.family, sec: t, units: L().units.length,
-      shards: state.persist.shards, gems: state.persist.gems, tools: Math.max(...L().tools), types: L().bought.filter((b) => b > 0).length });
+      shards: state.persist.shards, gems: state.persist.gems, tools: Math.max(...L().tools), types: L().bought.filter((b) => b > 0).length,
+      caveEvents, caves: w().caves.length });
     if (!L().endOffered) break;
     for (const id of Object.keys(state.persist.ach)) S.claimAchievement(state, id);
     // A collector takes the convert reward on every third world, else an unlock.

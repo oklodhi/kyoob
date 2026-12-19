@@ -306,6 +306,33 @@ export function generateWorld(seed, worldNumber, biomeId) {
     if (cell >= 0) chests.push({ cell, scenario: CHESTS.scenarios[rng.weighted(scen)].id, opened: false, found: false });
   }
 
+  // 5b. Every planet has at least WG.minCaves real caves. Most already do; the few that do not
+  // get a small closed cavern from their own stream, so nothing above changes. The cavern is
+  // carved only where it and its shell are solid, plain stone (no chest, structure or liquid).
+  const solidPlain = (i) => type[i] !== 0 && type[i] !== MAT.core && !MATERIALS[type[i]].liquid && struct[i] < 0 && !chests.some((k) => k.cell === i);
+  let have = labelCaves({ G, N, P, m, type, cave }).length;
+  if (have < WG.minCaves) {
+    const frng = makeRng(`${seed}:caveFill:${worldNumber}`);
+    const r = WG.fillCaveRadius, R = Math.ceil(r) + 1;
+    for (let tries = 0; tries < 200 && have < WG.minCaves; tries++) {
+      const cx = frng.int(lo, hi), cy = frng.int(lo, hi), cz = frng.int(lo, hi);
+      const d0 = depthOf(cx, cy, cz);
+      if (d0 < R + 2 || d0 > GAME.coreDepth - R - 2) continue;
+      const cells = [];
+      let ok = true;
+      for (let dz = -R; dz <= R && ok; dz++) for (let dy = -R; dy <= R && ok; dy++) for (let dx = -R; dx <= R && ok; dx++) {
+        const q2 = dx * dx + dy * dy + dz * dz;
+        if (q2 > (r + 1.8) * (r + 1.8)) continue; // the shell around the cavern must stay solid
+        const i = idx(cx + dx, cy + dy, cz + dz);
+        if (!solidPlain(i)) ok = false;
+        else if (q2 <= r * r) cells.push(i);
+      }
+      if (!ok || cells.length < WG.caveMinCells) continue;
+      for (const i of cells) { type[i] = 0; cave[i] = 1; }
+      have++;
+    }
+  }
+
   // 6. Hit points. hp is the remaining scaled hit points of each block.
   const scale = blockScale(worldNumber, biome.family);
   const hp = new Float32Array(N);
@@ -330,7 +357,56 @@ export function generateWorld(seed, worldNumber, biomeId) {
   const world = { seed, worldNumber, biomeId, family: biome.family, P, m, G, N, type, hp, cave, struct, reach,
     structures, chests, totalHp, blockCount, scale, heights };
   floodReach(world, queue, qh, qt);
+  labelCaves(world);
   return world;
+}
+
+// Real caves: connected groups of closed cave air (6-neighbors) of WG.caveMinCells or more,
+// in the PRISTINE world. Cave air that touches the outside air at generation is not closed
+// and smaller groups are pockets: both get caveId -1. Derived, never saved, so a snapshot
+// world gets the same labels. Order: by lowest cell index, so ids are deterministic.
+export function labelCaves(w) {
+  const { G, N, cave } = w;
+  const type = w.orig ? w.orig.type : w.type;
+  const caveId = new Int16Array(N).fill(-1);
+  const seen = new Uint8Array(N);
+  const q = new Int32Array(N);
+  // Pristine outside air: flood from the grid border through air.
+  let qh = 0, qt = 0;
+  const step = (i, fn) => {
+    const x = i % G, y = ((i / G) | 0) % G, z = (i / (G * G)) | 0;
+    if (x > 0) fn(i - 1); if (x < G - 1) fn(i + 1);
+    if (y > 0) fn(i - G); if (y < G - 1) fn(i + G);
+    if (z > 0) fn(i - G * G); if (z < G - 1) fn(i + G * G);
+  };
+  for (let i = 0; i < N; i++) {
+    if (type[i] !== 0) continue;
+    const x = i % G, y = ((i / G) | 0) % G, z = (i / (G * G)) | 0;
+    if (!x || !y || !z || x === G - 1 || y === G - 1 || z === G - 1) { seen[i] = 1; q[qt++] = i; }
+  }
+  while (qh < qt) step(q[qh++], (j) => { if (!seen[j] && type[j] === 0) { seen[j] = 1; q[qt++] = j; } });
+  // Closed cave groups.
+  const caves = [];
+  const lo = w.m, hi = w.m + w.P - 1;
+  for (let s = 0; s < N; s++) {
+    if (seen[s] || !cave[s] || type[s] !== 0) continue;
+    qh = 0; qt = 0; seen[s] = 1; q[qt++] = s;
+    while (qh < qt) step(q[qh++], (j) => { if (!seen[j] && cave[j] && type[j] === 0) { seen[j] = 1; q[qt++] = j; } });
+    if (qt < WG.caveMinCells) continue;
+    const id = caves.length;
+    // Floor cell: the deepest cell of the cave (ties: the lowest index).
+    let floorCell = q[0], fd = -1;
+    for (let k = 0; k < qt; k++) {
+      const i = q[k]; caveId[i] = id;
+      const x = i % G, y = ((i / G) | 0) % G, z = (i / (G * G)) | 0;
+      const d = Math.min(x - lo, hi - x, y - lo, hi - y, z - lo, hi - z);
+      if (d > fd || (d === fd && i < floorCell)) { fd = d; floorCell = i; }
+    }
+    caves.push({ id, size: qt, floorCell });
+  }
+  w.caveId = caveId;
+  w.caves = caves;
+  return caves;
 }
 
 // Flood reach through air from the cells in queue[qh..qt).
@@ -442,8 +518,10 @@ export function worldFromSnapshot(snap, seed) {
     totalHp += hp[i]; blockCount++;
   }
   const heights = (snap.heights || []).map((b) => new Int8Array(fromB64(b).buffer));
-  return { seed, worldNumber: snap.worldNumber, biomeId: snap.biomeId, family: snap.family, P: snap.P, m: snap.m, G, N, type, hp, cave, struct,
+  const world = { seed, worldNumber: snap.worldNumber, biomeId: snap.biomeId, family: snap.family, P: snap.P, m: snap.m, G, N, type, hp, cave, struct,
     reach: new Uint8Array(N), structures, chests: (snap.chests || []).map((c) => ({ ...c, found: !!c.found })), totalHp, blockCount, scale: snap.scale, heights };
+  labelCaves(world);
+  return world;
 }
 
 // ---------- Structure effects (chimney smoke) ----------

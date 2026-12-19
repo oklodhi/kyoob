@@ -831,3 +831,124 @@ test('world end: habits are offered only for crew types the player has placed', 
     S.nextWorld(s);
   }
 });
+
+// ---------- K1: one cave notice per real cave ----------
+import { WORLD_GEN } from '../src/content.js';
+import { labelCaves } from '../src/world.js';
+
+// Cells from the grid edge inward along one axis to the cell just before target (null if blocked).
+const lineTo = (w, target, axis, sign) => {
+  const c = coords(w, target), out = [];
+  for (let k = sign > 0 ? w.G - 1 : 0; k !== c[axis]; k -= sign) {
+    const p = c.slice(); p[axis] = k;
+    const i = p[0] + w.G * (p[1] + w.G * p[2]);
+    if (w.type[i] === MAT.core) return null;
+    out.push(i);
+  }
+  return out;
+};
+// Break the line cells from the outside in; return the events of each break.
+const digLine = (s, cells) => cells.map((i) => { s.events.length = 0; S.devBreak(s, i); return s.events.slice(); });
+const unreachedNeighbors = (w, i) => {
+  const [x, y, z] = coords(w, i);
+  return NEIGHBORS6.map(([dx, dy, dz]) => (x + dx) + w.G * ((y + dy) + w.G * (z + dz))).filter((j) => w.type[j] === 0 && !w.reach[j]);
+};
+
+test('K1 caves: 20 worlds each have 3-10 closed caves of 12+ cells; chests stay in blocks', () => {
+  for (let k = 0; k < 20; k++) {
+    const w = generateWorld(`cave${k}`, 1 + k * 3, (k * 7) % BIOMES.length);
+    assert.ok(w.caves.length >= 3 && w.caves.length <= 10, `world ${k}: ${w.caves.length} caves`);
+    const sizes = new Array(w.caves.length).fill(0);
+    for (let i = 0; i < w.N; i++) if (w.caveId[i] >= 0) { sizes[w.caveId[i]]++; assert.equal(w.type[i], 0); assert.equal(w.reach[i], 0, 'a real cave starts closed'); }
+    w.caves.forEach((c, id) => { assert.equal(c.size, sizes[id]); assert.ok(c.size >= WORLD_GEN.caveMinCells); assert.equal(w.caveId[c.floorCell], id); });
+    for (const ch of w.chests) assert.notEqual(w.type[ch.cell], 0, 'chest cell is a block');
+  }
+});
+
+test('K1 caves: a pocket opens silently; a cave gives one event; a second hole gives none', () => {
+  const s = S.newRun('k1dig');
+  const w = s._w;
+  const caveEvents = [];
+  const run = (cells) => { const evs = digLine(s, cells); for (const e of evs.flat()) if (e.kind === 'cave') caveEvents.push(e); return evs; };
+  // Pocket: an unreached cave cell outside every real cave, entered from a cell that touches only it.
+  let pocketDone = false;
+  for (let i = 0; i < w.N && !pocketDone; i++) {
+    if (!w.cave[i] || w.type[i] !== 0 || w.reach[i] || w.caveId[i] >= 0) continue;
+    for (const [axis, sign] of [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]]) {
+      const line = lineTo(w, i, axis, sign);
+      if (!line || !line.length) continue;
+      const last = line[line.length - 1];
+      if (line.slice(0, -1).some((c) => unreachedNeighbors(w, c).length)) continue; // the way in opens nothing else
+      if (unreachedNeighbors(w, last).some((j) => w.caveId[j] >= 0)) continue;
+      const before = s.persist.stats.caves;
+      const evs = run(line);
+      const air = evs.at(-1).filter((e) => e.kind === 'caveAir').flatMap((e) => e.cells);
+      assert.ok(air.includes(i), 'the pocket opened (and is redrawn)');
+      assert.equal(caveEvents.length, 0, 'no notice for a pocket');
+      assert.equal(s.persist.stats.caves, before, 'a pocket is not a cave in the stats');
+      pocketDone = true; break;
+    }
+  }
+  assert.ok(pocketDone, 'found a pocket to dig into');
+  // A real cave: two holes from two sides, one event.
+  let caveDone = false;
+  for (const cv of w.caves) {
+    const cells = [];
+    for (let i = 0; i < w.N; i++) if (w.caveId[i] === cv.id) cells.push(i);
+    const lines = [];
+    for (const [axis, sign] of [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]]) {
+      const t = cells.reduce((a, b) => (coords(w, b)[axis] * sign > coords(w, a)[axis] * sign ? b : a));
+      const line = lineTo(w, t, axis, sign);
+      if (line && line.length && !line.some((c) => w.caveId[c] === cv.id)) lines.push(line);
+      if (lines.length === 2) break;
+    }
+    if (lines.length < 2) continue;
+    const before = caveEvents.filter((e) => e.id === cv.id).length;
+    assert.equal(before, 0);
+    run(lines[0]);
+    const mine = caveEvents.filter((e) => e.id === cv.id);
+    assert.equal(mine.length, 1, 'one event when the cave opens');
+    assert.equal(mine[0].of, w.caves.length);
+    assert.ok(mine[0].n >= 1 && mine[0].n <= w.caves.length);
+    assert.ok(Number.isInteger(mine[0].mouth) && w.type[mine[0].mouth] === 0);
+    assert.equal(s.level.cavesOpened[cv.id], true);
+    run(lines[1]);
+    assert.equal(caveEvents.filter((e) => e.id === cv.id).length, 1, 'a second hole into the same cave: no event');
+    caveDone = true; break;
+  }
+  assert.ok(caveDone, 'found a cave with two ways in');
+  // Each cave at most one event, and the stat counts real caves only.
+  const ids = caveEvents.map((e) => e.id);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.equal(s.persist.stats.caves, ids.length);
+});
+
+test('K1 caves: an old save (no cavesOpened) loads; caves already reached give no event', () => {
+  const s = S.newRun('k1old');
+  S.devDigTo(s, 0.3);
+  const w = s._w;
+  const opened = new Set();
+  for (let i = 0; i < w.N; i++) if (w.reach[i] && w.caveId[i] >= 0) opened.add(w.caveId[i]);
+  assert.ok(opened.size > 0, 'digging opened some caves');
+  const wrap = JSON.parse(S.serialize(s)), body = JSON.parse(wrap.body);
+  assert.deepEqual(Object.keys(body.level.cavesOpened).map(Number).sort(), [...opened].sort());
+  delete body.level.cavesOpened;
+  wrap.body = JSON.stringify(body); wrap.hash = cyrb53(wrap.body);
+  const r = S.deserialize(JSON.stringify(wrap));
+  assert.ok(r.ok);
+  const t = r.state;
+  assert.deepEqual(Object.keys(t.level.cavesOpened).map(Number).sort(), [...opened].sort());
+  assert.deepEqual(t._w.caves, w.caves, 'labels come back from the snapshot');
+  // Keep digging: no event for an already opened cave.
+  t.events.length = 0;
+  S.devDigTo(t, 0.5);
+  for (const e of t.events) if (e.kind === 'cave') assert.ok(!opened.has(e.id), `cave ${e.id} announced again`);
+  // A new save keeps the field; bad entries are dropped.
+  const wrap2 = JSON.parse(S.serialize(t)), body2 = JSON.parse(wrap2.body);
+  body2.level.cavesOpened = { ...body2.level.cavesOpened, 999: true, x: 'y' };
+  wrap2.body = JSON.stringify(body2); wrap2.hash = cyrb53(wrap2.body);
+  const t2 = S.deserialize(JSON.stringify(wrap2)).state;
+  assert.deepEqual(t2.level.cavesOpened, t.level.cavesOpened);
+  // labelCaves is pure: the same world gives the same labels.
+  assert.deepEqual(labelCaves(generateWorld('k1old', 1, S.biomeIdOf(t))).map((c) => c.size), generateWorld('k1old', 1, S.biomeIdOf(t)).caves.map((c) => c.size));
+});

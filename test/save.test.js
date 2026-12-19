@@ -303,3 +303,14 @@ test('tabs: the new tab takes over; the old one saves first, then stops', async 
   assert.equal(a.owner, true); assert.equal(b.owner, false);
   a.close(); b.close();
 });
+
+test('save: old save without cavesOpened loads; cavesOpened = the caves already reached', () => {
+  const body = bodyOf(BASE);
+  delete body.level.cavesOpened;
+  const s = load(rewrap(body));
+  assert.ok(s && s.restoredFrom === 'snapshot');
+  const want = {};
+  for (let i = 0; i < s._w.N; i++) if (s._w.reach[i] && s._w.caveId[i] >= 0) want[s._w.caveId[i]] = true;
+  assert.deepEqual(s.level.cavesOpened, want);
+  assert.deepEqual(load(S.serialize(s)).level.cavesOpened, want, 'kept on the next save');
+});

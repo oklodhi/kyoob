@@ -171,7 +171,8 @@ function drain() {
         else if (ev.source === 'crew') { audio.hit(ev.mat, { brk: true, crew: true }); if (Math.random() < 0.5) ambientFx.blockChips(ev.cell, life.upFor(ev.cell), ev.mat, false); }
         ui.blocksThisWorld = state.level.blocks || 0;
         break;
-      case 'cave': for (const c of ev.cells) renderer.markCell(c); ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
+      case 'caveAir': for (const c of ev.cells) renderer.markCell(c); break;
+      case 'cave': ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
       case 'chestFound':
         chestOrder.push(ev.idx);
         audio.ui('found');

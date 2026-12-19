@@ -18,6 +18,14 @@ Items 15, 16 and 17 are process. They are covered by the "Player check" lines, t
 
 ## Item 1. Block counts and tool upgrades
 
+> **OWNER DECISION (2026-12-19), overrides the "need, not a price" text below:** blocks are a
+> **wallet that upgrades spend**. Each block kind (and each tool group total) has a balance =
+> lifetime dug − spent on upgrades. Upgrades take gems AND blocks from the wallet. Discovery
+> keeps showing a running counter for each block: the wallet balance (lifetime minus spent), and
+> the lifetime total may be shown beside it. Product must re-derive the block prices so the
+> wallet never blocks progress (the crew always refills it within a world) and keep the balance
+> band. The wallet carries across worlds unless Product decides a reset with a reason.
+
 ### Behavior (decided)
 - Discovery > Blocks: each found block tile shows **"Dug 12,480"**: the lifetime number of blocks of that kind broken by anyone (player, crew, crumble, lightning). It never goes down. We count blocks **dug** (broken), not single hits. A hit count would be in the millions and mean nothing to a player.
 - The Blocks tab groups tiles by the tool that digs them: **Soft** (shovel: dirt, sand, snow…), **Rock** (pick: stone, ores…), **Wood** (axe: logs, planks, leaves…). Each group header shows "Dug on this planet: 312".
