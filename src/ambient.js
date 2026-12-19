@@ -9,8 +9,7 @@ import { FACES, chimneyCell, structureLive } from './world.js';
 const HALF = GAME.planet / 2;
 export const CEIL_H = GAME.margin + 3;      // highest point for clouds, weather and flyers
 const PER_FACE_WEATHER = 150;
-const PER_FACE_LIFE = 36;
-const BEACON_PTS = 14, BEACON_MAX = 8;          // light columns over found chests: points each, chests at most                   // small life per face: kept low on purpose
+const PER_FACE_LIFE = 36;                   // small life per face: kept low on purpose
 
 // Face frame in planet space: normal n, tangents t1 and t2 (match world.js FACES order).
 export const FRAMES = FACES.map((F) => {
@@ -59,8 +58,7 @@ export class Ambient {
     renderer.planet.add(this.group);
     this.time = 0;
     // Points: weather + life in one draw call.
-    this.N = PER_FACE_WEATHER * 6 + PER_FACE_LIFE * 6 + BEACON_PTS * BEACON_MAX;
-    this.beacons = []; // { p: planet-space point, up } set each frame by life.js
+    this.N = PER_FACE_WEATHER * 6 + PER_FACE_LIFE * 6;
     const geo = new THREE.BufferGeometry();
     this.pos = new Float32Array(this.N * 3);
     this.size = new Float32Array(this.N);
@@ -429,21 +427,6 @@ export class Ambient {
       col.set([c.r, c.g, c.b, a], i * 4);
       size[i] = sz;
     });
-    // Beacons: a soft column of gold sparkles rising over each found chest, so the player can
-    // spot it from the default zoom. Drawn in the same point cloud (no extra draw call).
-    const boff = off + PER_FACE_LIFE * 6;
-    for (let b = 0; b < BEACON_MAX; b++) for (let k = 0; k < BEACON_PTS; k++) {
-      const i = boff + b * BEACON_PTS + k, bc = this.beacons[b];
-      if (!bc) { size[i] = 0; col[i * 4 + 3] = 0; continue; }
-      const ph = (this.time * 0.35 + k / BEACON_PTS) % 1;       // 0..1 up the column
-      tmp.copy(bc.p).addScaledVector(bc.up, 0.6 + ph * 7);
-      const sw = Math.sin(this.time * 2 + k * 1.7) * 0.18;
-      tmp.x += sw * (1 - Math.abs(bc.up.x)); tmp.z += sw * (1 - Math.abs(bc.up.z));
-      pos[i * 3] = tmp.x; pos[i * 3 + 1] = tmp.y; pos[i * 3 + 2] = tmp.z;
-      c.set(k % 3 ? '#ffb21e' : '#fff1a8').multiplyScalar(this.night ? 1.6 : 1.15); // warm gold reads on day and night skies
-      col.set([c.r, c.g, c.b, Math.sin(Math.PI * Math.min(1, ph * 1.4))], i * 4);
-      size[i] = 2.0 - ph * 1.1; // big soft dots: a few pixels each even at the default zoom
-    }
     const g = this.points.geometry;
     g.getAttribute('position').needsUpdate = true;
     g.getAttribute('aSize').needsUpdate = true;

@@ -19,6 +19,35 @@ const TAP_PRIORITY = { chest: 0, guard: 0, door: 1, wild: 1, dragon: 1, bird: 2,
 const CHEST_SCALE = 2.0; // the chest model is half a block: drawn one block big
 const tmpM = new THREE.Matrix4();
 const MARK_S = 30, MARK_NEAR = 3, MARK_PX = 60; // place marker: seconds, tap radius in blocks, height on screen
+// Chest badge (C2): a gold chest icon in a white round badge over every found chest. Fixed size on
+// screen (BADGE_PX CSS px at any zoom), lifted BADGE_LIFT px above the chest in screen space, so its
+// tail always points down at it. All badges are one Points draw call. Nothing else uses this icon.
+const BADGE_PX = 44, BADGE_LIFT = 28, BADGE_MAX = 32;
+
+// The badge picture (deep golds: the ACES output pass washes bright yellow out): white disc, gold rim, gold chest, a small tail at the bottom.
+function chestBadgeTexture() {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const g = cv.getContext('2d');
+  g.lineJoin = 'round';
+  // tail
+  g.fillStyle = '#ffffff'; g.strokeStyle = '#8a5a0a'; g.lineWidth = 6;
+  g.beginPath(); g.moveTo(46, 100); g.lineTo(64, 126); g.lineTo(82, 100); g.closePath(); g.fill(); g.stroke();
+  // disc
+  g.beginPath(); g.arc(64, 58, 52, 0, Math.PI * 2); g.fillStyle = '#ffffff'; g.fill();
+  g.lineWidth = 9; g.strokeStyle = '#c06a00'; g.stroke();
+  g.beginPath(); g.arc(64, 58, 56, 0, Math.PI * 2); g.lineWidth = 3; g.strokeStyle = '#6a4208'; g.stroke();
+  g.fillStyle = '#ffffff'; g.fillRect(50, 96, 28, 8); // join tail and disc
+  // chest: body, lid (slightly open, gold light), band, lock
+  g.strokeStyle = '#5a3606'; g.lineWidth = 5;
+  g.fillStyle = '#e07c00'; g.fillRect(34, 56, 60, 34); g.strokeRect(34, 56, 60, 34);
+  g.fillStyle = '#ffd000'; g.beginPath(); g.moveTo(36, 54); g.lineTo(92, 54); g.lineTo(88, 46); g.lineTo(40, 46); g.closePath(); g.fill();
+  g.fillStyle = '#d06c00'; g.beginPath(); g.moveTo(32, 44); g.quadraticCurveTo(64, 14, 96, 44); g.closePath(); g.fill(); g.stroke();
+  g.fillStyle = '#a05a00'; g.fillRect(34, 64, 60, 6);
+  g.fillStyle = '#5a3606'; g.fillRect(58, 62, 12, 14);
+  g.fillStyle = '#ffe680'; g.fillRect(61, 66, 6, 6);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 export class Life {
   constructor(renderer) {
@@ -97,6 +126,61 @@ export class Life {
     const cam = this.r.camera, vh = this.r.vh || 800;
     const k = (2 * MARK_PX) / (vh * cam.projectionMatrix.elements[5]);
     sp.scale.set(k * 0.66, k, 1);
+  }
+
+  // ---------- Chest badges (presentation only) ----------
+  // One Points cloud (1 draw call, depthTest off: a chest down a shaft still shows its badge).
+  // Each badge sits BADGE_LIFT px above its chest along the screen's up, bobbing gently (still
+  // with reduce motion). Each badge is also a tap target for its chest.
+  _drawBadges(list) {
+    if (typeof document === 'undefined') return;
+    if (!this.badgePts) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(BADGE_MAX * 3), 3));
+      const mat = new THREE.PointsMaterial({ map: chestBadgeTexture(), size: BADGE_PX, sizeAttenuation: false, transparent: true,
+        alphaTest: 0.05, depthTest: false, depthWrite: false, toneMapped: false, fog: false });
+      this.badgePts = new THREE.Points(geo, mat);
+      this.badgePts.frustumCulled = false;
+      this.badgePts.renderOrder = 9;
+      this.badgePts.name = 'chestBadges';
+      this.r.planet.add(this.badgePts);
+    }
+    const pts = this.badgePts, attr = pts.geometry.getAttribute('position');
+    const cam = this.r.camera, planet = this.r.planet;
+    // Device limit on point size (some low-end GPUs cap it): keep the badge whole and its tap
+    // target the same size as what is drawn.
+    if (this._badgePx === undefined) {
+      let maxPt = 256;
+      try { const g = this.r.gl.getContext(); maxPt = g.getParameter(g.ALIASED_POINT_SIZE_RANGE)[1] || 256; } catch (e) { /* keep the default */ }
+      this._badgePx = Math.min(BADGE_PX, maxPt / Math.max(1, this.r.gl.getPixelRatio ? this.r.gl.getPixelRatio() : 1));
+      pts.material.size = this._badgePx;
+    }
+    const bpx = this._badgePx;
+    const still = document.body.classList.contains('reduce-motion');
+    const perPx = 2 * Math.tan((cam.fov * Math.PI) / 360) / Math.max(1, this.r.vh || 800);
+    const camUp = V().set(0, 1, 0).applyQuaternion(cam.quaternion);
+    const camPos = V().setFromMatrixPosition(cam.matrixWorld);
+    const wp = V(), upW = V(), toCam = V();
+    let n = 0;
+    for (const b of list) {
+      if (n >= BADGE_MAX) break;
+      this.r.toWorld(b.p, wp);
+      // A chest on a face turned away from the camera is behind the planet: no badge, no tap
+      // (depthTest is off, so it would float over the near side and open through the planet).
+      if (b.up) {
+        upW.copy(b.up).applyQuaternion(planet.quaternion);
+        if (upW.dot(toCam.copy(camPos).sub(wp).normalize()) < 0.05) continue;
+      }
+      const i = n++;
+      const lift = BADGE_LIFT + bpx / 2 + (still ? 0 : 4 * Math.sin(this.time * 2 + b.idx * 1.7));
+      wp.addScaledVector(camUp, lift * perPx * wp.distanceTo(camPos));
+      planet.worldToLocal(wp);
+      attr.setXYZ(i, wp.x, wp.y, wp.z);
+      this.pickables.push({ kind: 'chest', idx: b.idx, pos: wp.clone(), radius: 0.3, minPx: bpx / 2 + 4, badge: true });
+    }
+    pts.visible = n > 0;
+    pts.geometry.setDrawRange(0, n);
+    attr.needsUpdate = true;
   }
 
   // Gravity points into the face that a cell is over: up is that face's outward normal.
@@ -342,8 +426,8 @@ export class Life {
     }
 
     // --- Found chests: they wait in their cell for the player's tap. Crew never open them.
-    // Drawn one block big, with a light column (ambient beacon) and a generous tap target. ---
-    const beacons = [];
+    // Drawn one block big, with a gold chest badge above it and a generous tap target. ---
+    const badges = [];
     w.chests.forEach((ch, idx) => {
       if (!ch.found || ch.opened) return;
       const upv = this.upFor(ch.cell);
@@ -365,13 +449,13 @@ export class Life {
       baseMatrix(tmpM, pos, upv, fw);
       const glint = 0.5 + 0.5 * Math.sin(this.time * 3 + idx * 2);
       this.pool.push('chest', tmpM, { p: '#c0843e', s: '#5a3a22', k: '#2a1a10', glow: glint > 0.8 ? '#fff6c0' : '#ffd45a' }, { t: this.time, walk: 0, swing: -1, seed: idx }, CHEST_SCALE);
-      beacons.push({ p: pos.clone(), up: upv.clone() });
+      badges.push({ idx, p: pos.clone().addScaledVector(upv, 0.5), up: upv.clone() });
       // A soft glint: a few sparkles now and then.
       cv.g = (cv.g || 0) - dt;
       if (cv.g <= 0 && this.r.ambient) { cv.g = 1.2 + Math.random() * 1.4; this.r.ambient.chips(pos.clone().addScaledVector(upv, 0.5), upv, '#fff2a8', 2, 0.7, 0.07); }
       this.pickables.push({ kind: 'chest', idx, pos: pos.clone().addScaledVector(upv, 0.45), radius: 1.2, minPx: MIN_TAP_PX.chest });
     });
-    if (this.r.ambient) this.r.ambient.beacons = beacons;
+    this._drawBadges(badges);
 
     // --- Doors: a warm lantern hangs beside each door that still stands; the door is a tap
     // target (knock). A damaged structure loses its lantern, like its chimney smoke. ---

@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.8](docs/releases/v0.6.8.md) | 2026-12-19 | Found chests show a gold chest badge you can tap at normal zoom; the fire glow is gone. |
 | [v0.6.7](docs/releases/v0.6.7.md) | 2026-12-19 | Cave notices stay until tapped; a tap flies to the cave and a gold arrow marks where to dig. |
 | [v0.6.6](docs/releases/v0.6.6.md) | 2026-12-19 | Hidden cave notices appear once per real cave (with 'Cave 2 of 5'), not for every tiny pocket. |
 | [v0.6.5](docs/releases/v0.6.5.md) | 2026-12-19 | Blocks, shards and gems counters share one animation: the number jumps, icons stay still. |

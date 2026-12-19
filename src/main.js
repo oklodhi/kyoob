@@ -103,7 +103,7 @@ const ui = new UI(document.body, {
   focusChest() {
     const w = state._w;
     let best = null;
-    for (const p of life.pickables) if (p.kind === 'chest' && w.chests[p.idx] && w.chests[p.idx].found && !w.chests[p.idx].opened && (!best || chestOrder.lastIndexOf(p.idx) > chestOrder.lastIndexOf(best.idx))) best = p;
+    for (const p of life.pickables) if (p.kind === 'chest' && !p.badge && w.chests[p.idx] && w.chests[p.idx].found && !w.chests[p.idx].opened && (!best || chestOrder.lastIndexOf(p.idx) > chestOrder.lastIndexOf(best.idx))) best = p;
     if (!best) return;
     spin.x = spin.y = 0;
     renderer.focusOn(best.pos, { up: life.upFor(w.chests[best.idx].cell), instant: !!settings.reduceMotion });
@@ -276,7 +276,7 @@ function onTap(x, y, hold) {
       if (hit.kind === 'cloud') {
         const blockD = renderer.toWorld(renderer.cellPos(p.cell)).distanceTo(ray.origin);
         if (renderer.toWorld(hit.pos).distanceTo(ray.origin) - hit.radius * 0.5 > blockD + 0.8) hit = null; // measure to its near side
-      } else if (!targetVisible(hit)) hit = null;
+      } else if (!hit.badge && !targetVisible(hit)) hit = null; // a chest badge draws over everything: always tappable
     }
     if (hit) {
       if (hit.kind === 'chest') { const r = S.openChestAt(state, hit.idx); if (r.ok) haptic(20); }
