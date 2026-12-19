@@ -163,7 +163,9 @@ export function generateWorld(seed, worldNumber, biomeId) {
         if (type[i] === MAT.core) continue;
         const floor = d === h + 1;
         type[i] = rv && !(floor && T.ravineFloor) ? 0 : liquid; cave[i] = 0;
+        if (!rv && d === 0 && fam.pondTop && h <= -2) type[i] = MAT[fam.pondTop]; // a frozen skin on deeper ponds
       }
+      if (!rv && fam.pondBed) { const [x, y, z] = facePos(f, u, v, h); const i = idx(x, y, z); if (type[i] !== MAT.core && type[i] !== 0) type[i] = MAT[fam.pondBed]; }
     }
     // Hills and mountains: soil over stone, with a top layer. High peaks get a cap.
     for (let u = 0; u < P; u++) for (let v = 0; v < P; v++) {
@@ -301,7 +303,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
       const i = idx(x, y, z);
       if (isDiggable(type[i]) && !MATERIALS[type[i]].liquid && struct[i] < 0 && !chests.some((k) => k.cell === i)) cell = i;
     }
-    if (cell >= 0) chests.push({ cell, scenario: CHESTS.scenarios[rng.weighted(scen)].id, opened: false });
+    if (cell >= 0) chests.push({ cell, scenario: CHESTS.scenarios[rng.weighted(scen)].id, opened: false, found: false });
   }
 
   // 6. Hit points. hp is the remaining scaled hit points of each block.
@@ -419,7 +421,7 @@ export function snapshotWorld(w) {
     orig: rle(w.orig ? w.orig.type : w.type), cave: rle(w.cave), struct: rle(struct8),
     heights: w.heights.map((h) => toB64(new Uint8Array(h.buffer.slice(0)))),
     structures: w.structures.map((s) => ({ ...s, cells: undefined, damaged: !!s.damaged })),
-    chests: w.chests.map((c) => ({ cell: c.cell, scenario: c.scenario, opened: !!c.opened })),
+    chests: w.chests.map((c) => ({ cell: c.cell, scenario: c.scenario, opened: !!c.opened, found: !!c.found })),
   };
 }
 
@@ -441,5 +443,27 @@ export function worldFromSnapshot(snap, seed) {
   }
   const heights = (snap.heights || []).map((b) => new Int8Array(fromB64(b).buffer));
   return { seed, worldNumber: snap.worldNumber, biomeId: snap.biomeId, family: snap.family, P: snap.P, m: snap.m, G, N, type, hp, cave, struct,
-    reach: new Uint8Array(N), structures, chests: (snap.chests || []).map((c) => ({ ...c })), totalHp, blockCount, scale: snap.scale, heights };
+    reach: new Uint8Array(N), structures, chests: (snap.chests || []).map((c) => ({ ...c, found: !!c.found })), totalHp, blockCount, scale: snap.scale, heights };
+}
+
+// ---------- Structure effects (chimney smoke) ----------
+
+// The chimney of a home: its highest roof cell along the face normal (ties: the largest
+// cell index). Independent of the order of s.cells, which differs after a snapshot load.
+export function chimneyCell(w, s) {
+  if (!s || s.kind !== 'home' || !s.cells.length) return -1;
+  const F = FACES[s.face], G = w.G;
+  let best = -1, bh = -Infinity;
+  for (const i of s.cells) {
+    const c = [i % G, ((i / G) | 0) % G, (i / (G * G)) | 0];
+    const h = c[F.axis] * F.sign;
+    if (h > bh || (h === bh && i > best)) { bh = h; best = i; }
+  }
+  return best;
+}
+// A home smokes until its first block breaks (s.damaged, set by the sim and saved as
+// structDamaged). A damaged structure has no smoke and no other per-structure effect.
+export function structureLive(w, s) {
+  const c = chimneyCell(w, s);
+  return c >= 0 && !s.damaged && w.type[c] !== 0;
 }

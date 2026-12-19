@@ -251,7 +251,7 @@ await t('saves: reload keeps world, wallet and crew', async () => {
 });
 await t('offline: time away digs with the same rules, stops at the world end', async () => {
   // The same catch-up path that runs when the page comes back from the background.
-  const r0 = await K(page, () => { const k = window.__kyoob, s = k.state; s.meta.lastSeen = Date.now() - 900000; const d = s.level.dealt; k.catchUp(); return { before: d, after: s.level.dealt, units: s.level.units.length }; });
+  const r0 = await K(page, async () => { const k = window.__kyoob, s = k.state; s.meta.lastSeen = Date.now() - 900000; const d = s.level.dealt; await k.catchUp(); return { before: d, after: s.level.dealt, units: s.level.units.length }; });
   assert(r0.units > 0 && r0.after > r0.before + 100, JSON.stringify(r0));
   const r = await K(page, () => { const k = window.__kyoob, s = k.state; k.S.devDigTo(s, 0.899); s.persist.shards = 1e9; for (let i = 0; i < 9; i++) k.S.placeCrew(s, 0, k.life.surfaceSpot()); k.S.catchUp(s, 1e7, {}); return { end: s.level.endOffered, p: k.S.progress(s) }; });
   assert(r.end && r.p < 0.92, JSON.stringify(r));
@@ -377,7 +377,7 @@ await t('guard: tapping it saves the crew and gives 2 treasures', async () => {
   const base = await K(page, () => ({ guards: window.__kyoob.state.persist.stats.guards, lost: window.__kyoob.state.persist.stats.crewLost }));
   await K(page, () => window.__kyoob.pauseRender(true)); // a software GPU is 3x too slow for real-time taps
   await K(page, () => { const k = window.__kyoob, s = k.state; s.persist.shards = 1e6; for (let i = 0; i < 4; i++) k.S.placeCrew(s, 0, k.life.surfaceSpot()); for (const x of s._w.chests) x.scenario = 'potion'; const c = s._w.chests.find((x) => !x.opened);
-    if (!c) throw new Error('no chest'); c.scenario = 'guarded'; k.S.devBreak(s, c.cell); k.drain(); });
+    if (!c) throw new Error('no chest'); c.scenario = 'guarded'; k.S.devBreak(s, c.cell); k.drain(); const r = k.S.openChestAt(s, s._w.chests.indexOf(c)); if (!r.ok) throw new Error('open failed: ' + r.reason); k.drain(); }); // a broken block only reveals the chest; the player's tap opens it
   for (let i = 0; i < 20; i++) {
     await K(page, () => { const k = window.__kyoob, g = k.state.level.guard; if (!g) return; const h = k.state._w.G / 2; const v = new k.renderer.planet.position.constructor(g.x - h, g.y - h, g.z - h).applyQuaternion(k.renderer.rot).normalize(); const q = new k.renderer.rot.constructor().setFromUnitVectors(v, new v.constructor(0, 0, 1)); k.renderer.rot.premultiply(q); k.renderer.planet.quaternion.copy(k.renderer.rot); k.renderer.planet.updateMatrixWorld(); k.life.update(0.01, {}); });
     await K(page, () => window.__kyoob.life.update(0.001, {}));

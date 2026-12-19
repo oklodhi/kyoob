@@ -1,9 +1,18 @@
 // Kyoob: the interface. Plain DOM over the canvas. Short words, few panels.
 import { Ticker } from './fly.js';
 import * as S from './sim.js';
+import * as C from './content.js';
 import { CREW, TOOLS, POTIONS, RARITY, VARIANTS, RARE_EVENTS, ECONOMY, GAME } from './content.js';
-import { COMPANIONS, MATERIALS, BIOMES, CREW_QUIRKS, KEEPSAKES } from './data.js';
-import { badge, achievementIcon, crewIcon, companionIcon, blockIcon, SHARD_SVG, GEM_SVG, BLOCK_SVG, GEAR_SVG } from './art.js';
+import { COMPANIONS, MATERIALS, BIOMES, CREW_QUIRKS, KEEPSAKES, FAMILIES } from './data.js';
+import * as Art from './art.js';
+import { SHARD_SVG, GEM_SVG, BLOCK_SVG, GEAR_SVG } from './art.js';
+
+// Icons are cached by their arguments. art.js gives each SVG a fresh gradient id, so without
+// the cache every sheet redraw (every 500 ms) made new HTML and re-patched hundreds of icons.
+const iconCache = new Map();
+const cached = (fn, name) => (...a) => { const k = name + JSON.stringify(a); let v = iconCache.get(k); if (v === undefined) { v = fn(...a); iconCache.set(k, v); } return v; };
+const badge = cached(Art.badge, 'b'), achievementIcon = cached(Art.achievementIcon, 'a'), crewIcon = cached(Art.crewIcon, 'c');
+const companionIcon = cached(Art.companionIcon, 'p'), blockIcon = cached(Art.blockIcon, 'k');
 
 export const full = (n) => Math.floor(n).toLocaleString('en-US');
 export const fmt = (n) => {
@@ -12,12 +21,45 @@ export const fmt = (n) => {
   const u = ['K', 'M', 'B', 'T', 'Qa', 'Qi'];
   let i = -1;
   while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
-  return (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2)).replace(/\.?0+$/, '') + u[i];
+  // Only trailing zeros after a decimal point go ("1.50K" -> "1.5K"); "500K" stays "500K".
+  const t = n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2);
+  return (t.includes('.') ? t.replace(/\.?0+$/, '') : t) + u[i];
 };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
 const CLASS_NAMES = ['Shovel', 'Pick', 'Axe'];
 const VARIANT_DOT = ['#d8d0c8', '#8a7a6a', '#a8d8ff', '#ff9a5a', '#ffd45a', '#6a5a8a'];
+// UI timing. Local numbers (not game balance): how long the chest reward card stays.
+const REWARD_CARD_MS = 2600;
+const BANNER_MS = 1800; // the new world banner
+// Toasts on screen at once, and how many important ones wait (in ambient mode or when full).
+const TOAST_MAX = 4, TOAST_QUEUE_MAX = 6, TOAST_MS = 2800, TOAST_GAP_MS = 650;
+// Companion buffs: the cap per type in percent, from content.js BUFFS (fallback 50).
+const BUFF_CAP_PCT = C.BUFFS && C.BUFFS.capPerType ? Math.round(C.BUFFS.capPerType * 100) : 50;
+const BUFF_NAME = C.BUFFS && C.BUFFS.names ? Object.fromEntries(Object.entries(C.BUFFS.names).map(([k, v]) => [k, v.toLowerCase()])) : { hitSpeed: 'hit speed', hitPower: 'hit power', shards: 'shard gain' };
+// A companion's buff as { type, pct }. data.js may hold { type, pct } or [type, pct].
+const buffOf = (c) => { const b = c && c.buff; if (!b) return null; return Array.isArray(b) ? { type: b[0], pct: b[1] } : b; };
+const buffText = (b) => b ? `+${b.pct}% ${BUFF_NAME[b.type] || b.type}` : '';
+// What each potion does, in a few words. content.js POTIONS.kinds[i].desc wins when present.
+const POTION_DESC = { haste: 'crew hits faster', might: 'crew hits harder', fortune: 'more shards', zoom: 'crew run faster' };
+const POTION_COLOR = { haste: '#ffb02a', might: '#e8463c', fortune: '#b07aff', zoom: '#3ac8e8' };
+const potionDesc = (k) => (k && k.desc) || POTION_DESC[k && k.id] || '';
+const lowFirst = (t) => t ? t.charAt(0).toLowerCase() + t.slice(1) : t;
+// A small potion bottle in one color.
+const potionSVG = (c = '#ff6fa8', size = 16) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true"><rect x="9" y="2" width="6" height="3" rx="1" fill="#c8883a"/><path d="M10 5h4v4l4.5 6.5A4.5 4.5 0 0 1 14.8 22H9.2a4.5 4.5 0 0 1-3.7-6.5L10 9Z" fill="#ffffff" fill-opacity="0.85"/><path d="M6.4 15h11.2l.3.5A3.6 3.6 0 0 1 14.8 21H9.2a3.6 3.6 0 0 1-3.1-5.5Z" fill="${c}"/><circle cx="10.5" cy="17.5" r="1.1" fill="#fff" fill-opacity="0.8"/></svg>`;
+// iOS share icon (a box with an arrow up) and the Add to Home Screen icon (a box with a plus).
+const SHARE_SVG = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#2f7bf6" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 8.5H7a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-8.5a2 2 0 0 0-2-2h-1.5"/><path d="M12 14V3M8.5 6.5 12 3l3.5 3.5"/></svg>`;
+const ADDHOME_SVG = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M12 8v8M8 12h8"/></svg>`;
+
+// iPhone or iPad in a browser tab, not the home screen app. ?install=1 forces it for tests.
+export function wantsInstallPrompt() {
+  try { if (new URLSearchParams(location.search).get('install') === '1') return true; } catch { /* no location */ }
+  const ua = navigator.userAgent || '';
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const app = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches;
+  const otherBrowser = /CriOS|FxiOS|EdgiOS|OPiOS|GSA\//.test(ua);
+  return ios && !otherBrowser && !app;
+}
 
 export class UI {
   constructor(root, h) {
@@ -44,18 +86,23 @@ export class UI {
       <div id="effects"></div>
       <div id="placing" class="glass" hidden><span id="placeText"></span><button id="placeCancel">Done</button></div>
       <nav id="dock" class="glass">
-        <div class="dprog" aria-label="World progress"><i><b id="dBar"></b></i><span id="dPct">0%</span></div>
+        <div class="dprog" aria-label="World progress"><i><b id="dBar"></b><u style="left:${GAME.gate * 100}%"></u></i><span id="dPct">0%</span></div>
         <button id="dCrew">${badge('crew', '#4a8ef0', 26)}<span>Crew</span></button>
+        <button id="dTools">${badge('pick', '#8f949c', 26, { tier: 2 })}<span>Tools</span></button>
         <button id="dNext" class="locked" aria-disabled="true">${badge('globe', '#8a7aff', 26)}<span>Next world</span></button>
         <button id="dDisc">${badge('spark', '#ffb02a', 26)}<span>Discovery</span></button>
       </nav>
       <section id="sheet" class="glass" hidden role="dialog" aria-modal="false"><header><h2 id="sheetTitle"></h2><button class="close" id="sheetClose" aria-label="Close">✕</button></header><div class="body" id="sheetBody"></div></section>
       <div id="modal" hidden><div class="box glass" id="modalBox"></div></div>
-      <div id="ambient" hidden><div class="vignette"></div><div class="clockwrap" id="aClockWrap"><div class="clock" id="aClock"></div><div class="date" id="aDate"></div></div><div class="bar"><i id="aBar"></i></div><div class="aworld" id="aWorld"></div></div>`);
+      <div id="hint" class="glass" hidden>${matchMedia('(pointer: fine)').matches && !matchMedia('(pointer: coarse)').matches ? 'Click' : 'Tap'} blocks to dig. Open Crew to add helpers.</div>
+      <div id="banner" hidden aria-live="polite"></div>
+      <div id="reward" class="glass" hidden role="status" aria-live="polite"></div>
+      <div id="ambient" hidden><div class="vignette"></div><div class="clockwrap" id="aClockWrap"><div class="clock" id="aClock"></div><div class="date" id="aDate"></div></div><div class="afoot"><div class="bar"><i id="aBar"></i></div><div class="aworld" id="aWorld"></div></div></div>`);
     const $ = (id) => document.getElementById(id);
     this.$ = $;
     $('gear').onclick = () => this.toggleSheet('settings');
     $('dCrew').onclick = () => this.toggleSheet('crew');
+    $('dTools').onclick = () => this.toggleSheet('tools');
     $('dDisc').onclick = () => this.toggleSheet('disc');
     $('dNext').onclick = (e) => {
       if (this.state && this.state.level.endOffered) this.showWorldEnd();
@@ -65,11 +112,22 @@ export class UI {
     $('placeCancel').onclick = () => this.h.cancelPlace();
     // Each counter shows at most 3 digits. A tap shows what it is and the full number.
     const value = { cBlocks: () => this.state.persist.stats.blocks, cShards: () => this.state.persist.shards, cGems: () => this.state.persist.gems };
-    for (const id of ['cBlocks', 'cShards', 'cGems']) $(id).onclick = (e) => { this.h.press(); this.bubble(e.currentTarget, `${e.currentTarget.dataset.what} · ${full(value[id]())}`); };
+    for (const id of ['cBlocks', 'cShards', 'cGems']) {
+      $(id).onclick = (e) => { this.h.press(); this.bubble(e.currentTarget, `${e.currentTarget.dataset.what} · ${full(value[id]())}`); };
+      // Mouse: the same bubble on hover, without a sound.
+      $(id).addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse' && this.state) this.bubble(e.currentTarget, `${e.currentTarget.dataset.what} · ${full(value[id]())}`); });
+      $(id).addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') document.querySelectorAll('.bubble').forEach((b) => b.remove()); });
+    }
     // Every button press gets a sound. The CSS gives each a press animation.
     document.body.addEventListener('pointerdown', (e) => { if (e.target.closest('button') && !e.target.closest('#sheetBody,#modalBox')) this.h.press(); }, true);
     $('sheetBody').addEventListener('click', (e) => this.onSheetClick(e));
     $('modalBox').addEventListener('click', (e) => this.onModalClick(e));
+    // The install prompt also closes with a tap outside its box.
+    $('modal').addEventListener('click', (e) => { if (e.target.id === 'modal' && this.modalKind === 'install') this.hideModal(); });
+    $('reward').addEventListener('click', () => this.nextReward());
+    // First-launch hint: the first tap anywhere puts it away for good (persist.hintShown).
+    document.addEventListener('pointerdown', () => { if (!this.$('hint').hidden) this.hideHint(); }, true);
+    this.rewards = [];
   }
 
   bubble(anchor, text) {
@@ -84,26 +142,77 @@ export class UI {
     setTimeout(() => b.remove(), 1800);
   }
 
-  toast(title, sub = '', icon = '') {
+  // A short note at the top. opts.important: never pushed out; waits while ambient mode is on.
+  // Toasts that arrive together are spaced out; a burst of more than 3 ends in one "more" note.
+  toast(title, sub = '', icon = '', opts = {}) {
+    if (document.body.classList.contains('ambient')) return this.showToast(title, sub, icon, opts); // kept or dropped there
+    const now = performance.now();
+    this.burst = this.burst || [];
+    if (this.burstTimer || now - (this.lastToastAt || 0) < TOAST_GAP_MS) {
+      if (this.burst.length < 2 || (opts && opts.important)) this.burst.push([title, sub, icon, opts]);
+      else this.burstMore = (this.burstMore || 0) + 1;
+      if (!this.burstTimer) this.burstTimer = setTimeout(() => this.drainBurst(), TOAST_GAP_MS);
+      return;
+    }
+    this.lastToastAt = now;
+    this.showToast(title, sub, icon, opts);
+  }
+  drainBurst() {
+    this.burstTimer = null;
+    const next = this.burst.shift();
+    if (next) { this.lastToastAt = performance.now(); this.showToast(...next); }
+    else if (this.burstMore) { const n = this.burstMore; this.burstMore = 0; this.lastToastAt = performance.now(); this.showToast(n > 9 ? 'And more' : `And ${n} more`, 'See Discovery'); }
+    if (this.burst.length || this.burstMore) this.burstTimer = setTimeout(() => this.drainBurst(), TOAST_GAP_MS);
+  }
+  showToast(title, sub = '', icon = '', opts = {}) {
+    const important = !!(opts && opts.important);
     const box = this.$('toasts');
     const key = title + sub;
     if ([...box.children].some((c) => c.dataset.key === key)) return; // no repeats on screen
-    while (box.children.length >= 3) box.firstChild.remove();
-    const t = el('div', 'toast glass', `${icon}<div>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`);
+    this.toastQ = this.toastQ || [];
+    if (document.body.classList.contains('ambient')) {
+      // Hidden now: keep the important ones for when the player is back.
+      if (important && !this.toastQ.some((q) => q.key === key)) { this.toastQ.push({ title, sub, icon, key }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); }
+      return;
+    }
+    if (box.children.length >= TOAST_MAX) {
+      const plain = [...box.children].find((c) => !c.dataset.imp);
+      if (plain) plain.remove();
+      else if (important) { this.toastQ.push({ title, sub, icon, key }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); return; }
+      else return;
+    }
+    const t = el('div', `toast glass${important ? ' imp' : ''}`, `${icon}<div>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`);
     t.dataset.key = key;
+    if (important) t.dataset.imp = '1';
     box.appendChild(t);
-    setTimeout(() => { t.classList.add('out'); setTimeout(() => t.remove(), 320); }, 2800);
+    setTimeout(() => { t.classList.add('out'); setTimeout(() => { t.remove(); this.flushToasts(); }, 320); }, important ? TOAST_MS + 800 : TOAST_MS);
+  }
+  // Show waiting important toasts, one at a time.
+  flushToasts() {
+    if (!this.toastQ || !this.toastQ.length || document.body.classList.contains('ambient')) return;
+    if (this.$('toasts').children.length >= TOAST_MAX) return;
+    const q = this.toastQ.shift();
+    this.showToast(q.title, q.sub, q.icon, { important: true });
+    if (this.toastQ.length) setTimeout(() => this.flushToasts(), 450);
   }
 
   // ---------- HUD ----------
   update(state) {
     this.state = state;
+    // A new world: a short banner in the middle. A new run (world 1) or a loaded save shows none.
+    if (this.shownWorld != null && state.world > this.shownWorld && state._w) this.worldBanner(state.world, FAMILIES[state._w.family] && FAMILIES[state._w.family].name);
+    this.shownWorld = state.world;
     const L = state.level, P = state.persist;
     const pr = S.progress(state);
     this.$('aBar').style.width = `${Math.min(100, pr * 100)}%`;
-    // Dock header: progress toward the 90% world gate, shown as 0 to 100%.
-    const gp = Math.min(1, pr / GAME.gate), gt = `${Math.floor(gp * 100)}%`;
-    if (this.$('dPct').textContent !== gt) { this.$('dPct').textContent = gt; this.$('dBar').style.width = `${(gp * 100).toFixed(1)}%`; this.$('dock').classList.toggle('ready', gp >= 1); }
+    // Dock header: the real world progress, the same number as Settings and ambient mode.
+    // The next world opens at the 90% mark; the line glows from there.
+    const gt = this.pctText();
+    if (this.$('dPct').textContent !== gt) { this.$('dPct').textContent = gt; this.$('dBar').style.width = `${Math.min(100, pr * 100).toFixed(1)}%`; this.$('dock').classList.toggle('ready', pr >= GAME.gate); }
+    // Tools: a dot when an upgrade can be bought now.
+    const canTool = this.toolAffordable(state);
+    const dt = this.$('dTools');
+    if (dt.dataset.can !== String(canTool)) { dt.dataset.can = String(canTool); dt.querySelector('.dockdot')?.remove(); if (canTool) dt.insertAdjacentHTML('beforeend', '<i class="dockdot dot" aria-label="Upgrade ready"></i>'); }
     this.$('cShards').lastChild.textContent = fmt(P.shards);
     this.$('cGems').lastChild.textContent = fmt(P.gems);
     this.$('cBlocks').lastChild.textContent = fmt(P.stats.blocks);
@@ -112,18 +221,39 @@ export class UI {
     this.tick.b.set(P.stats.blocks); this.tick.g.set(P.gems); this.tick.s.set(P.shards);
     const c = this.counts(state), total = c.ach + c.comp + c.blocks;
     const dd = this.$('dDisc');
-    if (dd.dataset.n !== String(total)) { dd.dataset.n = String(total); dd.querySelector('.dockdot')?.remove(); if (total) dd.insertAdjacentHTML('beforeend', `<i class="dockdot">${total > 99 ? '99+' : total}</i>`); }
+    if (dd.dataset.n !== String(total)) { dd.dataset.n = String(total); dd.querySelector('.dockdot')?.remove(); if (total) dd.insertAdjacentHTML('beforeend', `<i class="dockdot">${total > 9 ? '9+' : total}</i>`); }
     const ready = L.endOffered;
     const nx = this.$('dNext');
     if (nx.classList.contains('next') !== ready) { nx.classList.toggle('next', ready); nx.classList.toggle('locked', !ready); nx.setAttribute('aria-disabled', String(!ready)); }
     const fx = this.$('effects');
+    // Potion pills: icon, name, what it does, seconds left. "Haste · crew hits faster · 12s"
     const html = L.potions.map((p) => {
-      const k = POTIONS.kinds.find((x) => x.id === p.kind);
-      return `<div class="pill glass">${esc(k.name)} ${Math.ceil(p.left)}s</div>`;
+      const k = POTIONS.kinds.find((x) => x.id === p.kind) || { id: p.kind, name: cap(String(p.kind)) };
+      const d = potionDesc(k);
+      return `<div class="pill glass" data-k="${esc(k.id)}">${potionSVG(POTION_COLOR[k.id])}<b>${esc(k.name)}</b>${d ? `<span>· ${esc(lowFirst(d))}</span>` : ''}<em>· ${Math.ceil(p.left)}s</em></div>`;
     }).join('');
     if (this.lastFx !== html) { morph(fx, html); this.lastFx = html; }
     if (this.sheet && performance.now() - (this.lastSheetDraw || 0) > 500) this.renderSheet();
+    // First-launch hint, once per save. A save that has dug already never shows it.
+    if (!P.hintShown) {
+      if (P.stats.taps > 0) P.hintShown = 1;
+      else if (this.$('hint').hidden && this.$('modal').hidden && !document.body.classList.contains('ambient')) this.$('hint').hidden = false;
+    }
+    // Install prompt: once per page load, after the first frame, not in ambient mode.
+    if (!this.installChecked && !document.body.classList.contains('ambient') && this.$('modal').hidden) {
+      this.installChecked = true;
+      if (wantsInstallPrompt()) requestAnimationFrame(() => this.showInstall());
+    }
   }
+
+  worldBanner(n, name = '') {
+    const b = this.$('banner');
+    b.innerHTML = `<b>World ${n}</b>${name ? `<span>${esc(name)}</span>` : ''}`;
+    b.hidden = false; b.classList.remove('show'); void b.offsetWidth; b.classList.add('show');
+    clearTimeout(this.bannerTimer);
+    this.bannerTimer = setTimeout(() => { b.hidden = true; }, BANNER_MS);
+  }
+  hideHint() { this.$('hint').hidden = true; if (this.state) this.state.persist.hintShown = 1; }
 
   pctText() { const p = S.progress(this.state) * 100; return `${p.toFixed(p < 10 ? 1 : 0)}%`; }
 
@@ -135,10 +265,13 @@ export class UI {
   // ---------- Sheets ----------
   toggleSheet(name) { if (this.sheet === name) this.closeSheet(); else this.openSheet(name); }
   openSheet(name) {
+    if (this.sheet !== name) { this.freshView = null; this.fresh = null; }
     this.sheet = name;
     this.lastHTML = null;
     this.$('sheet').hidden = false;
+    document.body.classList.add('sheet-open');
     this.$('dCrew').classList.toggle('on', name === 'crew');
+    this.$('dTools').classList.toggle('on', name === 'tools');
     this.$('dDisc').classList.toggle('on', name === 'disc');
     this.renderSheet();
     this.h.sheetChanged(true);
@@ -146,8 +279,11 @@ export class UI {
   closeSheet() {
     if (!this.sheet) return;
     this.sheet = null;
+    this.freshView = null; this.fresh = null; // the dots of this view are cleared
     this.$('sheet').hidden = true;
+    document.body.classList.remove('sheet-open');
     this.$('dCrew').classList.remove('on');
+    this.$('dTools').classList.remove('on');
     this.$('dDisc').classList.remove('on');
     this.h.sheetChanged(false);
   }
@@ -161,6 +297,7 @@ export class UI {
     const scroll = body.scrollTop;
     let title = '', html = '';
     if (this.sheet === 'crew') { title = 'Crew'; html = this.crewHTML(s); }
+    if (this.sheet === 'tools') { title = 'Tools'; html = this.toolsHTML(s); }
     if (this.sheet === 'disc') { title = 'Discovery'; html = this.discHTML(s); }
     if (this.sheet === 'settings') { title = 'Settings'; html = this.settingsHTML(s); }
     this.$('sheetTitle').textContent = title;
@@ -178,37 +315,89 @@ export class UI {
       const btn = `<button class="btn" data-act="place" data-k="${k}" ${P.shards < cost ? 'disabled' : ''}>${SHARD_SVG}${fmt(cost)}</button>`;
       h += `<div class="row"><div class="ic model">${this.model(() => this.h.icons.crew(k), crewIcon(k, 44))}</div><div class="tx"><b>${esc(c.name)}</b><span>${sub}</span></div>${btn}</div>`;
     });
-    // One tool set for you and the whole crew. It resets at each new world.
-    h += `<h3>Tools · you and your crew · this world</h3>`;
-    const max = TOOLS.maxTier(s._w.family);
-    TOOLS.classes.forEach((cls, ci) => {
-      const t = L.tools[ci], next = t + 1, cost = TOOLS.cost(next);
-      const name = `${TOOLS.tierNames[t]} ${CLASS_NAMES[ci]}`;
-      const btn = next > max ? '<button class="btn soft" disabled>Best here</button>'
-        : `<button class="btn gem" data-act="tool" data-c="${ci}" ${P.gems < cost ? 'disabled' : ''}>${GEM_SVG}${fmt(cost)}</button>`;
-      h += `<div class="row"><div class="ic">${badge(['shovel', 'pick', 'axe'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40, { tier: t })}</div><div class="tx"><b>${esc(name)}</b><span>×${TOOLS.mult[t]} on ${cls === 'shovel' ? 'soil and sand' : cls === 'pick' ? 'stone and ore' : 'wood and plants'}</span></div>${btn}</div>`;
-    });
     return h;
   }
 
-  // New-item counts for the Discovery badges.
-  counts(s) {
-    const P = s.persist, seen = P.seen || {};
-    const comp = Object.keys(P.discovered).length + (P.special.pair ? 1 : 0);
-    const blocks = Object.keys(P.blocksFound).length;
-    return { ach: S.unclaimed(s), comp: Math.max(0, comp - (seen.comp || 0)), blocks: Math.max(0, blocks - (seen.blocks || 0)), compN: comp, blocksN: blocks };
+  // Tools: one set for you and the whole crew, bought with gems, reset at each new world.
+  toolsHTML(s) {
+    const L = s.level, P = s.persist;
+    const max = TOOLS.maxTier(s._w.family);
+    let h = '<p class="lead">For you and your crew. Resets each world.</p>';
+    TOOLS.classes.forEach((cls, ci) => {
+      const t = L.tools[ci], next = t + 1, cost = S.toolCost(s, ci);
+      const name = `${TOOLS.tierNames[t]} ${CLASS_NAMES[ci]}`;
+      const what = cls === 'shovel' ? 'soil and sand' : cls === 'pick' ? 'stone and ore' : 'wood and plants';
+      const top = next > max;
+      const nextLine = top ? 'Best tool for this world' : `Next: ${esc(TOOLS.tierNames[next])} ${CLASS_NAMES[ci]} ×${TOOLS.mult[next]}`;
+      const btn = top ? '<button class="btn soft" disabled>Best here</button>'
+        : `<button class="btn gem" data-act="tool" data-c="${ci}" ${P.gems < cost ? 'disabled' : ''}>Upgrade ${GEM_SVG}${fmt(cost)}</button>`;
+      h += `<div class="row tool" data-tool="${ci}"><div class="ic">${badge(['shovel', 'pick', 'axe'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40, { tier: t })}</div><div class="tx"><b>${esc(name)} <em>×${TOOLS.mult[t]}</em></b><span>Yours · on ${what}</span><span class="next">${nextLine}</span></div>${btn}</div>`;
+    });
+    return h;
   }
-  markSeen(s, tab) {
-    const P = s.persist, c = this.counts(s);
-    P.seen = P.seen || {};
-    if (tab === 'comp') P.seen.comp = c.compN;
-    if (tab === 'blocks') P.seen.blocks = c.blocksN;
+  toolAffordable(s) {
+    if (!s._w) return false;
+    const max = TOOLS.maxTier(s._w.family);
+    return TOOLS.classes.some((c, ci) => s.level.tools[ci] + 1 <= max && s.persist.gems >= S.toolCost(s, ci));
   }
 
+  // Companion buffs now on this planet, per type, in whole percent, plus which types are at the cap.
+  // sim's companionBuffs gives fractions (0.12 = +12%).
+  buffTotals(s) {
+    const t = { hitSpeed: 0, hitPower: 0, shards: 0, capped: {} };
+    if (typeof S.companionBuffs === 'function') {
+      try {
+        const b = S.companionBuffs(s);
+        for (const k of Object.keys(BUFF_NAME)) { t[k] = Math.round((b[k] || 0) * 100); t.capped[k] = !!(b.capped ? b.capped[k] : t[k] >= BUFF_CAP_PCT); }
+        return t;
+      } catch { /* fall back below */ }
+    }
+    for (const k of Object.keys(s.level.deployed || {})) { const b = buffOf(COMPANIONS[k]); if (b && b.type in BUFF_NAME) t[b.type] = Math.min(BUFF_CAP_PCT, t[b.type] + b.pct); }
+    for (const k of Object.keys(BUFF_NAME)) t.capped[k] = t[k] >= BUFF_CAP_PCT;
+    return t;
+  }
+
+  // ---------- New marks ----------
+  // Every found thing has a key. Companions: "species:variant" and "pair". Blocks: the material name.
+  itemKeys(s) {
+    const P = s.persist, comp = [], blocks = Object.keys(P.blocksFound);
+    for (const [i, mask] of Object.entries(P.discovered)) VARIANTS.forEach((v, k) => { if (mask & (1 << k)) comp.push(`${i}:${k}`); });
+    if (P.special.pair) comp.push('pair');
+    return { comp, blocks };
+  }
+  // The seen keys live in the save. An old save without them starts with all found things seen.
+  seenItems(s) {
+    const P = s.persist;
+    if (!P.seenItems || typeof P.seenItems !== 'object') {
+      const k = this.itemKeys(s), all = (a) => Object.fromEntries(a.map((x) => [x, 1]));
+      P.seenItems = { comp: all(k.comp), blocks: all(k.blocks) };
+    }
+    P.seenItems.comp = P.seenItems.comp || {};
+    P.seenItems.blocks = P.seenItems.blocks || {};
+    return P.seenItems;
+  }
+  // New-item counts for the Discovery badges: found things not seen in their list yet.
+  counts(s) {
+    const seen = this.seenItems(s), k = this.itemKeys(s);
+    const comp = k.comp.filter((x) => !seen.comp[x]).length, blocks = k.blocks.filter((x) => !seen.blocks[x]).length;
+    return { ach: S.unclaimed(s), comp, blocks, compN: k.comp.length, blocksN: k.blocks.length };
+  }
+  // The list for `tab` is on screen: its unseen things get a red dot for this view and count as seen.
+  markSeen(s, tab) {
+    if (tab !== 'comp' && tab !== 'blocks') return;
+    const seen = this.seenItems(s)[tab], view = `disc:${tab}`;
+    if (this.freshView !== view) { this.freshView = view; this.fresh = new Set(); }
+    for (const x of this.itemKeys(s)[tab]) if (!seen[x]) { seen[x] = 1; this.fresh.add(x); }
+    const P = s.persist, c = this.itemKeys(s);
+    P.seen = P.seen || {}; // the old count fields stay in step for older builds
+    P.seen.comp = c.comp.length; P.seen.blocks = c.blocks.length;
+  }
+  isFresh(key) { return !!(this.fresh && this.fresh.has(key)); }
+
   discHTML(s) {
-    if (this.tab !== 'ach') this.markSeen(s, this.tab);
+    if (this.tab !== 'ach') this.markSeen(s, this.tab); else this.freshView = null;
     const n = this.counts(s);
-    const tab = (k, label, c) => `<button data-act="tab" data-k="${k}" class="${this.tab === k ? 'on' : ''}">${label}${c ? `<i class="tabdot">${c > 99 ? '99+' : c}</i>` : ''}</button>`;
+    const tab = (k, label, c) => `<button data-act="tab" data-k="${k}" class="${this.tab === k ? 'on' : ''}">${label}${c ? `<i class="tabdot">${c > 9 ? '9+' : c}</i>` : ''}</button>`;
     let h = `<div class="tabs">${tab('ach', 'Achievements', n.ach)}${tab('comp', 'Companions', n.comp)}${tab('blocks', 'Blocks', n.blocks)}</div>`;
     return h + (this.tab === 'ach' ? this.achHTML(s) : this.tab === 'comp' ? this.compHTML(s) : this.blocksHTML(s));
   }
@@ -234,11 +423,14 @@ export class UI {
     const known = COMPANIONS.map((c, i) => i).filter((i) => P.discovered[i]);
     known.sort((a, b) => ((P.discoveredAt[a] || 0) - (P.discoveredAt[b] || 0)) || COMPANIONS[a].name.localeCompare(COMPANIONS[b].name));
     const unknown = COMPANIONS.map((c, i) => i).filter((i) => !P.discovered[i]).sort((a, b) => COMPANIONS[a].name.localeCompare(COMPANIONS[b].name));
-    let h = `<h3>${known.length + (P.special.pair ? 1 : 0)} of ${COMPANIONS.length + 1} found</h3><div class="grid">`;
+    let h = `<h3>${known.length + (P.special.pair ? 1 : 0)} of ${COMPANIONS.length + 1} found</h3>`;
+    // What the companions on this planet give the whole crew.
+    const tot = this.buffTotals(s), parts = Object.keys(BUFF_NAME).filter((k) => tot[k]).map((k) => `<b>+${tot[k]}%</b> ${BUFF_NAME[k]}${tot.capped[k] ? ' (max)' : ''}`);
+    h += `<div class="buffs">${parts.length ? `Crew now: ${parts.join(' · ')}` : 'Bring a friend to the planet: each one helps your crew.'}</div><div class="grid">`;
     if (P.special.pair) {
       const pairBtn = L.pair && !L.pair.homeless ? '<button class="btn soft" disabled>On planet</button>'
         : `<button class="btn" data-act="pair" ${P.gems < ECONOMY.pairDeploy ? 'disabled' : ''}>Bring ${GEM_SVG}${ECONOMY.pairDeploy}</button>`;
-      h += `<div class="card special"><div class="model big pair">${this.model(() => this.h.icons.crew(0), '', 52)}${this.model(() => this.h.icons.crew(0, true), '', 52)}</div><b>Kuchu Puchu</b><span class="rar">One pair per planet</span>${pairBtn}</div>`;
+      h += `<div class="card special${this.isFresh('pair') ? ' new' : ''}">${this.isFresh('pair') ? '<i class="newdot" aria-label="New"></i>' : ''}<div class="model big pair">${this.model(() => this.h.icons.crew(0), '', 52)}${this.model(() => this.h.icons.crew(0, true), '', 52)}</div><b>Kuchu Puchu</b><span class="rar">One pair per planet</span>${C.BUFFS && C.BUFFS.pair ? `<span class="buff">${buffText({ type: C.BUFFS.pair[0], pct: C.BUFFS.pair[1] })}</span>` : ''}${pairBtn}</div>`;
     }
     for (const i of known) {
       const c = COMPANIONS[i], mask = P.discovered[i];
@@ -247,13 +439,17 @@ export class UI {
       // Looks: a small model of each look. Found looks in color, the rest as shadows.
       const looks = VARIANTS.map((v, k) => {
         const got = mask & (1 << k);
-        return `<span class="look ${got ? '' : 'off'}" title="${got ? v : '?'}">${this.model(() => this.h.icons.companion(i, got ? k : first), '', 26)}</span>`;
+        return `<span class="look ${got ? '' : 'off'}${this.isFresh(`${i}:${k}`) ? ' new' : ''}" title="${got ? v : '?'}">${this.model(() => this.h.icons.companion(i, got ? k : first), '', 26)}</span>`;
       }).join('');
+      const bf = buffOf(c), capped = bf && tot.capped[bf.type] && !L.deployed[i];
+      const bline = bf ? `<span class="buff ${capped ? 'max' : ''}">${buffText(bf)}${capped ? ' · max reached' : ''}</span>` : '';
+      const bsmall = bf ? `<small>${esc(buffText(bf).split(' ')[0])}</small>` : '';
       let btn;
-      if (!P.unlocked[i]) btn = `<button class="btn gem" data-act="unlock" data-k="${i}" ${P.gems < S.companionUnlockCost(i) ? 'disabled' : ''}>${GEM_SVG}${S.companionUnlockCost(i)}</button>`;
+      if (!P.unlocked[i]) btn = `<button class="btn gem" data-act="unlock" data-k="${i}" ${P.gems < S.companionUnlockCost(i) ? 'disabled' : ''}>Unlock ${GEM_SVG}${S.companionUnlockCost(i)}</button>`;
       else if (L.deployed[i]) btn = '<button class="btn soft" disabled>On planet</button>';
-      else btn = `<button class="btn" data-act="deploy" data-k="${i}" ${P.gems < S.companionDeployCost(i) ? 'disabled' : ''}>Bring ${GEM_SVG}${S.companionDeployCost(i)}</button>`;
-      h += `<div class="card"><div class="model big">${this.model(() => this.h.icons.companion(i, first), companionIcon(i, 56), 64)}</div><b>${esc(c.name)}</b><span class="rar">${RARITY.names[c.rarity]} · ${nLooks} of 6 looks</span><div class="looks">${looks}</div>${btn}</div>`;
+      else btn = `<button class="btn" data-act="deploy" data-k="${i}" ${P.gems < S.companionDeployCost(i) ? 'disabled' : ''}>Bring ${GEM_SVG}${S.companionDeployCost(i)}${bsmall}</button>`;
+      const isNew = VARIANTS.some((v, k) => this.isFresh(`${i}:${k}`));
+      h += `<div class="card${isNew ? ' new' : ''}" data-sp="${i}">${isNew ? '<i class="newdot" aria-label="New"></i>' : ''}<div class="model big">${this.model(() => this.h.icons.companion(i, first), companionIcon(i, 56), 64)}</div><b>${esc(c.name)}</b><span class="rar">${RARITY.names[c.rarity]} · ${nLooks} of 6 looks</span>${bline}<div class="looks">${looks}</div>${btn}</div>`;
     }
     for (const i of unknown) h += `<div class="card unknown"><div class="model big shadow">${this.model(() => this.h.icons.companion(i, 0), '', 64)}</div><b>???</b><span class="rar">${RARITY.names[COMPANIONS[i].rarity]}</span></div>`;
     return h + '</div>';
@@ -266,7 +462,7 @@ export class UI {
     const got = all.filter((m) => P.blocksFound[m.name]).sort((a, b) => (P.blocksFound[a.name] - P.blocksFound[b.name]) || a.name.localeCompare(b.name));
     const rest = all.filter((m) => !P.blocksFound[m.name]).sort((a, b) => a.name.localeCompare(b.name));
     let h = `<h3>${got.length} of ${all.length} collected · break one with a tap</h3><div class="grid blocks">`;
-    for (const m of got) h += `<div class="card">${blockIcon(m.name, 52)}<b>${esc(cap(m.name))}</b></div>`;
+    for (const m of got) h += `<div class="card${this.isFresh(m.name) ? ' new' : ''}" data-b="${esc(m.name)}">${this.isFresh(m.name) ? '<i class="newdot" aria-label="New"></i>' : ''}${blockIcon(m.name, 52)}<b>${esc(cap(m.name))}</b></div>`;
     for (const m of rest) h += `<div class="card unknown">${blockIcon(m.name, 52, true)}<b>???</b></div>`;
     return h + '</div>';
   }
@@ -310,7 +506,10 @@ export class UI {
       [hours < 1 ? `${Math.round(hours * 60)} min` : `${hours.toFixed(1)} h`, 'Time with Kyoob'],
       [`${Object.keys(P.keepsakes).length} / ${KEEPSAKES.length}`, 'Keepsakes'],
     ];
-    return `<div class="stats">${stats.map(([v, l]) => `<div class="stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('')}</div>`;
+    // Keepsakes from world ends, by name.
+    const ks = Object.keys(P.keepsakes).map((k) => KEEPSAKES[k]).filter(Boolean);
+    const keep = `<div class="keeps"><b>Keepsakes</b>${ks.length ? ks.map((n) => `<span class="keep">${badge('trophy', '#e8a03a', 18)}${esc(n)}</span>`).join('') : '<span class="none">None yet. Pick one at a world end.</span>'}</div>`;
+    return `<div class="stats">${stats.map(([v, l]) => `<div class="stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`).join('')}</div>${keep}`;
   }
 
   onSheetClick(e) {
@@ -322,7 +521,7 @@ export class UI {
       case 'place': this.h.placeMode('crew', Number(k)); break;
       case 'tool': this.h.buyTool(Number(b.dataset.c)); this.renderSheet(); break;
       case 'claim': { const r = this.h.claim(k); if (r && r.ok) this.flyGems(b, r.gems); this.renderSheet(); break; }
-      case 'tab': this.tab = k; this.renderSheet(); this.$('sheetBody').scrollTop = 0; break;
+      case 'tab': if (this.tab !== k) { this.freshView = null; this.fresh = null; } this.tab = k; this.renderSheet(); this.$('sheetBody').scrollTop = 0; break;
       case 'unlock': this.h.unlock(Number(k)); this.renderSheet(); break;
       case 'deploy': this.h.placeMode('companion', Number(k)); break;
       case 'pair': this.h.placeMode('pair', 0); break;
@@ -367,7 +566,27 @@ export class UI {
     if (!L.endOffered) return;
     this.closeSheet();
     this.pick = L.rewardTaken ? L.offer.findIndex((r) => r.kind === L.rewardTaken.kind && (r.biome ?? r.type) === (L.rewardTaken.biome ?? L.rewardTaken.type)) : 0;
+    this.modalKind = 'end';
     this.renderModal();
+    this.$('modal').hidden = false;
+    this.$('modal').className = '';
+    this.h.sheetChanged(true);
+  }
+
+  // ---------- Install prompt (iPhone and iPad browser tabs) ----------
+  showInstall() {
+    if (!this.$('modal').hidden && this.modalKind === 'end') return; // the world end prompt comes first
+    this.closeSheet();
+    this.modalKind = 'install';
+    this.$('modal').className = 'install';
+    this.$('modalBox').innerHTML = `<h2>Get the Kyoob app</h2>
+      <p>Add Kyoob to your Home Screen. It opens like an app, full screen, and your saves stay with the app.</p>
+      <ol class="steps">
+        <li><span class="sic">${SHARE_SVG}</span><span>Tap <b>Share</b> in the browser bar</span></li>
+        <li><span class="sic">${ADDHOME_SVG}</span><span>Tap <b>Add to Home Screen</b></span></li>
+      </ol>
+      <p class="fine">The app keeps its own saves, apart from this browser.</p>
+      <div class="actions"><button class="btn soft" data-act="notnow" id="installClose">Not now</button></div>`;
     this.$('modal').hidden = false;
     this.h.sheetChanged(true);
   }
@@ -391,28 +610,73 @@ export class UI {
   onModalClick(e) {
     const b = e.target.closest('[data-act]');
     if (!b) return;
+    if (b.dataset.act === 'notnow') { this.hideModal(); return; }
     if (b.dataset.act === 'pick') { this.pick = Number(b.dataset.k); this.renderModal(); }
     if (b.dataset.act === 'stay') this.hideModal();
     if (b.dataset.act === 'go') { this.h.takeAndGo(this.pick); this.hideModal(); }
   }
-  hideModal() { this.$('modal').hidden = true; this.h.sheetChanged(false); }
+  hideModal() { this.$('modal').hidden = true; this.modalKind = null; this.h.sheetChanged(false); }
+
+  // ---------- Chests ----------
+  // A chest shows in the world when its block breaks. Only the player's tap opens it.
+  chestFound() { this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true }); }
+
+  // What came out of a chest: a small card in the middle that goes away by itself or on a tap.
+  chestReward(ev) {
+    const r = (ev && ev.reward) || {};
+    let icon, title, sub, cls = '';
+    if (r.kind === 'potion') {
+      const k = POTIONS.kinds.find((x) => x.id === r.id) || { id: r.id, name: r.name, desc: r.desc };
+      const d = r.desc || potionDesc(k);
+      icon = `<span class="potion">${potionSVG(POTION_COLOR[r.id], 44)}</span>`;
+      title = `${r.name || k.name || 'Potion'} potion`;
+      sub = `${d ? cap(d) : 'A potion'} · ${Math.round(r.seconds || 0)}s`;
+    } else if (r.kind === 'collectible') {
+      icon = this.model(() => this.h.icons.companion(r.species, r.variant || 0), companionIcon(r.species, 48), 56);
+      const v = VARIANTS[r.variant] && VARIANTS[r.variant] !== 'normal' ? `${cap(VARIANTS[r.variant])} ` : '';
+      title = r.name || `${v}${COMPANIONS[r.species] ? COMPANIONS[r.species].name : 'A friend'}`;
+      sub = 'A new friend · see Discovery';
+    } else if (r.kind === 'guard' || ev.scenario === 'guarded') {
+      icon = this.model(() => this.h.icons.guard(), badge('shield', '#e8463c', 48), 56);
+      title = 'A guard wakes up';
+      sub = 'Tap it before it reaches your crew.';
+      cls = 'warn';
+    } else return;
+    this.rewards.push({ icon, title, sub, cls });
+    if (this.rewards.length > 3) this.rewards.splice(1, 1);
+    if (this.$('reward').hidden && !document.body.classList.contains('ambient')) this.nextReward(true);
+  }
+  nextReward(first = false) {
+    const box = this.$('reward');
+    clearTimeout(this.rewardTimer);
+    if (!first) this.rewards.shift();
+    const r = this.rewards[0];
+    if (!r) { box.hidden = true; return; }
+    box.className = `glass ${r.cls}`;
+    box.innerHTML = `<div class="chest">${badge('chest', '#c8883a', 40)}</div><div class="item">${r.icon}</div><b>${esc(r.title)}</b><span>${esc(r.sub)}</span>`;
+    box.hidden = false;
+    void box.offsetWidth; box.classList.add('show'); // restart the open animation
+    this.rewardTimer = setTimeout(() => this.nextReward(), REWARD_CARD_MS);
+  }
 
   // ---------- Ambient ----------
   setAmbient(on) {
     document.body.classList.toggle('ambient', on);
     this.$('ambient').hidden = !on;
-    if (on) this.closeSheet();
+    if (on) { this.closeSheet(); clearTimeout(this.rewardTimer); this.$('reward').hidden = true; }
+    else {
+      // Back from ambient mode: what happened while away shows now.
+      setTimeout(() => { this.flushToasts(); if (this.rewards.length && this.$('reward').hidden) this.nextReward(true); }, 900);
+    }
   }
+  // The clock and date sit near the top safe area, the bar and world line near the bottom edge
+  // (CSS places them). The y arguments from main are kept for the signature and not used.
   placeAmbient(topY, bottomY, worldLine = '') {
     const d = new Date();
-    this.$('aClock').textContent = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-    this.$('aDate').textContent = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
-    this.$('aWorld').textContent = worldLine;
-    const wrap = this.$('aClockWrap'), bar = this.$('ambient').querySelector('.bar');
-    wrap.style.top = `${Math.max(24, topY - wrap.offsetHeight - 30)}px`;
-    const by = Math.min(window.innerHeight - 60, bottomY + 30);
-    bar.style.top = `${by}px`;
-    this.$('aWorld').style.top = `${by + 16}px`;
+    const set = (id, t) => { const e = this.$(id); if (e.textContent !== t) e.textContent = t; };
+    set('aClock', d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+    set('aDate', d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }));
+    set('aWorld', worldLine);
   }
 
 }

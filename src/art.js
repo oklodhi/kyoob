@@ -1,13 +1,22 @@
-// Kyoob: icons as SVG. One style: an isometric voxel badge with a pixel glyph.
+// Kyoob: icons as SVG. One style: a sky tile in a metal tier frame. The subject is either the
+// 3D model icon of a creature or object (species, crew, chest, guard), or, for an abstract
+// subject, a soft voxel cube with a big outlined pixel glyph.
 import { COMPANIONS, COMPANION_COLORS, MAT_COLORS, ACH_TIERS } from './data.js';
 import { CREW_LOOKS } from './models.js';
+
+// Model icons (3D renders, from the baked atlas when present). IconStudio registers itself here,
+// so toasts and badges can show the same look as Discovery. key: c<species>, w<type>, w0f, guard, pair, chest.
+// variant: a VARIANTS name for a tinted companion look (golden, shadow, ...).
+let modelIconFn = null;
+export function setModelIcons(fn) { modelIconFn = fn; }
+export function modelIcon(key, variant = null) { try { return modelIconFn ? modelIconFn(key, variant) : null; } catch { return null; } }
 
 // 7x7 pixel glyphs. '#' = main color, '+' = light, '.' = empty.
 const G = {
   pick: ['.####..', '#..+#..', '...#...', '..#....', '.#.....', '#......', '.......'],
   block: ['.......', '.#####.', '.#+++#.', '.#+#+#.', '.#+++#.', '.#####.', '.......'],
   tap: ['..#....', '..#....', '..###..', '.######', '.######', '..####.', '..###..'],
-  shard: ['...#...', '..#+#..', '.#+##.', '.##+#..', '..##...', '...#...', '.......'],
+  shard: ['...#...', '..#+#..', '.#++##.', '.#+###.', '.#+###.', '..###..', '...#...'],
   gem: ['.......', '.#####.', '#+++++#', '.#+++#.', '..#+#..', '...#...', '.......'],
   globe: ['..###..', '.#+#+#.', '#+###+#', '###+###', '#+###+#', '.#+#+#.', '..###..'],
   star: ['...#...', '...#...', '#######', '.#####.', '..###..', '.##.##.', '.#...#.'],
@@ -15,8 +24,8 @@ const G = {
   ghost: ['.#####.', '#+++++#', '#+#+#+#', '#+++++#', '#+++++#', '#+#+#+#', '#.#.#.#'],
   shield: ['#######', '#+++++#', '#+++++#', '#++#++#', '.#+++#.', '..#+#..', '...#...'],
   chest: ['.......', '.#####.', '#+++++#', '###+###', '#+++++#', '#+++++#', '#######'],
-  potion: ['..###..', '...#...', '..#+#..', '.#+++#.', '#+####', '#######', '.#####.'],
-  paw: ['.#...#.', '.#.#.#.', '...#...', '.......', '..###..', '.#####.', '..###..'],
+  potion: ['..###..', '...#...', '..#+#..', '.#+++#.', '#+#####', '#######', '.#####.'],
+  paw: ['..#.#..', '#.#.#.#', '#.....#', '..###..', '.#####.', '.#####.', '..#.#..'],
   palette: ['..####.', '.#+#+##', '#+++++#', '#+#+#+#', '#++++#.', '.####..', '.......'],
   house: ['...#...', '..###..', '.#####.', '#######', '.#+#+#.', '.#+#+#.', '.#####.'],
   spark: ['...#...', '.#.#.#.', '..###..', '#######', '..###..', '.#.#.#.', '...#...'],
@@ -45,36 +54,66 @@ const shade = (hex, k) => {
   return `rgb(${f(n >> 16)},${f((n >> 8) & 255)},${f(n & 255)})`;
 };
 
-// Badge: a sky tile like the app icon, a soft voxel cube, a pixel glyph, and a frame
-// whose color shows the tier: bronze, silver, gold, diamond, pink (rarest).
+// Tier frames: bronze, silver, gold, diamond, pink (rarest). [light, dark] for a metal gradient.
 let uid = 0;
 const FRAME = ['#d08a4a', '#c8d2e0', '#f5c83a', '#6ff0e6', '#ff7ab0'];
-export function badge(glyph, color = '#7fa8ff', size = 48, opts = {}) {
-  const id = `b${++uid}`;
-  const g = G[glyph] || G.block;
-  const tier = Math.max(0, Math.min(4, opts.tier ?? 1));
-  const locked = !!opts.locked;
-  const c = locked ? '#9aa0b0' : color;
-  const gc = opts.glyphColor || '#ffffff';
-  let px = '';
-  const ps = 2.6, ox = 24 - 3.5 * ps, oy = 28.5 - 3.5 * ps;
-  g.forEach((row, y) => [...row].forEach((ch, x) => {
-    if (ch === '.') return;
-    const fill = ch === '#' ? gc : shade(gc, 0.82);
-    px += `<rect x="${(ox + x * ps).toFixed(1)}" y="${(oy + y * ps).toFixed(1)}" width="${ps + 0.05}" height="${ps + 0.05}" rx="0.5" fill="${locked ? '#e8eaf0' : fill}"/>`;
-  }));
-  const spark = (x, y, r) => `<path d="M${x} ${y - r} Q${x} ${y} ${x + r} ${y} Q${x} ${y} ${x} ${y + r} Q${x} ${y} ${x - r} ${y} Q${x} ${y} ${x} ${y - r}Z" fill="#fff"/>`;
+const METAL = [['#f4c08a', '#8a4a1e'], ['#ffffff', '#7a869a'], ['#fff3a0', '#c0880e'], ['#e0fffc', '#1fa8b8'], ['#ffe0f2', '#c8307a']];
+const LOCKED = ['#d8dce6', '#8a90a0'];
+const spark = (x, y, r, fill = '#fff') => `<path d="M${x} ${y - r} Q${x} ${y} ${x + r} ${y} Q${x} ${y} ${x} ${y + r} Q${x} ${y} ${x - r} ${y} Q${x} ${y} ${x} ${y - r}Z" fill="${fill}"/>`;
+const star = (x, y, r, fill) => {
+  let d = '';
+  for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + (i * Math.PI) / 5, q = i % 2 ? r * 0.45 : r; d += `${i ? 'L' : 'M'}${(x + Math.cos(a) * q).toFixed(2)} ${(y + Math.sin(a) * q).toFixed(2)}`; }
+  return `<path d="${d}Z" fill="${fill}" stroke="#5a3a10" stroke-width="0.6" stroke-linejoin="round"/>`;
+};
+// The tile and frame that every badge shares. inner: the subject.
+function tile(id, inner, tier, locked, size) {
+  const [lt, dk] = locked ? LOCKED : METAL[tier];
+  const deco = locked ? '' : tier >= 3
+    ? `<path d="M10 41 H38 L36 46.5 H12 Z" fill="${dk}" stroke="${shade(dk, 0.6)}" stroke-width="0.8"/>${Array.from({ length: tier - 1 }, (_, i) => star(24 + (i - (tier - 2) / 2) * 7, 43.6, 2.9, '#ffe27a')).join('')}${spark(40, 8, 3.2)}`
+    : tier === 2 ? spark(40, 8, 3.2) : '';
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="${size}" height="${size}">
     <defs><linearGradient id="${id}s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${locked ? '#c8ccd8' : '#8ec9ff'}"/><stop offset="0.6" stop-color="${locked ? '#b8bcc8' : '#c9b8ff'}"/><stop offset="1" stop-color="${locked ? '#a8acb8' : '#ffd9ec'}"/></linearGradient>
-    <linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.55"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
-    <rect x="1.5" y="1.5" width="45" height="45" rx="12" fill="url(#${id}s)" stroke="${locked ? '#9aa0b0' : FRAME[tier]}" stroke-width="2.6"/>
-    <path d="M24 9 L39 17 L24 25 L9 17 Z" fill="${shade(c, 1.22)}"/>
-    <path d="M9 17 L24 25 L24 42 L9 34 Z" fill="${shade(c, 0.86)}"/>
-    <path d="M39 17 L24 25 L24 42 L39 34 Z" fill="${shade(c, 0.68)}"/>
-    <path d="M24 9 L39 17 L39 34 L24 42 L9 34 L9 17 Z" fill="none" stroke="${shade(c, 0.5)}" stroke-width="1" stroke-linejoin="round" opacity="0.45"/>
-    <g opacity="0.95">${px}</g>
-    <rect x="1.5" y="1.5" width="45" height="22" rx="12" fill="url(#${id}g)"/>
-    ${!locked && tier >= 2 ? spark(39, 9, 3) + (tier >= 3 ? spark(9, 40, 2.2) : '') : ''}</svg>`;
+    <linearGradient id="${id}f" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${lt}"/><stop offset="0.5" stop-color="${shade(lt, 0.92)}"/><stop offset="1" stop-color="${dk}"/></linearGradient>
+    <linearGradient id="${id}g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.5"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/></linearGradient>
+    <filter id="${id}x"><feColorMatrix type="matrix" values="0.2 0.2 0.2 0 0.25  0.2 0.2 0.2 0 0.26  0.2 0.2 0.2 0 0.3  0 0 0 0.85 0"/></filter></defs>
+    <rect x="2" y="2" width="44" height="44" rx="11.5" fill="url(#${id}s)"/>
+    ${inner}
+    <rect x="2" y="2" width="44" height="20" rx="11.5" fill="url(#${id}g)"/>
+    <rect x="2" y="2" width="44" height="44" rx="11.5" fill="none" stroke="url(#${id}f)" stroke-width="3.4"/>
+    <rect x="3.9" y="3.9" width="40.2" height="40.2" rx="9.8" fill="none" stroke="#fff" stroke-opacity="${locked ? 0.2 : 0.45}" stroke-width="0.8"/>
+    ${deco}</svg>`;
+}
+
+// A light pastel of a color, for the second glyph shade: clearly not white, clearly not the cube.
+const tint = (hex) => { const n = parseInt(hex.slice(1), 16); const f = (c) => Math.round(c * 0.45 + 255 * 0.55); return `rgb(${f(n >> 16)},${f((n >> 8) & 255)},${f(n & 255)})`; };
+
+// Badge: a soft voxel cube with a big pixel glyph (white, dark outline), or a model icon when
+// opts.model is an image URL. The frame color and its stars show the tier.
+export function badge(glyph, color = '#7fa8ff', size = 48, opts = {}) {
+  const id = `b${++uid}`;
+  const tier = Math.max(0, Math.min(4, opts.tier ?? 1));
+  const locked = !!opts.locked;
+  if (opts.model) {
+    const img = `<image href="${opts.model}" x="4" y="${tier >= 3 && !locked ? 2 : 4}" width="40" height="40"${locked ? ` filter="url(#${id}x)"` : ''}/>`;
+    return tile(id, img, tier, locked, size);
+  }
+  const g = G[glyph] || G.block;
+  const c = locked ? '#9aa0b0' : color;
+  const gc = opts.glyphColor || '#ffffff';
+  const ps = 3.5, ox = 24 - 3.5 * ps, oy = 26.5 - 3.5 * ps, ol = 1.25;
+  let back = '', front = '';
+  g.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch === '.') return;
+    const X = ox + x * ps, Y = oy + y * ps;
+    back += `<rect x="${(X - ol).toFixed(2)}" y="${(Y - ol).toFixed(2)}" width="${(ps + 2 * ol).toFixed(2)}" height="${(ps + 2 * ol).toFixed(2)}" rx="1.2"/>`;
+    front += `<rect x="${(X - 0.2).toFixed(2)}" y="${(Y - 0.2).toFixed(2)}" width="${ps + 0.4}" height="${ps + 0.4}" fill="${locked ? '#eef0f4' : ch === '#' ? gc : tint(c)}"/>`;
+  }));
+  const cube = `<path d="M24 8.5 L40 17 L24 25.5 L8 17 Z" fill="${shade(c, 1.22)}"/>
+    <path d="M8 17 L24 25.5 L24 43 L8 34.5 Z" fill="${shade(c, 0.86)}"/>
+    <path d="M40 17 L24 25.5 L24 43 L40 34.5 Z" fill="${shade(c, 0.68)}"/>
+    <path d="M24 8.5 L40 17 L40 34.5 L24 43 L8 34.5 L8 17 Z" fill="none" stroke="${shade(c, 0.5)}" stroke-width="1" stroke-linejoin="round" opacity="0.5"/>
+    <g fill="${locked ? '#7a8090' : shade(c, 0.32)}">${back}</g><g shape-rendering="crispEdges">${front}</g>`;
+  return tile(id, cube, tier, locked, size);
 }
 
 // A block as an isometric voxel with its own colors and a pixel pattern.
@@ -129,18 +168,35 @@ export function achievementIcon(id, size = 40, locked = false) {
   if (id.endsWith('-shadow')) color = '#6a5a8a';
   if (key === 'sp') { const sp = Number(id.split('-')[1]); const cc = COMPANION_COLORS[COMPANIONS[sp]?.name]; if (cc && !id.endsWith('-gold') && !id.endsWith('-shadow')) color = cc[0] === '#ffffff' || cc[0] === '#f4f4f4' ? cc[1] : cc[0]; }
   if (['kuchu', 'puchu', 'kuchupuchu'].includes(key)) { glyph = key === 'kuchu' ? 'crew' : 'heart'; color = key === 'kuchu' ? '#4a8ef0' : '#ff7ab0'; }
-  return badge(glyph, color, size, { tier: achTier(id), locked });
+  return badge(glyph, color, size, { tier: achTier(id), locked, model: subjectModel(id) });
+}
+
+// The model icon for an achievement whose subject is a creature or an object, else null.
+const CREW_IDS = ['villager', 'goalem', 'cart', 'tnt', 'beeken', 'sculk', 'bore', 'void'];
+function subjectModel(id) {
+  const parts = id.split('-'), key = parts[0];
+  if (key === 'sp') return modelIcon(`c${parts[1]}`, parts[2] === 'gold' ? 'golden' : parts[2] === 'shadow' ? 'shadow' : null);
+  if (key === 'crew') { const k = CREW_IDS.indexOf(parts[1]); return k >= 0 ? modelIcon(`w${k}`) : null; }
+  if (key === 'kuchu' || id === 'villager-m') return modelIcon('w0');
+  if (key === 'puchu' || id === 'villager-f') return modelIcon('w0f');
+  if (key === 'kuchupuchu') return modelIcon('pair');
+  if (key === 'chests') return modelIcon('chest');
+  if (key === 'guards') return modelIcon('guard');
+  return null;
 }
 
 const CREW_GLYPH = ['crew', 'golem', 'cart', 'tnt', 'beam', 'orb', 'drill', 'orb'];
 export function crewIcon(type, size = 44, locked = false) {
   const look = CREW_LOOKS[type];
-  return badge(CREW_GLYPH[type], look.p, size, { locked, tier: Math.min(4, Math.floor(type / 2)) });
+  return badge(CREW_GLYPH[type], look.p, size, { locked, tier: Math.min(4, Math.floor(type / 2)), model: modelIcon(`w${type}`) });
 }
 
 // A companion as a voxel face portrait on a sky tile.
-export function companionIcon(sp, size = 44, known = true) {
+// variant: a VARIANTS name (golden, shadow, ...) for that look's model icon.
+export function companionIcon(sp, size = 44, known = true, variant = null) {
   const c = COMPANIONS[sp];
+  const model = known ? modelIcon(`c${sp}`, variant && variant !== 'normal' ? variant : null) : null;
+  if (model) return badge('paw', '#ec7a32', size, { tier: Math.min(4, c.rarity), model });
   let [p, q] = COMPANION_COLORS[c.name] || ['#cccccc', '#999999'];
   const id = `c${++uid}`;
   if (!known) { p = '#6a6e80'; q = '#5a5e70'; }
@@ -166,28 +222,3 @@ export const SHARD_SVG = `<svg viewBox="0 0 24 24" width="18" height="18"><path 
 export const GEM_SVG = `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 4 H18 L22 9 L12 21 L2 9 Z" fill="#2bb866"/><path d="M6 4 H18 L22 9 H2 Z" fill="#6ff0a8"/><path d="M2 9 H22 L12 21 Z" fill="#1f9a52" opacity="0.6"/></svg>`;
 export const BLOCK_SVG = `<svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 2 L21 7 L12 12 L3 7 Z" fill="#9ad06a"/><path d="M3 7 L12 12 V22 L3 17 Z" fill="#9a6b47"/><path d="M21 7 L12 12 V22 L21 17 Z" fill="#7a5235"/></svg>`;
 export const GEAR_SVG = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/></svg>`;
-
-// App icon: a rounded voxel planet with a tree and a tiny house, on a dreamy sky.
-export function appIconSVG() {
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8ec9ff"/><stop offset="0.65" stop-color="#c9b8ff"/><stop offset="1" stop-color="#ffd9ec"/></linearGradient>
-    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a8e07a"/><stop offset="1" stop-color="#6fbf5a"/></linearGradient>
-    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.55"><stop offset="0" stop-color="#fff" stop-opacity="0.55"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
-  </defs>
-  <rect width="1024" height="1024" fill="url(#sky)"/>
-  <circle cx="512" cy="450" r="420" fill="url(#glow)"/>
-  <g transform="translate(512,560)">
-    <path d="M0 -300 L260 -150 L0 0 L-260 -150 Z" fill="url(#top)" stroke="#5aa04a" stroke-width="10" stroke-linejoin="round"/>
-    <path d="M-260 -150 L0 0 L0 300 L-260 150 Z" fill="#a8774f" stroke="#86593a" stroke-width="10" stroke-linejoin="round"/>
-    <path d="M260 -150 L0 0 L0 300 L260 150 Z" fill="#86593a" stroke="#6a4630" stroke-width="10" stroke-linejoin="round"/>
-    <path d="M-260 -150 L0 0 L0 40 L-260 -110 Z" fill="#7fc46a"/>
-    <path d="M260 -150 L0 0 L0 40 L260 -110 Z" fill="#6aaa52"/>
-    <rect x="-150" y="40" width="46" height="46" rx="10" fill="#f5cf4a" transform="skewY(30)"/>
-    <rect x="80" y="-30" width="40" height="40" rx="10" fill="#6ff0e6" transform="skewY(-30)"/>
-    <g transform="translate(-70,-250)"><rect x="-14" y="0" width="28" height="70" rx="8" fill="#8a6440"/><rect x="-70" y="-90" width="140" height="100" rx="34" fill="#5cb85a"/><rect x="-46" y="-130" width="92" height="70" rx="28" fill="#79cc6a"/></g>
-    <g transform="translate(95,-190)"><rect x="-55" y="-40" width="110" height="80" rx="14" fill="#f2e8d8"/><path d="M-70 -36 L0 -96 L70 -36 Z" fill="#e87a5a" stroke="#c85a3a" stroke-width="8" stroke-linejoin="round"/><rect x="-14" y="0" width="28" height="40" rx="6" fill="#8a6440"/><circle cx="34" cy="-8" r="10" fill="#ffd45a"/></g>
-  </g>
-  <g fill="#fff" opacity="0.95"><rect x="160" y="170" width="150" height="60" rx="30"/><rect x="200" y="140" width="80" height="60" rx="30"/><rect x="720" y="240" width="140" height="54" rx="27"/></g>
-</svg>`;
-}

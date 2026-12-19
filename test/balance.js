@@ -1,8 +1,11 @@
 // Balance bot: plays a full run of 66 worlds with the real rules.
 // Player model: taps 1 a second for the first 10 minutes of each world, then idles.
-// The player is present for half of the guard events.
+// The player is present for half of the worlds: then the player taps guards and opens found chests.
+// Gems: tools first; then the bot deploys owned companions and, with tools maxed, unlocks more
+// (best buff per gem first).
 import * as S from '../src/sim.js';
-import { CREW, TOOLS } from '../src/content.js';
+import { CREW, TOOLS, BUFFS } from '../src/content.js';
+import { COMPANIONS } from '../src/data.js';
 import { makeRng } from '../src/rng.js';
 import { coords } from '../src/world.js';
 
@@ -13,6 +16,7 @@ export function runBot(seed, opts = {}) {
   const state = S.newRun(seed);
   const rows = [];
   let softLocks = 0;
+  const rare = {};
   for (let n = 0; n < worlds; n++) {
     const L = () => state.level;
     const w = () => state._w;
@@ -25,8 +29,10 @@ export function runBot(seed, opts = {}) {
         if (!it.done) S.tap(state, it.value);
       }
       if (L().guard && present) S.tapGuard(state);
+      if (present) w().chests.forEach((c, k) => { if (c.found && !c.opened) S.openChestAt(state, k); });
       if (t % 5 === 0) buyAll(state, rng);
       S.step(state, 1, { online: true, night: t % 1200 > 800 });
+      for (const e of state.events) if (e.kind === 'rare') rare[e.id] = (rare[e.id] || 0) + 1;
       state.events.length = 0;
       t++;
       if (t % 600 === 0) {
@@ -44,7 +50,7 @@ export function runBot(seed, opts = {}) {
     S.nextWorld(state);
   }
   const hours = rows.reduce((a, r) => a + r.sec, 0) / 3600;
-  return { seed, hours, softLocks, rows, state };
+  return { seed, hours, softLocks, rows, state, rare };
 }
 
 function buyAll(state, rng) {
@@ -72,6 +78,33 @@ function buyAll(state, rng) {
     }
     if (!bought) break;
   }
+  buyCompanions(state, rng);
+}
+
+function buyCompanions(state, rng) {
+  const P = state.persist, L = state.level, w = state._w;
+  // Unlock at most one new companion per world (a collector's habit); tools come first in buyAll.
+  const toolsMaxed = !L.botUnlocked;
+  const value = (sp) => { const b = S.companionBuff(sp); return b ? b.pct : 0; };
+  for (let guard = 0; guard < 50; guard++) {
+    const buffs = S.companionBuffs(state);
+    let best = -1, score = 0, unlock = false;
+    for (let sp = 0; sp < COMPANIONS.length; sp++) {
+      if (!P.discovered[sp] || L.deployed[sp]) continue;
+      const b = S.companionBuff(sp);
+      if (!b || buffs[b.type] >= BUFFS.capPerType) continue;
+      const owned = !!P.unlocked[sp];
+      if (!owned && !toolsMaxed) continue;
+      const cost = S.companionDeployCost(sp) + (owned ? 0 : S.companionUnlockCost(sp));
+      if (P.gems < cost) continue;
+      const sc = value(sp) / cost;
+      if (sc > score) { score = sc; best = sp; unlock = !owned; }
+    }
+    if (best < 0) break;
+    if (unlock) { if (!S.unlockCompanion(state, best).ok) break; L.botUnlocked = true; }
+    const spot = randomStand(state, rng);
+    if (spot < 0 || !S.deployCompanion(state, best, spot).ok) break;
+  }
 }
 
 function randomStand(state, rng) {
@@ -94,7 +127,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   for (const seed of seeds) {
     const t0 = Date.now();
     const r = runBot(seed, { worlds });
-    console.log(`seed ${seed}: ${r.hours.toFixed(1)} h, soft locks ${r.softLocks}, ${((Date.now() - t0) / 1000).toFixed(0)} s real`);
+    const longest = Math.max(...r.rows.map((x) => x.sec)) / 3600;
+    console.log(`seed ${seed}: ${r.hours.toFixed(1)} h, longest ${longest.toFixed(2)} h, soft locks ${r.softLocks}, rare ${JSON.stringify(r.rare)}, deploys ${r.state.persist.stats.deploys}, chests ${r.state.persist.stats.chests}, ${((Date.now() - t0) / 1000).toFixed(0)} s real`);
     for (const row of r.rows) if (row.world <= 3 || row.world % 6 === 0 || row.world === worlds)
       console.log(`  w${row.world} f${row.family} ${(row.sec / 60).toFixed(0)} min units ${row.units} shards ${row.shards.toExponential(1)} gems ${row.gems} kuchuTool ${row.tools} types ${row.types}`);
   }

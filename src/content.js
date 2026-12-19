@@ -13,13 +13,17 @@ export const GAME = {
   playerHealSec: 30,      // tap damage on a block heals this long after the last tap
   crewRunSpeed: 2,       // cells per second when a crew unit walks to a new block
   localSearch: 8,        // crew walks this many cells at most before a long search
-  worldGrowth: 1.07,     // block strength per world number
+  worldGrowth: 1.076,    // block strength per world number (1.07 before round 6 companion buffs)
   tierGrowth: 1.18,      // block strength per biome tier (family)
   simStep: 0.25,         // seconds between rule steps
   idleAmbientSec: 120,   // no input for this long starts ambient mode (Settings can change it)
   weatherSec: 300,       // each face rolls new weather about every 5 minutes
   maxOfflineSec: 30 * 24 * 3600,
   rareEventLimitPerWorld: 1, // each rare event kind happens at most once per world
+  vibeFloor: 0,          // lowest face ambience share: 0 = strictly in proportion (a fully dug face goes quiet)
+  looseAnchorDepth: 2,   // a block linked to a cell this deep under the surface plane is held up
+  looseMaxCells: 300,    // a loose piece bigger than this counts as held up (keeps the check cheap)
+  cloudsPerFace: 3,      // clouds on a face at full vibe; fewer as the face is dug
 };
 
 // Shards: 1 per hit point dealt, times the material value.
@@ -49,7 +53,7 @@ export const TOOLS = {
 // The next type opens only when the type before it is at its limit.
 export const CREW = {
   costGrowth: 1.10,
-  // Every type is open from the start. Unit n costs cost * costGrowth^n * the world's block strength.
+  // Every type is open from the start. Unit n costs cost * costGrowth^n. Base prices strictly increase.
   types: [
     { id: 'villager', name: 'Villager',       hitsPerSec: 1,   cost: 40,    opens: 1 },
     { id: 'goalem',  name: 'Iron Goalem',     hitsPerSec: 2,   cost: 300,   opens: 1 },
@@ -57,8 +61,8 @@ export const CREW = {
     { id: 'tnt',     name: 'TNTeam',          hitsPerSec: 12,  cost: 1.2e4, opens: 7 },
     { id: 'beeken',  name: 'Beeken Laser',    hitsPerSec: 30,  cost: 8e4,   opens: 13 },
     { id: 'sculk',   name: 'Sculk Siphon',    hitsPerSec: 75,  cost: 5e5,   opens: 21 },
-    { id: 'bore',    name: 'Netheright Bore', hitsPerSec: 180, cost: 5e5,   opens: 31 },
-    { id: 'void',    name: 'Void Engine',     hitsPerSec: 450, cost: 1.6e6, opens: 43 },
+    { id: 'bore',    name: 'Netheright Bore', hitsPerSec: 180, cost: 9e5,   opens: 31 },
+    { id: 'void',    name: 'Void Engine',     hitsPerSec: 450, cost: 2e6,   opens: 43 },
   ],
 };
 
@@ -77,32 +81,45 @@ export const CHESTS = {
   guardLifeSec: 90,      // the guard leaves after this time if it has no target
 };
 
-// Potions are the only consumable. A potion starts when its chest opens.
+// Potions are the only consumable. A potion starts when the player opens its chest.
+// desc must match the real mult (UI shows it on the reward card and the potion pill).
 export const POTIONS = {
   durations: [10, 15, 30, 60],
   durationWeights: [40, 30, 20, 10],
   kinds: [
-    { id: 'haste',   name: 'Haste',   stat: 'crewRate',  mult: 1.5 },
-    { id: 'might',   name: 'Might',   stat: 'crewDamage', mult: 1.5 },
-    { id: 'fortune', name: 'Fortune', stat: 'shards',    mult: 1.5 },
-    { id: 'zoom',    name: 'Zoom',    stat: 'runSpeed',  mult: 2 },
+    { id: 'haste',   name: 'Haste',   stat: 'crewRate',  mult: 1.5, desc: 'Crew hit 50% faster' },
+    { id: 'might',   name: 'Might',   stat: 'crewDamage', mult: 1.5, desc: 'Crew hit 50% harder' },
+    { id: 'fortune', name: 'Fortune', stat: 'shards',    mult: 1.5, desc: '50% more shards' },
+    { id: 'zoom',    name: 'Zoom',    stat: 'runSpeed',  mult: 2, desc: 'Crew run twice as fast' },
   ],
 };
 
-// Rare events. Chance each playable second = 1 / (total hits of the planet).
+// Rare events. Chance each playable second = rate / (block count of the planet); rate defaults to 1.
 // Each event has 5 scenes. Each time an event happens, one locked scene unlocks.
 export const RARE_EVENTS = [
-  { id: 'pair', name: 'Kuchu Puchu', needs: 'pair',
+  // rate: chance multiplier. The pair can only happen while a home is undamaged and a kuchu and a
+  // puchu are on the crew (early in a world), so its chance per eligible second is higher.
+  { id: 'pair', name: 'Kuchu Puchu', needs: 'pair', rate: 5,
     scenes: ['Hold hands', 'Share an apple', 'Wave from the door', 'Watch the sunset from the roof', 'Dance in the rain'] },
-  { id: 'lanterns', name: 'Lantern Night', needs: 'nightCrew3',
+  { id: 'lanterns', name: 'Lantern Night', needs: 'nightCrew3', rate: 2, // night only: twice the chance
     scenes: ['Lanterns rise', 'Crew circle', 'A lantern lands on a cloud', 'Firefly catch', 'Bow to the moon'] },
   { id: 'dragon', name: 'Dragon Visit', needs: 'none',
     scenes: ['Dragon circles the planet', 'Dragon naps on a peak', 'Dragon lights the lamps', 'Dragon gives a ride', 'Dragon drops a scale'] },
   { id: 'wanderer', name: 'The Wanderr', needs: 'crew1',
     scenes: ['A story by the fire', 'A flute song', 'A new sapling', 'Snacks for companions', 'Goodbye from a cloud'] },
-  { id: 'stars', name: 'Star Shower', needs: 'night',
+  { id: 'stars', name: 'Star Shower', needs: 'night', rate: 2, // night only: twice the chance
     scenes: ['A star lands', 'Stardust harvest', 'Spark chase', 'Sky writing', 'Aurora wrap'] },
 ];
+
+// Companion buffs: each companion gives all crew one buff while it is on the planet.
+// The table (type and whole percent per companion) is COMPANION_BUFFS in data.js.
+export const BUFFS = {
+  types: ['hitSpeed', 'hitPower', 'shards'],      // crew hit speed, crew hit power, shards from crew hits
+  names: { hitSpeed: 'Hit speed', hitPower: 'Hit power', shards: 'Shard gain' },
+  bands: [[4, 7], [8, 12], [13, 18], [19, 26], [30, 40]], // whole percents by rarity rank
+  capPerType: 0.5,                                 // sum per type from all companions on the planet
+  pair: ['hitSpeed', 15],                          // the Kuchu Puchu pair while they live on the planet
+};
 
 export const RARITY = {
   names: ['common', 'uncommon', 'rare', 'epic', 'legendary'],

@@ -4,12 +4,13 @@
 import * as THREE from 'three';
 import { GAME } from './content.js';
 import { MATERIALS, MAT, MAT_COLORS, WEATHER, CLOUD_TINTS } from './data.js';
-import { FACES } from './world.js';
+import { FACES, chimneyCell, structureLive } from './world.js';
 
 const HALF = GAME.planet / 2;
 export const CEIL_H = GAME.margin + 3;      // highest point for clouds, weather and flyers
 const PER_FACE_WEATHER = 150;
-const PER_FACE_LIFE = 36;                   // small life per face: kept low on purpose
+const PER_FACE_LIFE = 36;
+const BEACON_PTS = 14, BEACON_MAX = 8;          // light columns over found chests: points each, chests at most                   // small life per face: kept low on purpose
 
 // Face frame in planet space: normal n, tangents t1 and t2 (match world.js FACES order).
 export const FRAMES = FACES.map((F) => {
@@ -58,7 +59,8 @@ export class Ambient {
     renderer.planet.add(this.group);
     this.time = 0;
     // Points: weather + life in one draw call.
-    this.N = PER_FACE_WEATHER * 6 + PER_FACE_LIFE * 6;
+    this.N = PER_FACE_WEATHER * 6 + PER_FACE_LIFE * 6 + BEACON_PTS * BEACON_MAX;
+    this.beacons = []; // { p: planet-space point, up } set each frame by life.js
     const geo = new THREE.BufferGeometry();
     this.pos = new Float32Array(this.N * 3);
     this.size = new Float32Array(this.N);
@@ -78,6 +80,10 @@ export class Ambient {
     this.night = false;
     this._setupDebris();
     this.clouds = [];
+    // Face vibe (0.1..1): main sets vibeSource; read once a second, never per particle.
+    this.vibeSource = null;
+    this.faceVibe = [1, 1, 1, 1, 1, 1];
+    this._vibeT = 0;
     this.cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.95, vertexColors: true, emissive: 0xffffff, emissiveIntensity: 0.14 });
   }
 
@@ -87,6 +93,7 @@ export class Ambient {
     this.fam = w.family;
     for (const p of this.wp) { this._discSpot(p); p.h = Math.random() * CEIL_H; }
     for (let f = 0; f < 6; f++) this.rollFace(f);
+    this._vibeT = 0; this._readVibe();
     this._buildEmitters();
     this._buildClouds();
   }
@@ -116,14 +123,25 @@ export class Ambient {
     return Math.max(0, h) + 1;
   }
 
+  // Vibe per face, cached: refreshed at most once a second. Also drops dead chimneys.
+  _readVibe() {
+    const v = this.vibeSource ? this.vibeSource() : null;
+    this.faceVibe = Array.isArray(v) && v.length === 6 ? v.slice() : [1, 1, 1, 1, 1, 1];
+    if (this.emit) for (const e of this.emit) if (e.smokeAll) e.smoke = e.smokeAll.filter((k) => structureLive(this.w, k.s)).map((k) => k.p);
+  }
+
   // Small life per face, from places in the world: chimneys, ponds, trees and open ground.
   _buildEmitters() {
     const w = this.w, P = GAME.planet;
-    this.emit = Array.from({ length: 6 }, () => ({ smoke: [], pond: [], tree: [], ground: [] }));
-    for (const s of w.structures) if (s.kind === 'home' && s.cells.length) {
-      const top = s.cells[s.cells.length - 1];
-      this.emit[s.face].smoke.push(this.r.cellPos(top).add(FRAMES[s.face].n.clone().multiplyScalar(0.8)));
+    this.emit = Array.from({ length: 6 }, () => ({ smoke: [], smokeAll: [], pond: [], tree: [], ground: [] }));
+    // Chimney smoke: one emitter per home. It stops when the chimney block breaks (see _readVibe).
+    for (const s of w.structures) {
+      const top = chimneyCell(w, s);
+      if (top < 0) continue;
+      const p = this.r.cellPos(top).add(FRAMES[s.face].n.clone().multiplyScalar(0.8));
+      this.emit[s.face].smokeAll.push({ s, p });
     }
+    for (const e of this.emit) e.smoke = e.smokeAll.filter((k) => structureLive(w, k.s)).map((k) => k.p);
     for (let f = 0; f < 6; f++) {
       const H = w.heights[f];
       for (let k = 0; k < 400; k++) {
@@ -155,11 +173,11 @@ export class Ambient {
 
   // ---------- clouds: boxy, per face, tap tap poof ----------
   _buildClouds() {
-    for (const c of this.clouds) { this.group.remove(c.mesh); c.mesh.geometry.dispose(); }
+    for (const c of this.clouds) { this.group.remove(c.mesh); c.mesh.geometry.dispose(); c.mesh.material.dispose(); } // each cloud owns a cloned material
     this.clouds = [];
     const tint = CLOUD_TINTS[this.fam][this.night ? 1 : 0];
     this.cloudMat.color.set(tint); this.cloudMat.emissive.set(tint);
-    for (let f = 0; f < 6; f++) for (let k = 0; k < 3; k++) this.clouds.push(this._makeCloud(f));
+    for (let f = 0; f < 6; f++) for (let k = 0; k < GAME.cloudsPerFace; k++) { const c = this._makeCloud(f); c.k = k; this.clouds.push(c); }
   }
 
   _tintClouds() {
@@ -229,12 +247,18 @@ export class Ambient {
 
   // A popped cloud comes back at a random time. Faces with wet or busy weather grow clouds
   // sooner (30 to 90 s). Clear faces take 2 to 4 minutes.
+  // A dug face (low vibe) grows its clouds back more slowly.
   _respawnSec(f) {
     const wx = this.faceWeather[f];
-    if (wx === 'rain' || wx === 'snow' || wx === 'ash' || wx === 'bubbles') return 30 + Math.random() * 60;
-    if (wx === 'clear') return 120 + Math.random() * 120;
-    return 60 + Math.random() * 90;
+    const slow = 1 / Math.max(0.1, this.faceVibe[f]);
+    if (wx === 'rain' || wx === 'snow' || wx === 'ash' || wx === 'bubbles') return (30 + Math.random() * 60) * slow;
+    if (wx === 'clear') return (120 + Math.random() * 120) * slow;
+    return (60 + Math.random() * 90) * slow;
   }
+
+  // Clouds a face may hold at its vibe: round(cloudsPerFace * vibe). The rest stay away
+  // (held) until the face recovers, so a dug face has fewer clouds.
+  _cloudHeld(c) { return c.k >= Math.round(GAME.cloudsPerFace * this.faceVibe[c.f]); }
 
   // Tap 1: the cloud wobbles. Tap 2 within 2 s: poof.
   tapCloud(c) {
@@ -243,8 +267,9 @@ export class Ambient {
       c.taps = 0; c.gone = this._respawnSec(c.f);
       const p = c.mesh.position.clone();
       this.chips(p, FRAMES[c.f].n, new THREE.Color(c.mesh.material.color), 22, 3.2, 0.45);
-      // Every cloud on the planet gone at the same time: the sky is clear.
-      return this.clouds.every((k) => k.gone > 0) ? 'clear' : 'poof';
+      // Every cloud on the planet gone at the same time: the sky is clear. Clouds that a dug
+      // face cannot hold (held) do not count, so Blue Sky still works with fewer clouds.
+      return this.clouds.every((k) => k.gone > 0 || k.held) ? 'clear' : 'poof';
     }
     c.taps = 1; c.tapT = this.time; c.wobble = 1;
     this.chips(c.mesh.position.clone(), FRAMES[c.f].n, new THREE.Color(c.mesh.material.color), 5, 1.2, 0.3);
@@ -254,6 +279,12 @@ export class Ambient {
   _stepClouds(dt) {
     const camZ = this.r.camera.position;
     for (const c of this.clouds) {
+      // A held cloud fades out and stays away while the face's vibe is too low for it.
+      if (this._cloudHeld(c)) {
+        if (!c.held && c.gone <= 0 && c.mesh.visible && c.fade > 0.02) { c.fade = Math.max(0, c.fade - dt * 0.5); c.mesh.material.opacity = 0.94 * c.fade; continue; }
+        c.held = true; c.mesh.visible = false; c.taps = 0; c.fade = 0; continue;
+      }
+      c.held = false;
       if (c.gone > 0) { c.gone -= dt; c.mesh.visible = false; if (c.gone <= 0) { c.a = -c.wind.x * (HALF + 4) * 1.2; c.b = -c.wind.y * (HALF + 4) * 1.2; c.fade = 0; } continue; }
       c.a += c.wind.x * dt; c.b += c.wind.y * dt;
       // Leave the face, then come back from the other side.
@@ -335,9 +366,13 @@ export class Ambient {
     const c = new THREE.Color();
     // Weather per face, changing every few minutes.
     for (let f = 0; f < 6; f++) { this.faceTimer[f] -= dt; if (this.faceTimer[f] <= 0) this.rollFace(f); }
+    this._vibeT -= dt;
+    if (this._vibeT <= 0) { this._vibeT = 1; this._readVibe(); }
+    const vibe = this.faceVibe;
     this.wp.forEach((p, i) => {
       const look = WEATHER_LOOK[this.faceWeather[p.f]] || WEATHER_LOOK.clear;
-      if (!look.size) { size[i] = 0; col[i * 4 + 3] = 0; return; }
+      // Weather rate follows the face's vibe: particle p.s (0..1) shows only below it.
+      if (!look.size || p.s >= vibe[p.f]) { size[i] = 0; col[i * 4 + 3] = 0; return; }
       p.h -= look.speed * dt;
       if (look.drift) { p.a += Math.sin(this.time * 0.7 + p.s * 9) * look.drift * dt; p.b += Math.cos(this.time * 0.5 + p.s * 7) * look.drift * dt; }
       if (look.speed === 0) { p.a += Math.sin(this.time + p.s * 20) * 0.3 * dt; p.b += Math.cos(this.time * 0.8 + p.s * 13) * 0.3 * dt; }
@@ -359,18 +394,21 @@ export class Ambient {
       const i = off + j;
       p.life -= dt;
       if (p.life <= 0) {
-        p.kind = this._lifeKind(p.f);
+        // Small life spawns in proportion to the face's vibe: a skipped turn leaves a gap.
+        p.kind = Math.random() < vibe[p.f] ? this._lifeKind(p.f) : null;
         p.life = 3 + Math.random() * 6;
         p.t = 0;
         const e = this.emit[p.f];
         const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-        if (p.kind === 'smoke') p.o = pick(e.smoke).clone();
+        if (p.kind === 'smoke') { p.em = pick(e.smoke); p.o = p.em.clone(); }
         else if (p.kind === 'fish' || p.kind === 'sparkle' || p.kind === 'ember') { const q = pick(e.pond); p.o = facePoint(p.f, q.a, q.b, q.h); p.life = p.kind === 'fish' ? 1.4 : 2.5; }
         else if (p.kind === 'leaf') p.o = pick(e.tree).clone();
         else if (p.kind) { const q = pick(e.ground); p.o = facePoint(p.f, q.a + (Math.random() - 0.5) * 3, q.b + (Math.random() - 0.5) * 3, q.h + Math.random()); }
         p.seed = Math.random();
       }
       p.t += dt;
+      // A puff from a chimney that just broke fades out at once.
+      if (p.kind === 'smoke' && p.o && !this.emit[p.f].smoke.includes(p.em)) p.life = Math.min(p.life, 0.4);
       if (!p.kind || !p.o) { size[i] = 0; col[i * 4 + 3] = 0; return; }
       const F = FRAMES[p.f], k = p.t / (p.t + p.life);
       tmp.copy(p.o);
@@ -391,6 +429,21 @@ export class Ambient {
       col.set([c.r, c.g, c.b, a], i * 4);
       size[i] = sz;
     });
+    // Beacons: a soft column of gold sparkles rising over each found chest, so the player can
+    // spot it from the default zoom. Drawn in the same point cloud (no extra draw call).
+    const boff = off + PER_FACE_LIFE * 6;
+    for (let b = 0; b < BEACON_MAX; b++) for (let k = 0; k < BEACON_PTS; k++) {
+      const i = boff + b * BEACON_PTS + k, bc = this.beacons[b];
+      if (!bc) { size[i] = 0; col[i * 4 + 3] = 0; continue; }
+      const ph = (this.time * 0.35 + k / BEACON_PTS) % 1;       // 0..1 up the column
+      tmp.copy(bc.p).addScaledVector(bc.up, 0.6 + ph * 7);
+      const sw = Math.sin(this.time * 2 + k * 1.7) * 0.18;
+      tmp.x += sw * (1 - Math.abs(bc.up.x)); tmp.z += sw * (1 - Math.abs(bc.up.z));
+      pos[i * 3] = tmp.x; pos[i * 3 + 1] = tmp.y; pos[i * 3 + 2] = tmp.z;
+      c.set(k % 3 ? '#ffb21e' : '#fff1a8').multiplyScalar(this.night ? 1.6 : 1.15); // warm gold reads on day and night skies
+      col.set([c.r, c.g, c.b, Math.sin(Math.PI * Math.min(1, ph * 1.4))], i * 4);
+      size[i] = 2.0 - ph * 1.1; // big soft dots: a few pixels each even at the default zoom
+    }
     const g = this.points.geometry;
     g.getAttribute('position').needsUpdate = true;
     g.getAttribute('aSize').needsUpdate = true;

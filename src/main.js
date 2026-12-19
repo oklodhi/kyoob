@@ -8,56 +8,42 @@ import { Audio } from './audio.js';
 import { UI, fmt } from './ui.js';
 import { FlyLayer } from './fly.js';
 import { Input } from './input.js';
+import { createSaves, createTabLock } from './saves.js';
 import { GAME, CREW, VARIANTS } from './content.js';
 import { COMPANIONS, WEATHER, MATERIALS, FAMILIES } from './data.js';
-import { RARE_EVENTS } from './content.js';
+import { RARE_EVENTS, POTIONS } from './content.js';
 import { achievementIcon, crewIcon, companionIcon, badge } from './art.js';
 
 const DEV = __DEV__; // set by the build
 const KEY = __DEV__ ? 'kyoob.dev.' : 'kyoob.';
 
-// ---------- Saves: two rotating slots with a hash ----------
-const store = {
-  get(k) { try { return localStorage.getItem(KEY + k); } catch { return null; } },
-  set(k, v) { try { localStorage.setItem(KEY + k, v); return true; } catch { return false; } },
-};
-// Load the newest save that passes its hash and checks. If saves exist but none loads,
-// keep a copy of them and never write over them: a newer app version may need them.
-let saveBlocked = false, loadNote = null;
-function loadState() {
-  const slots = ['A', 'B'].map((n) => ({ n, raw: store.get(`save.${n}`), t: Number(store.get(`save.${n}.t`)) || 0 }))
-    .filter((s) => s.raw).sort((a, b) => b.t - a.t);
-  const reasons = [];
-  for (const s of slots) {
-    const r = S.deserialize(s.raw);
-    if (r.ok) return r.state;
-    reasons.push(r.reason);
-  }
-  if (slots.length) {
-    const t = Date.now();
-    slots.forEach((s) => store.set(`backup.${t}.${s.n}`, s.raw));
-    if (reasons.includes('newer')) { saveBlocked = true; loadNote = 'newer'; }
-    else loadNote = 'broken';
-  }
-  return null;
-}
-let nextSlot = store.get('slot') === 'A' ? 'B' : 'A';
+// ---------- Saves: two rotating slots with a hash (src/saves.js) ----------
+// Never write over a newer app's save; at most 2 backups; storage full is reported once.
+let lsRef = null;
+try { lsRef = window.localStorage; } catch { /* storage off */ }
+const saves = createSaves({
+  ls: lsRef, prefix: KEY, serialize: S.serialize, deserialize: S.deserialize, version: S.SAVE_VERSION,
+  onEvent(ev) { if (state) { state.events.push(ev); if (booted) drain(); } },
+});
+let loadNote = null, booted = false, catching = null;
+function loadState() { const st = saves.load(); loadNote = saves.note; return st; }
 function saveState(st) {
-  if (saveBlocked) return false;
-  st.meta.lastSeen = Date.now();
-  let text;
-  try { text = S.serialize(st); } catch { return false; }
-  if (store.set(`save.${nextSlot}`, text)) {
-    store.set(`save.${nextSlot}.t`, String(Date.now()));
-    store.set('slot', nextSlot);
-    nextSlot = nextSlot === 'A' ? 'B' : 'A';
-    return true;
-  }
-  return false;
+  if (saves.blocked || tabs.waiting) return false;
+  // While offline time is still being caught up, the rest of it stays owed.
+  st.meta.lastSeen = Date.now() - (catching ? (catching.total - catching.done) * 1000 : 0);
+  return saves.save(st);
 }
 // Save soon after an important action (debounced), so closing the app right after it loses nothing.
 let saveTimer = 0;
 function requestSave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => saveState(state), 300); }
+// The 5 s save waits for an idle moment (at most 2 s), so it never lands inside a busy frame.
+let idlePending = false;
+function idleSave() {
+  if (idlePending) return;
+  idlePending = true;
+  const ric = window.requestIdleCallback || ((f) => setTimeout(f, 0));
+  ric(() => { idlePending = false; saveState(state); }, { timeout: 2000 });
+}
 try { navigator.storage?.persist?.(); } catch { /* not supported */ }
 
 // ---------- Boot ----------
@@ -73,6 +59,7 @@ if (settings.ambient === undefined) settings.ambient = '2';
 
 const renderer = new Renderer(canvas, { preserve: DEV });
 const ambientFx = new Ambient(renderer);
+ambientFx.vibeSource = () => S.faceVibe(state); // read once a second by the ambient layer
 renderer.ambient = ambientFx;
 const life = new Life(renderer);
 const audio = new Audio();
@@ -107,6 +94,7 @@ const ui = new UI(document.body, {
     if (!text) return;
     const r = S.deserialize(text.trim());
     if (!r.ok) { ui.toast('That save did not load', 'It may be damaged or from a newer version'); return; }
+    r.state.meta.settings = settings; // this device's settings stay, and stay live (D7)
     state = r.state; startWorld(); saveState(state); ui.toast('Save loaded');
   },
   newRun() { state = S.newRun(Math.random().toString(36).slice(2, 10)); state.meta.settings = settings; startWorld(); saveState(state); ui.toast('A new run begins'); },
@@ -159,7 +147,7 @@ function updateSky(force) {
 }
 
 // ---------- Events from the sim ----------
-const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deployPair', 'chest', 'rare', 'tool', 'levelUp', 'special', 'blockFound', 'discover']);
+const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deployPair', 'chest', 'chestFound', 'rare', 'tool', 'levelUp', 'special', 'blockFound', 'discover']);
 function drain() {
   const evs = state.events.splice(0);
   if (evs.some((e) => SAVE_ON.has(e.kind))) requestSave();
@@ -173,27 +161,45 @@ function drain() {
         ui.blocksThisWorld = state.level.blocks || 0;
         break;
       case 'cave': for (const c of ev.cells) renderer.markCell(c); ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
-      case 'chest': audio.ui('chest'); ui.toast('Treasure!', ev.scenario === 'guarded' ? 'Something guards it' : '', badge('chest', '#c8883a', 32)); break;
-      case 'potion': { const name = ev.potion.charAt(0).toUpperCase() + ev.potion.slice(1); ui.toast(`${name} potion`, `Your crew feels it for ${ev.seconds} s`, badge('potion', '#ff6fa8', 32)); break; }
-      case 'collectible': ui.toast(`${VARIANTS[ev.variant] === 'normal' ? '' : cap(VARIANTS[ev.variant]) + ' '}${COMPANIONS[ev.species].name} found`, 'See Discovery', companionIcon(ev.species, 32)); break;
-      case 'guard': audio.ui('guard'); ui.toast(`A ${ev.name} wakes up`, 'Tap it before it reaches your crew', badge('shield', '#e8463c', 32)); haptic(30); break;
+      case 'chestFound':
+        audio.ui('found');
+        { const up = life.upFor(ev.cell); ambientFx.chips(renderer.cellPos(ev.cell), up, '#ffd45a', 12, 1.6, 0.12); }
+        if (ui.chestFound) ui.chestFound(ev); else ui.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32));
+        break;
+      case 'chest': {
+        audio.ui('chest');
+        const up = life.upFor(ev.cell);
+        ambientFx.chips(renderer.cellPos(ev.cell), up, '#ffd45a', 20, 2.4, 0.14);
+        if (ui.chestReward) { ui.chestReward(ev); break; }
+        const r = ev.reward || {};
+        if (r.kind === 'potion') ui.toast(`${r.name} potion`, `${r.desc} · ${r.seconds} s`, badge('potion', '#ff6fa8', 32));
+        else if (r.kind === 'collectible') ui.toast(`${r.name} found`, 'See Discovery', companionIcon(r.species, 32, true, VARIANTS[r.variant]));
+        else ui.toast('Treasure!', r.name ? `A ${r.name} guards it` : 'Something guards it', badge('chest', '#c8883a', 32));
+        break;
+      }
+      case 'potion': {
+        if (ev.fromChest) break; // the chest event already showed it
+        const k = POTIONS.kinds.find((x) => x.id === ev.potion) || { name: ev.potion, desc: 'Your crew feels it' };
+        ui.toast(`${k.name} potion`, `${k.desc} · ${ev.seconds} s`, badge('potion', '#ff6fa8', 32)); break; }
+      case 'collectible': if (ev.fromChest) break; ui.toast(`${VARIANTS[ev.variant] === 'normal' ? '' : cap(VARIANTS[ev.variant]) + ' '}${COMPANIONS[ev.species].name} found`, 'See Discovery', companionIcon(ev.species, 32, true, VARIANTS[ev.variant])); break;
+      case 'guard': audio.ui('guard'); haptic(30); if (!ui.chestReward) ui.toast(`A ${ev.name} wakes up`, 'Tap it before it reaches your crew', badge('shield', '#e8463c', 32)); break; // the chest card already warns
       case 'guardDefeated': audio.ui('reward'); ui.toast('Guard stopped', 'The chest gives two treasures', badge('shield', '#2bb866', 32)); break;
       case 'guardLeaves': ui.toast('The guard wandered off'); break;
       case 'crewLost': ui.toast(`A ${CREW.types[ev.type].name} was lost`, 'Gone for this world', crewIcon(ev.type, 32)); break;
       case 'rare': {
         const def = RARE_EVENTS.find((x) => x.id === ev.id);
         audio.ui('rare');
-        ui.toast(`${def.name}`, `${def.scenes[ev.scene]}${ev.isNew ? ' · new scene' : ''}`, badge('spark', '#ffb02a', 32));
+        ui.toast(`${def.name}`, `${def.scenes[ev.scene]}${ev.isNew ? ' · new scene' : ''}`, badge('spark', '#ffb02a', 32), { important: true });
         break;
       }
       case 'pairLeaves': ui.toast('The couple moved out', 'Their home is gone'); break;
-      case 'worldEnd': audio.ui('reward'); ui.toast('End of Time reached', 'Next world is ready', badge('globe', '#8a7aff', 32)); setTimeout(() => ui.showWorldEnd(), 900); break;
-      case 'newWorld': startWorld(); ui.toast(`World ${ev.world}`, FAMILIES[state._w.family].name, badge('globe', '#4a8ef0', 32)); break;
-      case 'levelUp': audio.ui('achievement'); ui.toast(`Level ${ev.level}`, 'Your collection grows', badge('crown', '#f5c83a', 32)); break;
+      case 'worldEnd': audio.ui('reward'); ui.toast('End of Time reached', 'Next world is ready', badge('globe', '#8a7aff', 32), { important: true }); setTimeout(() => ui.showWorldEnd(), 900); break;
+      case 'newWorld': startWorld(); if (!ui.worldBanner) ui.toast(`World ${ev.world}`, FAMILIES[state._w.family].name, badge('globe', '#4a8ef0', 32)); break; // A's banner names the world
+      case 'levelUp': audio.ui('achievement'); ui.toast(`Level ${ev.level}`, 'Your collection grows', badge('crown', '#f5c83a', 32), { important: true }); break;
       case 'achievement': {
         const a = S.ACHIEVEMENTS.find((x) => x.id === ev.id);
         audio.ui('achievement');
-        ui.toast(a.name, `${a.desc} +${a.gems} gems`, achievementIcon(a.id, 32));
+        ui.toast(a.name, `${a.desc} Claim ${a.gems} gems in Discovery.`, achievementIcon(a.id, 32));
         break;
       }
       case 'special': {
@@ -214,6 +220,16 @@ function drain() {
         break;
       }
       case 'deploy': audio.ui('drop'); break;
+      // Platform events (saves and offline time). The UI may show them its own way.
+      case 'away':
+        window.__lastAway = ev;
+        if (ui.awaySummary) ui.awaySummary(ev);
+        else if (ev.short) ui.toast(`${ev.achievements} new achievement${ev.achievements > 1 ? 's' : ''} to claim`, 'See Discovery', badge('crown', '#f5c83a', 32), { important: true });
+        else ui.toast(`Welcome back · ${awayTime(ev.seconds)} away`, awayText(ev), badge('shard', '#b07aff', 32), { important: true });
+        break;
+      case 'saveFailed': if (ui.saveFailed) ui.saveFailed(ev); else ui.toast('Could not save', 'Storage on this device is full. Free some space to keep your progress.', badge('shield', '#e8463c', 32)); break;
+      case 'saveBlocked': ui.toast('Saving paused', 'A newer Kyoob saved here. Close this and open Kyoob again.'); break;
+      case 'tabYield': ui.toast('Kyoob is open in another tab', 'This tab no longer saves. Come back here to take over.'); break;
     }
   }
 }
@@ -231,17 +247,22 @@ function onTap(x, y, hold) {
       (!hold || c.kind === 'guard') &&
       // Birds are background life: they only take a tap that misses the planet.
       !(c.kind === 'bird' && overPlanet));
-    // A creature behind the planet cannot be tapped through it.
+    // A creature behind the planet cannot be tapped through it. Small targets (chest, door,
+    // figures) are tested along their OWN line of sight, not the finger's: the generous tap
+    // radius can put the finger on the rim of the pit a chest sits in, which used to hide it.
     if (hit && p && p.cell >= 0) {
-      const blockD = renderer.toWorld(renderer.cellPos(p.cell)).distanceTo(ray.origin);
-      const reach = hit.kind === 'cloud' ? hit.radius * 0.5 : 0; // a big cloud: measure to its near side
-      if (renderer.toWorld(hit.pos).distanceTo(ray.origin) - reach > blockD + 0.8) hit = null;
+      if (hit.kind === 'cloud') {
+        const blockD = renderer.toWorld(renderer.cellPos(p.cell)).distanceTo(ray.origin);
+        if (renderer.toWorld(hit.pos).distanceTo(ray.origin) - hit.radius * 0.5 > blockD + 0.8) hit = null; // measure to its near side
+      } else if (!targetVisible(hit)) hit = null;
     }
     if (hit) {
-      if (hit.kind === 'guard') { const r = S.tapGuard(state); if (r.ok) { audio.ui('guardHit'); haptic(12); ambientFx.chips(hit.pos.clone(), hit.pos.clone().normalize(), '#e8463c', 8, 2.2, 0.16); } }
+      if (hit.kind === 'chest') { const r = S.openChestAt(state, hit.idx); if (r.ok) haptic(20); }
+      else if (hit.kind === 'door') { const r = S.knockDoor(state, hit.structure); if (r.ok) haptic(10); }
+      else if (hit.kind === 'guard') { const r = S.tapGuard(state); if (r.ok) { audio.ui('guardHit'); haptic(12); ambientFx.chips(hit.pos.clone(), hit.pos.clone().normalize(), '#e8463c', 8, 2.2, 0.16); } }
       else if (hit.kind === 'wild') {
         const r = life.tapWild(hit);
-        if (r) { if (!r.isNew) S.note(state, 'friendTaps'); audio.ui('reward'); ui.toast(r.isNew ? `New: ${VARIANTS[r.variant] === 'normal' ? '' : cap(VARIANTS[r.variant]) + ' '}${COMPANIONS[r.species].name}` : `${COMPANIONS[r.species].name} says hi`, r.isNew ? 'Added to Discovery' : '', companionIcon(r.species, 32)); }
+        if (r) { if (!r.isNew) S.note(state, 'friendTaps'); audio.ui('reward'); ui.toast(r.isNew ? `New: ${VARIANTS[r.variant] === 'normal' ? '' : cap(VARIANTS[r.variant]) + ' '}${COMPANIONS[r.species].name}` : `${COMPANIONS[r.species].name} says hi`, r.isNew ? 'Added to Discovery' : '', companionIcon(r.species, 32, true, VARIANTS[r.variant])); }
       } else if (hit.kind === 'bird') { life.tapBird(hit); S.note(state, 'birds'); audio.ui('bird'); ambientFx.chips(hit.pos.clone(), hit.pos.clone().normalize(), '#ffffff', 6, 1.5, 0.12); }
       else if (hit.kind === 'cloud') {
         const r = ambientFx.tapCloud(hit.cloud);
@@ -270,7 +291,7 @@ function onTap(x, y, hold) {
   }
   if (p.cell < 0) return;
   const matName = MATERIALS[state._w.type[p.cell]].name;
-  const r = S.tap(state, p.cell);
+  const r = S.tap(state, p.cell, p.air);
   if (r.ok && r.knock) { drain(); return; } // the knock event gives its own cue
   if (r.ok) {
     lastTapCell = p.cell;
@@ -282,6 +303,18 @@ function onTap(x, y, hold) {
     haptic(r.broke ? 16 : 8);
   }
   drain();
+}
+
+// True if nothing solid stands between the camera and the target's own point.
+function targetVisible(hit) {
+  const wp = renderer.toWorld(hit.pos);
+  const sp = renderer.toScreen(wp);
+  if (sp.behind) return false;
+  const q = renderer.pick(sp.x, sp.y);
+  if (!q || q.cell < 0) return true;
+  const eye = renderer.ray(sp.x, sp.y).world.origin;
+  const blockD = renderer.toWorld(renderer.cellPos(q.cell)).distanceTo(eye);
+  return wp.distanceTo(eye) <= blockD + 1.0; // the block right behind or under it is fine
 }
 
 function flyFrom(cell, n, crew) {
@@ -305,7 +338,7 @@ const input = new Input(canvas, {
   rotate(dx, dy) { renderer.rotateBy(dx, dy); spin.x = spin.y = 0; },
   fling(vx, vy) { if (!settings.reduceMotion) { spin.x = vx; spin.y = vy; } },
   roll(a) { renderer.rollBy(a); },
-  zoom(f) { renderer.zoomBy(f); },
+  zoom(f, x, y, smooth) { renderer.zoomBy(f, x, y, smooth); },
   pan(dx, dy) { renderer.panBy(dx, dy); },
   resetView() { renderer.resetView(); },
   escape() { if (placing) { placing = null; ui.setPlacing(null); } else if (!document.getElementById('modal').hidden) ui.hideModal(); else ui.closeSheet(); },
@@ -313,8 +346,10 @@ const input = new Input(canvas, {
 
 function setAmbient(on) {
   ambient = on;
+  renderer.ambientMode = on; // caps shadow redraws in ambient mode
   ui.setAmbient(on);
-  if (on) { placing = null; ui.setPlacing(null); renderer.resetView(); }
+  if (on) { placing = null; ui.setPlacing(null); renderer.saveView(); renderer.resetView(); }
+  else renderer.restoreView(); // the player's zoom comes back after ambient mode
 }
 
 // ---------- Resize and quality ----------
@@ -332,21 +367,91 @@ window.addEventListener('orientationchange', () => setTimeout(resize, 250));
 window.visualViewport?.addEventListener('resize', resize);
 
 // ---------- Offline progress ----------
-function catchUp() {
-  const away = (Date.now() - (state.meta.lastSeen || Date.now())) / 1000;
+// The sim catches up in steps; here it runs in slices of a few ms per frame, so a long absence
+// never blocks the page. The result does not depend on the slicing (see S.catchUp).
+// sec (tests and the dev panel): catch up exactly this many seconds, through the same path.
+function catchUp(sec) {
+  if (catching) return;
+  const away = sec > 0 ? sec : (Date.now() - (state.meta.lastSeen || Date.now())) / 1000;
   if (away < 5) return;
-  const before = state.persist.shards, dealt = state.level.dealt;
-  S.catchUp(state, away, { night: isNight(), now: Date.now() });
-  const gained = state.persist.shards - before;
-  state.events = state.events.filter((e) => e.kind !== 'break'); // the world is rebuilt below
-  renderer.setWorld(state);
-  drain();
-  if (state.level.dealt > dealt + 1) ui.toast('While you were away', `Your crew found ${fmt(gained)} shards`, badge('shard', '#b07aff', 32));
-  state.meta.lastSeen = Date.now();
+  catching = { total: Math.min(away, GAME.maxOfflineSec), done: 0, track: {}, blocks0: state.persist.stats.blocks, world0: state.world, t0: now() };
+  if (!stepCatchUp(60)) catchUpTick();
 }
+// Slices of 25 ms on a timer, not only in frames: a slow or busy renderer must not stretch
+// the catch-up (and delay the summary). Input still runs between slices.
+function catchUpTick() { setTimeout(() => { if (catching && !stepCatchUp(25)) catchUpTick(); }, 0); }
+function stepCatchUp(budgetMs) {
+  const c = catching;
+  if (!c) return true;
+  const t0 = now();
+  do c.done += S.catchUp(state, c.total - c.done, { night: isNight(), now: Date.now() }, { maxSteps: 1, track: c.track });
+  while (!c.track.finished && now() - t0 < budgetMs);
+  if (!c.track.finished) {
+    if (!c.shown && now() - c.t0 > 400) { c.shown = true; ui.toast(`Catching up on ${awayTime(c.total)} away`, 'Your summary comes in a moment'); }
+    return false;
+  }
+  catching = null;
+  state.events = collapseAway(state.events.splice(0), c);
+  if (state.persist.stats.blocks !== c.blocks0 || state.world !== c.world0) renderer.setWorld(state);
+  state.meta.lastSeen = Date.now();
+  drain();
+  return true;
+}
+// Time away gives one summary, not a toast per event: achievements, new blocks, chests and rare
+// scenes are counted into the 'away' event. World end and level up still speak for themselves.
+const AWAY_KEEP = new Set(['worldEnd', 'newWorld', 'levelUp', 'saveFailed', 'saveBlocked', 'tabYield']);
+function collapseAway(evs, c) {
+  const n = { achievements: 0, newBlocks: 0, chestsFound: 0, rare: 0 };
+  const keep = [];
+  let away = null;
+  for (const e of evs) {
+    if (e.kind === 'away') away = e;
+    else if (e.kind === 'achievement') n.achievements++;
+    else if (e.kind === 'blockFound') n.newBlocks++;
+    else if (e.kind === 'chestFound') n.chestsFound++;
+    else if (e.kind === 'rare') n.rare++;
+    else if (e.kind === 'crewLost') life.onEvent(e); // quietly: counted in crewLost
+    else if (AWAY_KEEP.has(e.kind)) keep.push(e);
+  }
+  if (away) {
+    Object.assign(away, n, { chestsWaiting: state._w.chests.filter((ch) => ch.found && !ch.opened).length });
+    keep.unshift(away);
+  } else if (n.achievements) keep.unshift({ kind: 'away', short: true, seconds: Math.round(c.total), ...n });
+  return keep;
+}
+function awayText(ev) {
+  const part = [];
+  if (!ev.short) part.push(`${fmt(ev.blocks)} blocks dug`, `+${fmt(ev.shards)} shards`);
+  if (ev.gems > 0) part.push(`+${fmt(ev.gems)} gems`);
+  if (ev.chestsWaiting) part.push(`${ev.chestsWaiting} chest${ev.chestsWaiting > 1 ? 's' : ''} waiting to be tapped`);
+  if (ev.achievements) part.push(`${ev.achievements} new achievement${ev.achievements > 1 ? 's' : ''} to claim`);
+  if (ev.crewLost) part.push(`${ev.crewLost} crew lost`);
+  if (ev.worldEnd) part.push('End of Time reached');
+  return part.join(' · ');
+}
+function awayTime(sec) {
+  const m = Math.round(sec / 60);
+  return m < 60 ? `${Math.max(1, m)} min` : m < 48 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} days`;
+}
+
+// ---------- Two tabs: only one saves ----------
+// The newest tab (or the one the player comes back to) owns the saves. The other one saves first,
+// then stops saving; the new owner reloads that save, so nothing is lost either way.
+const tabs = createTabLock({
+  channel: typeof BroadcastChannel === 'function' ? new BroadcastChannel(KEY + 'tabs') : null,
+  id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+  onYield() { saveState(state); if (!saves.blocked) saves.blocked = 'tab'; state.events.push({ kind: 'tabYield' }); drain(); },
+  onTakeover() {
+    if (saves.blocked === 'tab') saves.blocked = null;
+    const st = loadState();
+    if (!st) return;
+    Object.assign(settings, st.meta.settings); st.meta.settings = settings;
+    state = st; startWorld(); catchUp();
+  },
+});
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { saveState(state); audio.suspend(true); }
-  else { catchUp(); audio.suspend(false); lastInput = now(); }
+  else { if (!tabs.owner) tabs.claim(); catchUp(); audio.suspend(false); lastInput = now(); }
 });
 window.addEventListener('pagehide', () => saveState(state));
 window.addEventListener('beforeunload', () => saveState(state));
@@ -385,6 +490,9 @@ function loop(t) {
   const dt = Math.min(0.1, since);       // animation step only: capped for smooth motion
 
   // Rules: 4 steps a second, on real time (a slow device must not slow the game clock).
+  // Offline rules first. The view is stale until the catch-up is done, so frames skip drawing and
+  // give the time to the catch-up (about a second on a phone for hours of crew work).
+  if (catching) { simAcc = 0; stepCatchUp(30); return; }
   simAcc += since;
   while (simAcc >= GAME.simStep) {
     simAcc -= GAME.simStep;
@@ -392,14 +500,14 @@ function loop(t) {
     drain();
   }
   saveAcc += dt;
-  if (saveAcc > 5) { saveAcc = 0; saveState(state); }
+  if (saveAcc > 5) { saveAcc = 0; idleSave(); }
   if (Math.floor(t / 30000) !== Math.floor((t - dt * 1000) / 30000)) updateSky(false);
 
   // Ambient after 2 minutes without input.
   const idleMin = GAME.idleAmbientSec / 60; // ambient mode starts quietly after 2 minutes with no touch
   if (idleMin && !ambient && !sheetOpen && document.getElementById('modal').hidden && now() - lastInput > idleMin * 60000) setAmbient(true);
   if (ambient) {
-    renderer.rotateBy(dt * 0.03, Math.sin(t / 9000) * dt * 0.006);
+    renderer.rotateBy(dt * 0.03, Math.sin(t / 9000) * dt * 0.006, false);
     renderer.dist = renderer.fitDistance() * (0.9 + 0.06 * Math.sin(t / 7000)); // slow breathing zoom
     renderer._placeCamera();
   }
@@ -439,8 +547,10 @@ applySetting('textSize', settings.textSize);
 renderer.setQuality(settings.gfx);
 resize();
 startWorld();
+tabs.claim();
 catchUp();
 drain();
+booted = true;
 requestAnimationFrame(loop);
 // Render the model icons a few at a time while the page is idle, so panels open fast.
 (() => {
@@ -451,12 +561,31 @@ requestAnimationFrame(loop);
   window.__iconJobs = jobs.length;
   setTimeout(() => ric(run, { timeout: 1000 }), 2500);
 })();
-if (!DEV && 'serviceWorker' in navigator && location.protocol === 'https:') {
+// Service worker: offline play and updates. (On a local test server only with ?sw=1.)
+const swOn = location.protocol === 'https:' || (/^(127\.0\.0\.1|localhost)$/.test(location.hostname) && /[?&]sw=1/.test(location.search));
+if (!DEV && 'serviceWorker' in navigator && swOn) {
   const hadController = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
-  // A new version took over: save with this version, then reload into the new one at once.
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
+  let swReg = null, swChecked = 0;
+  const swCheck = () => { if (swReg && Date.now() - swChecked > 60000) { swChecked = Date.now(); swReg.update().catch(() => {}); } };
+  navigator.serviceWorker.register('sw.js').then((reg) => { swReg = reg; swCheck(); }).catch(() => {});
+  // A home screen app can stay open for days: look for a new release on each return to it.
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) swCheck(); });
+  window.__swCheck = () => { swChecked = 0; swCheck(); };
+  // Ask a worker which build it serves (null if it does not answer).
+  const workerBuild = (w) => new Promise((ok) => {
+    if (!w) return ok(null);
+    const ch = new MessageChannel();
+    const t = setTimeout(() => ok(null), 1500);
+    ch.port1.onmessage = (e) => { clearTimeout(t); ok(e.data); };
+    w.postMessage('version', [ch.port2]);
+  });
+  // A new worker took over. The page itself is network-first, so it is often already the new
+  // build: reload only when the worker serves another build (save first, with this version).
+  navigator.serviceWorker.addEventListener('controllerchange', async () => {
     if (!hadController || window.__reloading) return;
+    const v = await workerBuild(navigator.serviceWorker.controller);
+    window.__swBuild = v;
+    if (v === __BUILD__ || window.__reloading) return;
     window.__reloading = true;
     saveState(state);
     location.reload();
@@ -470,14 +599,16 @@ if (loadNote === 'newer') {
   if (!tried) setTimeout(() => location.reload(), 1500);
 }
 else if (loadNote === 'broken') ui.toast('Your last save could not be read', 'A copy is kept on this device');
-if (!state.persist.stats.taps) setTimeout(() => ui.toast('Tap a block to dig', 'Drag to turn your planet'), 800);
+else if (state.restoredFrom === 'restart') ui.toast('This world started again', 'Your collection, shards and gems are all kept');
 
 function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 
 // Hooks for the developer build and the browser tests.
 window.__kyoob = {
   get state() { return state; }, S, renderer, life, ui, audio, drain, saveState: () => saveState(state), startWorld,
-  setAmbient, onTap, KEY, catchUp, showFps(on) { if (on && !fpsEl) { fpsEl = document.createElement('div'); fpsEl.id = 'fps'; document.body.appendChild(fpsEl); } else if (!on && fpsEl) { fpsEl.remove(); fpsEl = null; } },
+  setAmbient, onTap, KEY, saves,
+  // Advance the game by sec seconds of time away, through the same path as a real return.
+  async catchUp(sec) { window.__lastAway = null; catchUp(sec); while (catching) { stepCatchUp(50); await new Promise((ok) => setTimeout(ok, 0)); } return window.__lastAway || null; }, tabs, build: __BUILD__, get catching() { return catching; }, showFps(on) { if (on && !fpsEl) { fpsEl = document.createElement('div'); fpsEl.id = 'fps'; document.body.appendChild(fpsEl); } else if (!on && fpsEl) { fpsEl.remove(); fpsEl = null; } },
   setLastInput(v) { lastInput = v; },
   get inputLog() { return input.log; },
   requestSave,

@@ -1,3 +1,7 @@
 node_modules/
 dist/
 dev-build/
+.dist-tmp/
+.dev-build-tmp/
+docs/spec-v1.md
+docs/owner-requests.md

@@ -1,35 +1,37 @@
 // Kyoob: the living layer. Crew, companions, guards, birds, rare events.
 // Reads sim state. Changes sim state only through sim actions (discover).
 import * as THREE from 'three';
-import { ModelBank, CREW_LOOKS, PUCHU_LOOK, baseMatrix } from './models.js';
+import { ModelPool, CREW_LOOKS, PUCHU_LOOK, guardLook, speciesModel, speciesPalette, baseMatrix } from './models.js';
 import { cubeDist, CEIL_H } from './render.js';
 import { CREW, RARITY, VARIANTS, VARIANT_WEIGHTS, GAME } from './content.js';
 import { COMPANIONS, COMPANION_COLORS, VARIANT_TINTS, FAMILIES, MATERIALS } from './data.js';
 import { isDiggable, NEIGHBORS6 } from './world.js';
 import * as S from './sim.js';
 
-const MOVE_ARCH = { walk: 'quad', hop: 'hopper', fly: 'flyer', swim: 'swimmer', float: 'floater' };
-const GUARD_COLORS = ['#6aaa5a', '#e8e4d8', '#c8b07a', '#8aa8b0', '#4a8a8a', '#e8a07a', '#f5c83a', '#2a2a32', '#6a4aaa'];
+// Each species has its own model (models.js speciesModel); its move type only picks the motion.
 const DRAGON_COLORS = [['#5cb85a', '#f5d23a'], ['#3a8a4a', '#c8a07a'], ['#e8a03a', '#ff5a3a'], ['#e8f4ff', '#8ac8ff'], ['#3a8ac8', '#bff4ff'],
   ['#c83a2a', '#ffb02a'], ['#3a3a42', '#ff7a2a'], ['#6a3a9a', '#e8c8ff'], ['#1a1430', '#b48cff']];
 
 const V = () => new THREE.Vector3();
+// Smallest tap target on screen, in CSS pixels, per kind (the phone needs at least 28 px).
+const MIN_TAP_PX = { chest: 36, guard: 32, wild: 28, door: 28, dragon: 28, bird: 24 };
+const TAP_PRIORITY = { chest: 0, guard: 0, door: 1, wild: 1, dragon: 1, bird: 2, cloud: 3 };
+const CHEST_SCALE = 2.0; // the chest model is half a block: drawn one block big
 const tmpM = new THREE.Matrix4();
 
 export class Life {
   constructor(renderer) {
     this.r = renderer;
     const g = renderer.planet;
-    this.banks = {};
-    for (const a of ['biped', 'goalem', 'cart', 'tnt', 'beacon', 'sculk', 'bore', 'voidEngine', 'quad', 'hopper', 'flyer', 'swimmer', 'floater', 'dragon', 'heart', 'lantern', 'halo']) {
-      this.banks[a] = new ModelBank(g, a, a === 'biped' ? 480 : a === 'heart' || a === 'lantern' ? 48 : 240);
-    }
+    // Every figure on the planet is drawn by one pool: 2 draw calls (lit + glow parts).
+    this.pool = new ModelPool(g, 4096);
     this.units = new Map();   // unit id -> visual state
     this.wild = [];           // wild companions on the planet
     this.birds = [];
     this.hearts = [];         // { pos, up, t }
     this.fx = [];             // rare event visuals: { kind, t, dur, ... }
     this.pickables = [];
+    this.chestVis = new Map();
     this.time = 0;
     this.spawnTimer = 3;
   }
@@ -41,6 +43,7 @@ export class Life {
     this.wild = [];
     this.hearts = [];
     this.fx = [];
+    this.chestVis = new Map();
     this.birds = Array.from({ length: 7 }, (_, i) => ({
       dir: V().randomDirection(), axis: V().randomDirection(), speed: 0.12 + Math.random() * 0.1, h: CEIL_H - 3 - Math.random() * 2,
       scatter: 0, seed: i,
@@ -58,10 +61,10 @@ export class Life {
   }
 
   // Feet position: on top of the first solid block below the cell, along -up (gravity).
-  feet(cell, up) {
+  feet(cell, up, maxDrop = 8) {
     const w = this.w, G = w.G;
     let x = cell % G, y = ((cell / G) | 0) % G, z = (cell / (G * G)) | 0, drop = 0;
-    for (let k = 0; k < 8; k++) {
+    for (let k = 0; k < maxDrop; k++) {
       const nx = x - up.x, ny = y - up.y, nz = z - up.z;
       if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) break;
       const t = w.type[nx + G * (ny + G * nz)];
@@ -119,19 +122,31 @@ export class Life {
 
   // Hit test for taps. Returns the nearest pickable on the ray, or null.
   // accept(p) can skip targets (for example birds over the planet), so the next one can take the tap.
+  // Each pickable's tap radius is at least minPx screen pixels (MIN_TAP_PX), so small figures
+  // are easy to hit at the default zoom. Chests and guards win over life, life over clouds.
+  // A target hit only through its enlarged tap radius never beats a target that is really under
+  // the finger and nearer to the camera (a door below a cloud must not take the cloud's tap).
   pickRay(ray, accept = null) {
-    let best = null, bd = Infinity;
+    let best = null, bd = Infinity, bp = 9, bestExact = false;
+    let near = null, nd = Infinity; // the nearest target that is really under the finger
     const wp = V();
     const all = this.r.ambient ? this.pickables.concat(this.r.ambient.cloudPickables()) : this.pickables;
+    const cam = this.r.camera;
+    const perPx = cam && cam.isPerspectiveCamera ? 2 * Math.tan((cam.fov * Math.PI) / 360) / Math.max(1, this.r.vh || 800) : 0;
     for (const p of all) {
       if (accept && !accept(p)) continue;
       this.r.toWorld(p.pos, wp);
-      const d = ray.distanceSqToPoint(wp);
-      if (d < p.radius * p.radius) {
-        const along = wp.clone().sub(ray.origin).dot(ray.direction);
-        if (along > 0 && along < bd) { bd = along; best = p; }
-      }
+      const along = wp.clone().sub(ray.origin).dot(ray.direction);
+      if (along <= 0) continue;
+      const d2 = ray.distanceSqToPoint(wp);
+      const r = Math.max(p.radius, (p.minPx || MIN_TAP_PX[p.kind] || 0) * perPx * along);
+      if (d2 >= r * r) continue;
+      const exact = d2 < p.radius * p.radius;
+      if (exact && along < nd) { nd = along; near = p; }
+      const pri = TAP_PRIORITY[p.kind] ?? 2;
+      if (pri < bp || (pri === bp && along < bd)) { bp = pri; bd = along; best = p; bestExact = exact; }
     }
+    if (best && !bestExact && near && nd < bd) return near;
     return best;
   }
 
@@ -152,7 +167,7 @@ export class Life {
     this.time += dt;
     const st = this.state, L = st.level, w = this.w;
     this.pickables.length = 0;
-    for (const b of Object.values(this.banks)) b.begin();
+    this.pool.begin();
     const pose = { t: this.time, walk: 0, swing: -1, seed: 0 };
     const up = V(), fw = V(), pos = V();
 
@@ -184,13 +199,14 @@ export class Life {
       if (u.target >= 0 && k >= 1) fw.copy(this.r.cellPos(u.target)).sub(cellP);
       else fw.copy(vis.to).sub(vis.from);
       if (fw.lengthSq() < 1e-6) fw.set(up.y, up.z, up.x);
-      baseMatrix(tmpM, pos, up, fw);
       const hitRate = CREW.types[u.type].hitsPerSec;
       pose.walk = k < 1 ? 1 : 0;
       pose.swing = k >= 1 && u.target >= 0 ? (this.time * Math.min(3, hitRate) + vis.seed) % 1 : -1;
       pose.seed = vis.seed;
-      const look = u.type === 0 && u.gender === 'f' ? { ...PUCHU_LOOK, showBow: true } : CREW_LOOKS[u.type];
-      this.banks[look.arch].push(tmpM, look, pose, 0.6 + 0.4 * easeOut(vis.spawn));
+      const look = u.type === 0 && u.gender === 'f' ? PUCHU_LOOK : CREW_LOOKS[u.type];
+      const sc = this._habit(u, vis, k, dt, pos, up, fw, pose, look);
+      baseMatrix(tmpM, pos, up, fw);
+      this.pool.push(look.arch, tmpM, look, pose, (0.6 + 0.4 * easeOut(vis.spawn)) * sc);
     }
     for (const id of this.units.keys()) if (!seen.has(id)) this.units.delete(id);
 
@@ -221,7 +237,7 @@ export class Life {
       // A golden halo marks a companion that the player brought here.
       const hp = pos.clone().addScaledVector(upv, 1.25 + Math.sin(this.time * 2 + sp) * 0.06);
       baseMatrix(tmpM, hp, upv, V().set(1, 0, 0).applyAxisAngle(upv, this.time * 0.8));
-      this.banks.halo.push(tmpM, {}, { t: this.time, seed: sp }, 1);
+      this.pool.push('halo', tmpM, {}, { t: this.time, seed: sp }, 1);
       if (L.pair && !L.pair.homeless && Math.random() < dt * 0.05) this.hearts.push({ pos: pos.clone(), up: upv.clone(), t: 0 });
     }
 
@@ -264,15 +280,62 @@ export class Life {
       const target = L.units[0] ? this.r.cellPos(L.units[0].pos) : V();
       baseMatrix(tmpM, pos, upv, target.clone().sub(pos));
       pose.walk = g.windup > 0 ? 0 : 1; pose.swing = -1; pose.seed = 0.7;
-      const gc = GUARD_COLORS[this.fam];
-      this.banks.biped.push(tmpM, { p: gc, s: '#3a3a4a', t: '#5a5a63', h: '#3a2a1a', hair: gc, k: '#c8102e' }, pose, 0.6 + 0.6 * rise);
+      this.pool.push('guard', tmpM, guardLook(this.fam), pose, 0.6 + 0.6 * rise);
       this.pickables.push({ kind: 'guard', pos: pos.clone().addScaledVector(upv, 0.6), radius: 1.3 });
     }
 
-    // --- Birds above the faces, under the ceiling ---
+    // --- Found chests: they wait in their cell for the player's tap. Crew never open them.
+    // Drawn one block big, with a light column (ambient beacon) and a generous tap target. ---
+    const beacons = [];
+    w.chests.forEach((ch, idx) => {
+      if (!ch.found || ch.opened) return;
+      const upv = this.upFor(ch.cell);
+      // Gravity: the chest rests on the first solid block below it, toward the face. When
+      // that block breaks, it falls (smoothly) to the next one. It never floats.
+      const rest = this.feet(ch.cell, upv, w.G);
+      const cv = this.chestVis.get(idx) || (this.chestVis.set(idx, {}), this.chestVis.get(idx)); // view-only state
+      if (!cv.at) cv.at = rest.clone();
+      else if (cv.at.distanceToSquared(rest) > 1e-4) {
+        const d = cv.at.clone().sub(rest), along = d.dot(upv);
+        if (along > 0) { cv.v = (cv.v || 0) + 18 * dt; cv.at.addScaledVector(upv, -Math.min(along, cv.v * dt)); }
+        else cv.at.copy(rest); // the floor rose (a heal): stand on it
+        if (cv.at.distanceToSquared(rest) <= 1e-4) cv.v = 0;
+      }
+      pos.copy(cv.at);
+      const bob = 0.06 + Math.sin(this.time * 2.2 + idx) * 0.06;
+      pos.addScaledVector(upv, bob);
+      fw.set(upv.y, upv.z, upv.x).applyAxisAngle(upv, idx * 1.3 + Math.sin(this.time * 0.8 + idx) * 0.15);
+      baseMatrix(tmpM, pos, upv, fw);
+      const glint = 0.5 + 0.5 * Math.sin(this.time * 3 + idx * 2);
+      this.pool.push('chest', tmpM, { p: '#c0843e', s: '#5a3a22', k: '#2a1a10', glow: glint > 0.8 ? '#fff6c0' : '#ffd45a' }, { t: this.time, walk: 0, swing: -1, seed: idx }, CHEST_SCALE);
+      beacons.push({ p: pos.clone(), up: upv.clone() });
+      // A soft glint: a few sparkles now and then.
+      cv.g = (cv.g || 0) - dt;
+      if (cv.g <= 0 && this.r.ambient) { cv.g = 1.2 + Math.random() * 1.4; this.r.ambient.chips(pos.clone().addScaledVector(upv, 0.5), upv, '#fff2a8', 2, 0.7, 0.07); }
+      this.pickables.push({ kind: 'chest', idx, pos: pos.clone().addScaledVector(upv, 0.45), radius: 1.2, minPx: MIN_TAP_PX.chest });
+    });
+    if (this.r.ambient) this.r.ambient.beacons = beacons;
+
+    // --- Doors: a warm lantern hangs beside each door that still stands; the door is a tap
+    // target (knock). A damaged structure loses its lantern, like its chimney smoke. ---
+    for (const st of w.structures) {
+      if (st.door < 0 || st.damaged || w.type[st.door] !== 0) continue;
+      const d = this._doorFrame(st);
+      if (!d) continue;
+      pos.copy(d.p).addScaledVector(d.out, 0.62).addScaledVector(d.up, 0.55).addScaledVector(d.side, 0.42);
+      baseMatrix(tmpM, pos, d.up, d.out);
+      const flick = 0.9 + 0.1 * Math.sin(this.time * 7 + st.id * 3);
+      this.pool.push('lantern', tmpM, {}, { t: this.time, seed: st.id }, 2.6 * flick, this.night ? '#ffcf6a' : '#ffd890');
+      this.pickables.push({ kind: 'door', structure: st.id, pos: d.p.clone().addScaledVector(d.out, 0.4), radius: 0.7, minPx: MIN_TAP_PX.door });
+    }
+
+    // --- Birds above the faces, under the ceiling. Each bird shows only while the face
+    // under it has vibe above its own share, so a dug face has fewer birds. ---
     const half = GAME.planet / 2;
+    const vibe = this._vibe();
     if (life > 0.1) this.birds.forEach((b, i) => {
       b.dir.applyAxisAngle(b.axis, b.speed * dt * (b.scatter > 0 ? 3 : 1)).normalize();
+      if ((i + 0.5) / this.birds.length >= vibe[faceOfDir(b.dir)]) return;
       b.scatter = Math.max(0, b.scatter - dt);
       const r = cubeDist(b.dir, half) + b.h + (b.scatter > 0 ? 1.2 : 0);
       pos.copy(b.dir).multiplyScalar(r);
@@ -280,7 +343,7 @@ export class Life {
       baseMatrix(tmpM, pos, b.dir, fw);
       pose.walk = 1; pose.swing = -1; pose.seed = b.seed;
       const pal = { p: this.night ? '#3a3a5a' : '#f4f4f8', s: this.night ? '#2a2a3a' : '#d8dce8', k: '#222' };
-      this.banks.flyer.push(tmpM, pal, pose, 0.7);
+      this.pool.push('skybird', tmpM, pal, pose, 0.7);
       this.pickables.push({ kind: 'bird', index: i, pos: pos.clone(), radius: 1.0 });
     });
 
@@ -298,11 +361,60 @@ export class Life {
       pos.copy(hh.pos).addScaledVector(hh.up, 0.8 + hh.t * 0.6);
       baseMatrix(tmpM, pos, hh.up, V().set(hh.up.y, hh.up.z, hh.up.x));
       pose.walk = 0; pose.seed = hh.t;
-      this.banks.heart.push(tmpM, {}, pose, Math.sin(Math.min(1, hh.t / 2.2) * Math.PI));
+      this.pool.push('heart', tmpM, {}, pose, Math.sin(Math.min(1, hh.t / 2.2) * Math.PI));
     }
 
-    for (const b of Object.values(this.banks)) b.end();
+    this.pool.end();
   }
+
+  // Crew habits (world-end rewards): a unit whose type has unlocked habits plays one now and
+  // then (every 25-75 s, at rest). Habit j of a type uses move j: 0 hop, 1 turn around,
+  // 2 sparkle, 3 slow nod/rest. Changes pos, fw and pose in place; returns a scale factor.
+  _habit(u, vis, k, dt, pos, up, fw, pose, look) {
+    const mask = (this.state.persist.quirks || {})[u.type] || 0;
+    if (!mask) { vis.habit = null; return 1; }
+    if (!vis.habit) {
+      vis.habitT = (vis.habitT ?? 8 + Math.random() * 30) - dt;
+      if (vis.habitT > 0 || k < 1) return 1;
+      const owned = [0, 1, 2, 3].filter((j) => mask & (1 << j));
+      vis.habit = { j: owned[Math.floor(Math.random() * owned.length)], t: 0, dur: 2.6 };
+      vis.habitT = 25 + Math.random() * 50;
+      this.habitsPlayed = (this.habitsPlayed || 0) + 1;
+    }
+    const h = vis.habit;
+    h.t += dt;
+    const a = Math.min(1, h.t / h.dur), env = Math.sin(Math.PI * a);
+    pose.swing = -1; pose.walk = 0;
+    let sc = 1;
+    if (h.j === 0) { pos.addScaledVector(up, Math.abs(Math.sin(h.t * 7)) * 0.28 * env); }
+    else if (h.j === 1) { fw.applyAxisAngle(up, a * Math.PI * 2); }
+    else if (h.j === 2) {
+      if (this.r.ambient && Math.random() < dt * 4) this.r.ambient.chips(pos.clone().addScaledVector(up, 0.8), up, look.glow || look.p || '#fff2a8', 1, 0.8, 0.07);
+      sc = 1 + 0.06 * env * Math.sin(h.t * 10);
+    } else { pos.addScaledVector(up, -0.06 * env); sc = 1 - 0.08 * env; }
+    if (h.t >= h.dur) vis.habit = null;
+    return sc;
+  }
+
+  // Door geometry (cached per structure): door cell center p, its up, the outward direction
+  // (from the room cell behind the door to the door), and a side vector along the wall.
+  _doorFrame(st) {
+    this._doors = this._doors && this._doorsW === this.w ? this._doors : (this._doorsW = this.w, new Map());
+    if (this._doors.has(st.id)) return this._doors.get(st.id);
+    const w = this.w, G = w.G, door = st.door;
+    const inner = st.room.find((c) => c !== door && [1, -1, G, -G, G * G, -G * G].some((k) => c + k === door));
+    let f = null;
+    if (inner !== undefined) {
+      const p = this.r.cellPos(door), up = this.upFor(door);
+      const out = p.clone().sub(this.r.cellPos(inner)).normalize();
+      f = { p, up, out, side: V().crossVectors(up, out).normalize() };
+    }
+    this._doors.set(st.id, f);
+    return f;
+  }
+
+  // Face vibe from the ambient layer's per-second cache (never computed per frame here).
+  _vibe() { return (this.r.ambient && this.r.ambient.faceVibe) || ONES; }
 
   _faceLife() {
     // Share of the planet that is still there: life leaves as the planet is dug.
@@ -321,6 +433,8 @@ export class Life {
     const cell = this.surfaceSpot();
     if (cell < 0) return;
     const up = this.upFor(cell);
+    // Fewer visitors on a dug face: the spawn passes in proportion to its vibe.
+    if (Math.random() >= this._vibe()[faceOfDir(up)]) return;
     const p = this.feet(cell, up);
     this.wild.push({ species, variant: Math.min(variant, 5), cell, up, pos: p.clone(), from: p.clone(), to: p.clone(), k: 1, step: 1, life: 120 + Math.random() * 90, seed: Math.random(), found: false });
   }
@@ -343,12 +457,11 @@ export class Life {
   }
 
   _drawCompanion(c, species, variant, base, pose, scale = 1) {
-    const [p, s] = COMPANION_COLORS[c.name] || ['#cccccc', '#999999'];
     const vname = VARIANTS[variant];
-    const pal = { p, s: vname === 'spotted' ? '#3a3030' : s, k: '#1e1a22', w: '#ffffff' };
-    const tint = VARIANT_TINTS[vname];
-    const arch = MOVE_ARCH[c.move] || 'quad';
-    this.banks[arch].push(base, pal, pose, (0.85 + c.rarity * 0.08) * scale, tint);
+    const pal = speciesPalette(c.name, COMPANION_COLORS[c.name], vname);
+    pose.hop = c.move === 'hop';
+    this.pool.push(speciesModel(c.name), base, pal, pose, (0.85 + c.rarity * 0.08) * scale, VARIANT_TINTS[vname]);
+    pose.hop = false;
   }
 
   _drawPair(pair, dt, env) {
@@ -369,7 +482,7 @@ export class Life {
     const pose = { t: this.time, walk: 0, swing: -1, seed: 0.2 };
     const apart = scene === 0 ? 0.22 : 0.34;
     const dance = scene === 4 ? Math.sin(this.time * 3) * 0.3 : 0;
-    for (const [k, look] of [[-1, { ...CREW_LOOKS[0] }], [1, { ...PUCHU_LOOK, showBow: true }]]) {
+    for (const [k, look] of [[-1, CREW_LOOKS[0]], [1, PUCHU_LOOK]]) {
       const q = p.clone().addScaledVector(side, k * apart);
       if (scene === 3 && home) q.addScaledVector(up, 4);
       if (scene === 4) q.addScaledVector(up, Math.abs(Math.sin(this.time * 6 + k)) * 0.12);
@@ -377,11 +490,11 @@ export class Life {
       baseMatrix(tmpM, q, up, face);
       pose.swing = scene === 2 && k === 1 ? (this.time * 1.5) % 1 : -1;
       pose.seed = k > 0 ? 0.5 : 0.1;
-      this.banks.biped.push(tmpM, look, pose, 1);
+      this.pool.push(look.arch, tmpM, look, pose, 1);
     }
     if (scene === 1) { // the shared apple
       baseMatrix(tmpM, p.clone().addScaledVector(up, 0.45), up, out);
-      this.banks.lantern.push(tmpM, {}, { t: this.time, seed: 0 }, 0.4, '#ff3a3a');
+      this.pool.push('lantern', tmpM, {}, { t: this.time, seed: 0 }, 0.4, '#ff3a3a');
     }
     if (Math.random() < dt * 0.4) this.hearts.push({ pos: p.clone(), up: up.clone(), t: 0 });
   }
@@ -403,7 +516,7 @@ export class Life {
         fw = V().crossVectors(fx.axis, fx.dir);
       }
       baseMatrix(tmpM, pos, up, fw);
-      this.banks.dragon.push(tmpM, { p, s, k: '#111' }, pose, fade);
+      this.pool.push('dragon', tmpM, { p, s, k: '#111' }, pose, fade);
       this.pickables.push({ kind: 'dragon', pos: pos.clone(), radius: 2.2 });
       if (fx.scene === 4 && Math.random() < dt * 2) this.hearts.push({ pos: pos.clone(), up: up.clone(), t: 0 });
     } else if (fx.kind === 'lanterns') {
@@ -413,26 +526,32 @@ export class Life {
         const h = Math.min(CEIL_H - 1, k * 0.45);
         const p = it.start.clone().addScaledVector(it.up, h).addScaledVector(it.drift, Math.sin(k * 0.7));
         baseMatrix(tmpM, p, it.up, V().set(it.up.y, it.up.z, it.up.x));
-        this.banks.lantern.push(tmpM, {}, { t: this.time, seed: it.delay }, fade);
+        this.pool.push('lantern', tmpM, {}, { t: this.time, seed: it.delay }, fade);
       }
     } else if (fx.kind === 'wanderer' && fx.cell >= 0) {
       const p = this.feet(fx.cell, fx.up);
       const side = V().set(fx.up.y, fx.up.z, fx.up.x).normalize();
       baseMatrix(tmpM, p, fx.up, side.clone().cross(fx.up));
-      this.banks.biped.push(tmpM, { p: '#5a3a8a', s: '#3a2a5a', t: '#8a6440', h: '#8a6440', hair: '#e8e8e8', k: '#1e1a22' }, { ...pose, walk: 0, swing: fx.scene === 1 ? (this.time % 1) : -1 }, fade);
+      this.pool.push('biped', tmpM, { p: '#5a3a8a', s: '#3a2a5a', t: '#8a6440', h: '#8a6440', hair: '#e8e8e8', k: '#1e1a22' }, { ...pose, walk: 0, swing: fx.scene === 1 ? (this.time % 1) : -1 }, fade);
       for (const k of [1, 2]) {
         baseMatrix(tmpM, p.clone().addScaledVector(side, k * 0.9), fx.up, side.clone().cross(fx.up));
-        this.banks.quad.push(tmpM, { p: '#e9dcc2', s: '#5a3a8a', k: '#1e1a22' }, { ...pose, walk: 0, seed: k }, fade);
+        this.pool.push('sp:Lama', tmpM, { p: '#e9dcc2', s: '#5a3a8a', k: '#1e1a22' }, { ...pose, walk: 0, seed: k }, fade); // the wanderer's llamas
       }
     } else if (fx.kind === 'stars') {
       if (!fx.landed && fx.t > 4) { fx.landed = this.surfaceSpot(); }
       if (fx.landed >= 0 && fx.landed !== undefined && fx.landed !== false) {
         const up = this.upFor(fx.landed);
         baseMatrix(tmpM, this.feet(fx.landed, up), up, V().set(up.y, up.z, up.x));
-        this.banks.lantern.push(tmpM, {}, { t: this.time, seed: 1 }, fade * 1.2, '#ffffff');
+        this.pool.push('lantern', tmpM, {}, { t: this.time, seed: 1 }, fade * 1.2, '#ffffff');
       }
     }
   }
 }
 
+const ONES = [1, 1, 1, 1, 1, 1];
+// Face index (world.js FACES order) of the face a direction points at.
+function faceOfDir(d) {
+  const ax = Math.abs(d.x) >= Math.abs(d.y) ? (Math.abs(d.x) >= Math.abs(d.z) ? 0 : 2) : (Math.abs(d.y) >= Math.abs(d.z) ? 1 : 2);
+  return ax * 2 + (d.getComponent(ax) > 0 ? 1 : 0);
+}
 function easeOut(x) { return 1 - (1 - x) * (1 - x); }

@@ -4,7 +4,8 @@
 const DEAD_ZONE = 10;     // px before a press becomes a drag
 const HOLD_MS = 300;      // press time before a hold arms
 const HOLD_GRACE = 160;   // the first hold hit waits this long, so late move events can still cancel it
-const ROT_PER_PX = 0.0065;
+const ROT_PER_PX = 0.0065; // at full view; the renderer scales it down when zoomed in
+const WHEEL_ZOOM = 0.0025; // per wheel pixel (one notch is about 100 px: x1.28)
 
 export class Input {
   constructor(el, h) {
@@ -19,9 +20,19 @@ export class Input {
     el.addEventListener('pointerup', (e) => this.up(e));
     el.addEventListener('pointercancel', (e) => this.cancel(e));
     el.addEventListener('lostpointercapture', (e) => this.cancel(e));
-    el.addEventListener('wheel', (e) => { e.preventDefault(); h.activity(); h.zoom(Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+    el.addEventListener('wheel', (e) => this.wheel(e), { passive: false });
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', (e) => this.key(e));
+  }
+
+  // Wheel: about 13 notches from the whole planet to 2 blocks across, eased, toward the cursor.
+  // Ctrl + wheel is a trackpad pinch: small deltas, so a larger factor.
+  wheel(e) {
+    e.preventDefault();
+    if (this.h.activity(true) === 'wake') return;
+    const unit = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+    const dy = Math.max(-120, Math.min(120, e.deltaY * unit));
+    this.h.zoom(Math.exp(-dy * (e.ctrlKey ? 0.01 : WHEEL_ZOOM)), e.clientX, e.clientY, true);
   }
 
   note(what, e) { this.log.push(`${Math.round(e ? e.timeStamp : performance.now())} ${what} ${this.mode}`); if (this.log.length > 40) this.log.shift(); }
@@ -78,7 +89,7 @@ export class Input {
     if (this.mode === 'blocked') return;
     if (this.mode === 'multi' && this.ptrs.size >= 2) {
       const m = this.measure(), o = this.multi;
-      this.h.zoom(m.d / o.d);
+      this.h.zoom(m.d / o.d, m.cx, m.cy); // proportional: the content scales with the fingers
       this.h.pan(m.cx - o.cx, m.cy - o.cy);
       let da = m.ang - o.ang;
       if (da > Math.PI) da -= 2 * Math.PI; if (da < -Math.PI) da += 2 * Math.PI;

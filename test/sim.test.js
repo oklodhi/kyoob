@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as S from '../src/sim.js';
-import { GAME, CREW, TOOLS, CHESTS, RARE_EVENTS, ECONOMY } from '../src/content.js';
+import { GAME, CREW, TOOLS, CHESTS, RARE_EVENTS, ECONOMY, POTIONS, BUFFS } from '../src/content.js';
 import { MATERIALS, MAT, BIOMES, FAMILIES, COMPANIONS } from '../src/data.js';
-import { generateWorld, coords, NEIGHBORS6 } from '../src/world.js';
+import { generateWorld, coords, NEIGHBORS6, chimneyCell, structureLive } from '../src/world.js';
 import { cyrb53 } from '../src/rng.js';
 
 const hashArr = (a) => cyrb53(Buffer.from(a.buffer).toString('base64'));
@@ -73,20 +73,28 @@ test('tap: 1 tap breaks dirt or grass with the first tool; taps are as fast as t
   assert.equal(s.persist.stats.taps, 2);
 });
 
-test('knock: a tap next to a door knocks, gives a small gift once, and does not dig', () => {
+test('knock: only a tap into the door opening knocks; walls beside the door dig', () => {
   const s = S.newRun('kn');
-  const st = s._w.structures.find((x) => x.door >= 0);
+  const w = s._w;
+  const st = w.structures.find((x) => x.door >= 0);
   assert.ok(st, 'a structure with a door');
-  const wall = st.cells.find((c) => [1, -1, s._w.G, -s._w.G, s._w.G * s._w.G, -s._w.G * s._w.G].some((d) => c + d === st.door));
-  const hp = s._w.hp[wall], g0 = s.persist.gems;
-  const r = S.tap(s, wall);
+  const wall = st.cells.find((c) => [1, -1, w.G, -w.G, w.G * w.G, -w.G * w.G].some((d) => c + d === st.door));
+  const hp = w.hp[wall], g0 = s.persist.gems;
+  const r = S.tap(s, wall, st.door); // the tap hit the wall's face inside the door opening
   assert.ok(r.ok && r.knock);
-  assert.equal(s._w.hp[wall], hp, 'no damage');
+  assert.equal(w.hp[wall], hp, 'no damage');
   assert.ok(s.persist.gems > g0, 'a small gift');
   const g1 = s.persist.gems;
-  S.tap(s, wall);
+  S.tap(s, wall, st.door);
   assert.equal(s.persist.gems, g1, 'the gift comes once per structure');
   assert.equal(s.persist.stats.knocks, 2);
+  // The same wall tapped from outside (its outer face) digs.
+  const outside = [1, -1, w.G, -w.G, w.G * w.G, -w.G * w.G].map((d) => wall + d).find((a) => a !== st.door && w.type[a] === 0 && w.reach[a]);
+  if (outside !== undefined) {
+    const r2 = S.tap(s, wall, outside);
+    assert.ok(r2.ok && !r2.knock, 'a wall beside the door can be dug');
+    assert.ok(w.hp[wall] < hp || w.type[wall] === 0);
+  }
 });
 
 test('tap: hidden blocks and air are rejected', () => {
@@ -233,6 +241,9 @@ test('chests: potion, collectible and guarded scenarios', () => {
     const chest = t._w.chests[0];
     chest.scenario = scen;
     S.devBreak(t, chest.cell);
+    assert.equal(chest.found, true);
+    assert.equal(chest.opened, false, 'a broken block only finds the chest');
+    assert.ok(S.openChestAt(t, 0).ok);
     assert.equal(chest.opened, true);
     if (scen === 'potion') assert.equal(t.level.potions.length, 1);
     else assert.equal(Object.keys(t.persist.discovered).length, 1);
@@ -241,6 +252,8 @@ test('chests: potion, collectible and guarded scenarios', () => {
   const g = S.newRun('ch');
   g._w.chests[0].scenario = 'guarded';
   S.devBreak(g, g._w.chests[0].cell);
+  assert.equal(g.level.guard, null, 'no guard until the player opens the chest');
+  S.openChestAt(g, 0);
   assert.ok(g.level.guard);
   const taps = g.level.guard.taps;
   assert.equal(taps, CHESTS.guardTaps(g._w.family));
@@ -260,6 +273,7 @@ test('guard: without the player it kills the nearest unit, chest gives 1 item', 
   const near = airNextTo(s, s._w.frontier.values().next().value);
   S.placeCrew(s, 0, near);
   S.devBreak(s, chest.cell);
+  S.openChestAt(s, 0);
   for (let i = 0; i < 200 && s.level.guard; i++) S.step(s, 1, { online: true });
   assert.equal(s.level.guard, null);
   assert.equal(s.persist.stats.crewLost, 1);
@@ -272,6 +286,7 @@ test('guard taps are as fast as the finger', () => {
   const s = S.newRun('gt');
   s._w.chests[0].scenario = 'guarded';
   S.devBreak(s, s._w.chests[0].cell);
+  S.openChestAt(s, 0);
   const n = s.level.guard.taps;
   for (let i = 0; i < n; i++) assert.ok(S.tapGuard(s).ok);
   assert.equal(s.level.guard, null, 'defeated by fast taps');
@@ -443,12 +458,13 @@ test('saves: the planet comes from the save, not the generator', () => {
   assert.equal(hashArr(r.state._w.orig.type), hashArr(s._w.orig.type));
   assert.equal(r.state._w.structures.length, s._w.structures.length);
   assert.deepEqual(r.state._w.chests.map((c) => c.cell), s._w.chests.map((c) => c.cell));
-  // A save without a snapshot (older format) still loads from the seed.
+  // A save without a snapshot (older format) loads: counters kept, the world starts again.
   const wrap = JSON.parse(text), body = JSON.parse(wrap.body);
   delete body.level.snap; wrap.body = JSON.stringify(body); wrap.hash = cyrb53(wrap.body);
   const old = S.deserialize(JSON.stringify(wrap));
   assert.ok(old.ok);
-  assert.equal(old.state.restoredFrom, 'seed');
+  assert.equal(old.state.restoredFrom, 'restart');
+  assert.equal(old.state.persist.stats.blocks, s.persist.stats.blocks);
 });
 
 test('saves: lifetime counts carry across worlds and reloads', () => {
@@ -468,4 +484,350 @@ test('saves: lifetime counts carry across worlds and reloads', () => {
     assert.equal(s.world, w + 2, 'world');
   }
   assert.ok(blocks > 1000);
+});
+
+// ---------- Round 6: chests found by anyone, opened only by the player ----------
+
+// Break one block directly (dev tool: works on buried blocks too).
+const breakAround = (s, cell) => { S.devBreak(s, cell); assert.equal(s._w.type[cell], 0); };
+
+test('chests: crew breaking the block finds the chest but never opens it', () => {
+  const s = S.newRun('cf');
+  s.persist.shards = 1e12;
+  const w = s._w;
+  const k = w.chests.findIndex((c) => w.frontier.has(c.cell));
+  const idx = k >= 0 ? k : 0;
+  const chest = w.chests[idx];
+  chest.scenario = 'potion';
+  // Put crew next to the chest and let them dig for a while.
+  const stand = airNextTo(s, w.frontier.values().next().value);
+  for (let i = 0; i < 30; i++) S.placeCrew(s, 7, stand);
+  for (let i = 0; i < 600 && w.type[chest.cell] !== 0; i++) S.step(s, 1, { online: true });
+  if (w.type[chest.cell] !== 0) breakAround(s, chest.cell);
+  const evs = s.events.splice(0);
+  assert.equal(chest.found, true);
+  assert.equal(chest.opened, false, 'crew never open a chest');
+  assert.ok(evs.some((e) => e.kind === 'chestFound' && e.idx === idx && e.cell === chest.cell));
+  assert.ok(!evs.some((e) => e.kind === 'chest'));
+  for (let i = 0; i < 60; i++) S.step(s, 1, { online: true });
+  assert.equal(chest.opened, false, 'still closed after more crew time');
+  assert.equal(s.persist.stats.chests, 0);
+});
+
+test('chests: openChestAt works only on a found, closed chest, and gives a reward', () => {
+  const s = S.newRun('oc');
+  const chest = s._w.chests[0];
+  chest.scenario = 'potion';
+  assert.equal(S.openChestAt(s, 0).reason, 'hidden');
+  assert.equal(S.openChestAt(s, 99).reason, 'no-chest');
+  breakAround(s, chest.cell);
+  s.events.length = 0;
+  const r = S.openChestAt(s, 0);
+  assert.ok(r.ok);
+  assert.equal(r.reward.kind, 'potion');
+  assert.ok(r.reward.desc && r.reward.name && r.reward.seconds > 0);
+  const ev = s.events.find((e) => e.kind === 'chest');
+  assert.deepEqual(ev.reward, r.reward);
+  assert.equal(ev.cell, chest.cell);
+  assert.equal(s.events[0].kind, 'chest', 'the chest event comes before its potion event');
+  assert.equal(S.openChestAt(s, 0).reason, 'opened');
+  assert.equal(s.persist.stats.chests, 1);
+  assert.equal(s.persist.stats.chestByScenario.potion, 1);
+  // Collectible and guard rewards.
+  const c = S.newRun('oc2'); c._w.chests[0].scenario = 'collectible'; breakAround(c, c._w.chests[0].cell);
+  const rc = S.openChestAt(c, 0).reward;
+  assert.equal(rc.kind, 'collectible'); assert.ok(Number.isInteger(rc.species) && rc.name.length > 0);
+  const g = S.newRun('oc3'); g._w.chests[0].scenario = 'guarded'; breakAround(g, g._w.chests[0].cell);
+  const rg = S.openChestAt(g, 0).reward;
+  assert.equal(rg.kind, 'guard'); assert.equal(rg.name, FAMILIES[g._w.family].guard);
+});
+
+test('potions: every kind has a desc that matches its mult', () => {
+  for (const k of POTIONS.kinds) {
+    assert.ok(typeof k.desc === 'string' && k.desc.length > 0, k.id);
+    const pct = Math.round((k.mult - 1) * 100);
+    assert.ok(k.desc.includes(`${pct}%`) || (k.mult === 2 && /twice/.test(k.desc)), `${k.id}: ${k.desc}`);
+  }
+});
+
+test('saves: found and opened chest flags survive a save and load', () => {
+  const s = S.newRun('sv6');
+  const w = s._w;
+  breakAround(s, w.chests[0].cell);
+  if (w.chests[1]) { breakAround(s, w.chests[1].cell); w.chests[1].scenario = 'potion'; S.openChestAt(s, 1); }
+  const c = clone(s);
+  assert.equal(c._w.chests[0].found, true);
+  assert.equal(c._w.chests[0].opened, false);
+  if (w.chests[1]) { assert.equal(c._w.chests[1].found, true); assert.equal(c._w.chests[1].opened, true); }
+  for (let k = 2; k < w.chests.length; k++) assert.equal(c._w.chests[k].found, w.chests[k].found);
+  assert.ok(S.openChestAt(c, 0).ok, 'a found chest still opens after a reload');
+});
+
+test('saves: an old save without found flags loads; broken chest blocks count as found', () => {
+  const s = S.newRun('old6');
+  const w = s._w;
+  breakAround(s, w.chests[0].cell);
+  // Make it look like an old save: opened by the old rule, no found flags anywhere.
+  w.chests[0].opened = true;
+  const wrap = JSON.parse(S.serialize(s));
+  const body = JSON.parse(wrap.body);
+  delete body.level.chestsFound;
+  for (const c of body.level.snap.chests) delete c.found;
+  const text = JSON.stringify({ v: wrap.v, hash: cyrb53(JSON.stringify(body)), body: JSON.stringify(body) });
+  const r = S.deserialize(text);
+  assert.ok(r.ok);
+  const cw = r.state._w;
+  assert.equal(cw.chests[0].found, true);
+  assert.equal(cw.chests[0].opened, true);
+  for (let k = 1; k < cw.chests.length; k++) assert.equal(cw.chests[k].found, cw.type[cw.chests[k].cell] === 0);
+  // Old save with a broken but unopened chest (not possible before, but safe): found, openable.
+  w.chests[0].opened = false;
+  const b2 = JSON.parse(JSON.parse(S.serialize(s)).body);
+  delete b2.level.chestsFound;
+  const r2 = S.deserialize(JSON.stringify({ v: wrap.v, hash: cyrb53(JSON.stringify(b2)), body: JSON.stringify(b2) }));
+  assert.equal(r2.state._w.chests[0].found, true);
+  assert.ok(S.openChestAt(r2.state, 0).ok);
+});
+
+test('achievements: opening a chest still counts toward chest achievements', () => {
+  const s = S.newRun('ach6');
+  breakAround(s, s._w.chests[0].cell);
+  S.checkAchievements(s, 1);
+  assert.ok(!s.persist.ach['chests-0'], 'finding is not opening');
+  S.openChestAt(s, 0);
+  S.checkAchievements(s, 1);
+  assert.ok(s.persist.ach['chests-0']);
+});
+
+// ---------- Round 6: face vibe ----------
+
+test('faceVibe: starts at 1, drops in proportion as a face is dug, reaches 0', () => {
+  const s = S.newRun('vb');
+  const w = s._w;
+  assert.deepEqual(S.faceVibe(s), [1, 1, 1, 1, 1, 1]);
+  assert.ok(w.vibeTotal.every((t) => t > 50), 'each face counts its top layers and structures');
+  // Dig only face 3 (+y): break every counted cell of it, frontier first.
+  const f = 3;
+  let guard = 0, half = false;
+  while (guard++ < 200000) {
+    let cell = -1;
+    for (const c of w.frontier) if (w.vibeCell[c] === f) { cell = c; break; }
+    if (cell < 0) break;
+    S.devBreak(s, cell);
+    const v = S.faceVibe(s);
+    if (!half && v[f] < 0.5) {
+      half = true;
+      for (let g = 0; g < 6; g++) if (g !== f) assert.ok(v[g] > 0.9, `face ${g} keeps its vibe (${v[g]})`);
+    }
+  }
+  assert.ok(half, 'vibe fell below a half');
+  assert.ok(S.faceVibe(s)[f] < 0.01, 'almost all dug from the surface');
+  for (let i = 0; i < w.N; i++) if (w.vibeCell[i] === f && w.type[i] !== 0) S.devBreak(s, i); // a few hidden leftovers
+  const v = S.faceVibe(s);
+  assert.equal(GAME.vibeFloor, 0);
+  assert.equal(v[f], 0, 'no floor: a fully dug face is 0');
+  // Incremental count matches a full recount.
+  const left = w.vibeLeft.slice(); w.vibeLeft = null;
+  assert.deepEqual(S.faceVibe(s), v); assert.deepEqual(w.vibeLeft, left);
+});
+
+test('faceVibe: built from the pristine world, the same after a save and load', () => {
+  const s = S.newRun('vb2');
+  const w = s._w;
+  for (let k = 0; k < 400; k++) S.devBreak(s, w.frontier.values().next().value);
+  const before = S.faceVibe(s);
+  assert.ok(before.some((x) => x < 1));
+  const c = clone(s);
+  assert.equal(c.restoredFrom, 'snapshot');
+  assert.deepEqual(c._w.vibeTotal, w.vibeTotal, 'totals come from the pristine world');
+  assert.deepEqual(S.faceVibe(c), before);
+  // Seed-only save (no snapshot): the world starts again, so its vibe is full again.
+  const wrap = JSON.parse(S.serialize(s)); const body = JSON.parse(wrap.body); delete body.level.snap;
+  const r = S.deserialize(JSON.stringify({ v: wrap.v, hash: cyrb53(JSON.stringify(body)), body: JSON.stringify(body) }));
+  assert.equal(r.state.restoredFrom, 'restart');
+  assert.deepEqual(r.state._w.vibeTotal, w.vibeTotal);
+  assert.ok(S.faceVibe(r.state).every((x) => x === 1));
+});
+
+// ---------- Round 6: chimney smoke ----------
+
+test('smoke: a home smokes until its first block breaks; stays off after a reload', () => {
+  let s = null, home = null;
+  for (const seed of ['sm1', 'sm2', 'sm3', 'sm4', 'sm5']) {
+    s = S.newRun(seed);
+    home = s._w.structures.find((x) => x.kind === 'home');
+    if (home) break;
+  }
+  assert.ok(home, 'a home exists');
+  const w = s._w;
+  const top = chimneyCell(w, home);
+  assert.ok(top >= 0 && w.struct[top] === home.id);
+  assert.equal(structureLive(w, home), true);
+  // Break one wall block that is not the chimney.
+  const wall = home.cells.find((c) => c !== top);
+  S.devBreak(s, wall);
+  assert.notEqual(w.type[top], 0, 'chimney still stands');
+  assert.equal(structureLive(w, home), false, 'no smoke after the first broken block');
+  const c = clone(s);
+  assert.equal(chimneyCell(c._w, c._w.structures[home.id]), top, 'same chimney after a reload');
+  assert.equal(structureLive(c._w, c._w.structures[home.id]), false, 'stays off after a reload');
+  const other = c._w.structures.find((x) => x.kind === 'home' && x.id !== home.id);
+  if (other) assert.equal(structureLive(c._w, other), true, 'other homes keep their smoke');
+  const prop = w.structures.find((x) => x.kind !== 'home');
+  if (prop) assert.equal(structureLive(w, prop), false, 'only homes smoke');
+});
+
+// ---------- Round 6: companion buffs ----------
+
+test('buffs: every companion has one buff, inside its rarity band, unique per type', () => {
+  const seen = {};
+  for (const [i, c] of COMPANIONS.entries()) {
+    const b = S.companionBuff(i);
+    assert.ok(b, `${c.name} has a buff`);
+    assert.ok(BUFFS.types.includes(b.type), `${c.name}: ${b.type}`);
+    assert.ok(Number.isInteger(b.pct), `${c.name}: whole percent`);
+    const [lo, hi] = BUFFS.bands[c.rarity];
+    assert.ok(b.pct >= lo && b.pct <= hi, `${c.name} ${b.pct}% in ${lo}-${hi}`);
+    const key = `${b.type}:${b.pct}`;
+    assert.ok(!seen[key], `${c.name} repeats ${key} of ${seen[key]}`);
+    seen[key] = c.name;
+  }
+  assert.ok(!BUFFS.types.includes('moveSpeed'), 'no move speed buff');
+});
+
+test('buffs: deployed companions add up per type, capped at +50%, multiply with potions', () => {
+  const s = S.newRun('bf');
+  s.persist.gems = 1e6;
+  const spot = airNextTo(s, s._w.frontier.values().next().value);
+  assert.deepEqual([S.companionBuffs(s).hitSpeed, S.companionBuffs(s).hitPower, S.companionBuffs(s).shards], [0, 0, 0]);
+  const deploy = (name) => { const i = COMPANIONS.findIndex((c) => c.name === name); s.persist.discovered[i] = 1; s.persist.unlocked[i] = true; assert.ok(S.deployCompanion(s, i, spot).ok); };
+  deploy('Cowz'); deploy('Hors');
+  assert.ok(Math.abs(S.companionBuffs(s).hitPower - 0.19) < 1e-9);
+  assert.ok(Math.abs(S.effects(s).crewDamage - 1.19) < 1e-9);
+  S.applyPotion(s, 'might', 10);
+  assert.ok(Math.abs(S.effects(s).crewDamage - 1.19 * 1.5) < 1e-9, 'potions multiply');
+  deploy('Snifr');
+  const b = S.companionBuffs(s);
+  assert.equal(b.hitPower, BUFFS.capPerType, 'capped at +50%');
+  assert.equal(b.capped.hitPower, true);
+  assert.equal(b.capped.shards, false);
+  // Shard gain counts on crew hits only.
+  deploy('Void Wisp');
+  const cell = surfaceCell(s, 'dirt');
+  const before = s.persist.shards;
+  S.tap(s, cell);
+  const tapGain = s.persist.shards - before;
+  assert.ok(Math.abs(tapGain - GAME.playerHitsPerTap * MATERIALS[MAT.dirt].value) < 1e-6, 'player taps get no shard buff');
+  assert.ok(Math.abs(S.effects(s).crewShards - 1.4) < 1e-9);
+});
+
+test('buffs: the Kuchu Puchu pair gives +15% hit speed while they live here', () => {
+  const s = S.newRun('bfp');
+  s.level.pair = { structure: -1, cell: 0, scene: 0 };
+  assert.ok(Math.abs(S.companionBuffs(s).hitSpeed - BUFFS.pair[1] / 100) < 1e-9);
+  s.level.pair.homeless = true;
+  assert.equal(S.companionBuffs(s).hitSpeed, 0);
+});
+
+// ---------- Round 6: secrets and materials ----------
+
+test('achievements: every easter egg is secret', () => {
+  for (const a of S.ACHIEVEMENTS) if (a.id.startsWith('ev-')) assert.ok(a.secret, a.id);
+  for (const id of ['kuchu', 'puchu', 'kuchupuchu', 'knock-home', 'dragonpet-0']) assert.ok(S.ACHIEVEMENTS.find((a) => a.id === id).secret, id);
+  assert.ok(!S.ACHIEVEMENTS.find((a) => a.id === 'blocks-0').secret);
+});
+
+test('world gen: every diggable material appears in the 66 worlds of a run', () => {
+  const s = S.newRun('mats');
+  const seen = new Uint8Array(MATERIALS.length);
+  for (let n = 1; n <= S.RUN_LENGTH; n++) {
+    const w = generateWorld('mats', n, s.order[n - 1]);
+    for (let i = 0; i < w.N; i++) seen[w.type[i]] = 1;
+  }
+  const missing = MATERIALS.filter((m, i) => !m.air && !m.core && !seen[i]).map((m) => m.name);
+  assert.deepEqual(missing, []);
+});
+
+test('rare events: chance per second is 1 / planet block count', () => {
+  const s = S.newRun('re');
+  const n = s._w.blockCount;
+  assert.ok(n > 10000 && n < 100000, `${n} blocks`);
+  // Over 3 block-counts of seconds, an always-eligible event (dragon) fires in most worlds.
+  let fired = 0;
+  for (let k = 0; k < 20; k++) {
+    const t = S.newRun(`re${k}`);
+    S.step(t, 3 * t._w.blockCount, { online: true });
+    if (t.level.eventsDone.dragon) fired++;
+  }
+  assert.ok(fired >= 12, `${fired} of 20`);
+});
+
+// ---------- Round 6 fix: loose blocks crumble ----------
+
+const looseCount = (w) => { // solid cells with no solid link to the planet body
+  const G = w.G, lo = w.m, hi = w.m + w.P - 1, seen = new Uint8Array(w.N), q = [];
+  const depth = (i) => { const x = i % G, y = ((i / G) | 0) % G, z = (i / (G * G)) | 0; return Math.min(x - lo, hi - x, y - lo, hi - y, z - lo, hi - z); };
+  for (let i = 0; i < w.N; i++) if (w.type[i] !== 0 && (MATERIALS[w.type[i]].core || depth(i) >= GAME.looseAnchorDepth)) { seen[i] = 1; q.push(i); }
+  for (let h = 0; h < q.length; h++) {
+    const [x, y, z] = coords(w, q[h]);
+    for (const [dx, dy, dz] of NEIGHBORS6) {
+      const nx = x + dx, ny = y + dy, nz = z + dz;
+      if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) continue;
+      const j = nx + G * (ny + G * nz);
+      if (!seen[j] && w.type[j] !== 0) { seen[j] = 1; q.push(j); }
+    }
+  }
+  let n = 0;
+  for (let i = 0; i < w.N; i++) if (w.type[i] !== 0 && !seen[i]) n++;
+  return n;
+};
+
+test('loose blocks: a piece cut off from the planet crumbles into shards, no floating debris', () => {
+  for (const seed of ['lb1', 'lb2']) {
+    const s = S.newRun(seed);
+    const w = s._w;
+    const start = looseCount(w);
+    // Dig the surface like a crew: many frontier blocks, in a fixed order.
+    for (let k = 0; k < 4000 && w.frontier.size; k++) S.devBreak(s, [...w.frontier][(k * 7919) % w.frontier.size]);
+    assert.ok(looseCount(w) <= start, `no new floating blocks (${looseCount(w)} vs ${start} at start)`);
+    assert.ok((s.persist.stats.crumbled || 0) > 0, 'some pieces crumbled');
+    const evs = s.events.filter((e) => e.kind === 'break' && e.source === 'crumble');
+    assert.ok(evs.length > 0, 'crumbles show as breaks');
+  }
+});
+
+test('loose blocks: cutting a tree trunk at its foot drops the whole tree', () => {
+  const s = S.newRun('lbt');
+  const w = s._w;
+  const G = w.G;
+  // A log cell standing on ground (depth -1: one above the surface plane).
+  const lo = w.m, hi = w.m + w.P - 1;
+  const depth = (i) => { const [x, y, z] = coords(w, i); return Math.min(x - lo, hi - x, y - lo, hi - y, z - lo, hi - z); };
+  const log = w.type.findIndex((t, i) => t !== 0 && MATERIALS[t].name.includes('log') && depth(i) === -1);
+  assert.ok(log >= 0, 'a tree');
+  const [x, y, z] = coords(w, log);
+  // Up is away from the planet: the axis where the cell sticks out.
+  const c = [x, y, z].map((v) => v - G / 2 + 0.5);
+  const ax = [0, 1, 2].reduce((a, b) => (Math.abs(c[b]) > Math.abs(c[a]) ? b : a), 0);
+  const above = [x, y, z]; above[ax] += Math.sign(c[ax]);
+  const aboveCell = above[0] + G * (above[1] + G * above[2]);
+  const hadAbove = w.type[aboveCell] !== 0;
+  S.devBreak(s, log);
+  if (hadAbove) assert.equal(w.type[aboveCell], 0, 'the trunk above fell');
+  assert.equal(looseCount(w), 0);
+});
+
+test('crew prices strictly increase by type', () => {
+  for (let k = 1; k < CREW.types.length; k++) assert.ok(CREW.types[k].cost > CREW.types[k - 1].cost, CREW.types[k].id);
+});
+
+test('world end: habits are offered only for crew types the player has placed', () => {
+  const s = S.newRun('hb');
+  s.persist.stats.crewByType = CREW.types.map((_, k) => (k === 0 ? 1 : 0));
+  for (let k = 0; k < 10; k++) {
+    s.level.endOffered = false;
+    S.devDigTo(s, GAME.gate);
+    for (const r of s.level.offer) if (r.kind === 'quirk') assert.equal(r.type, 0);
+    S.nextWorld(s);
+  }
 });

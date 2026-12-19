@@ -488,15 +488,16 @@ export class Renderer {
     const vf = THREE.MathUtils.degToRad(this.camera.fov / 2);
     return Math.min(vf, Math.atan(Math.tan(vf) * this.camera.aspect));
   }
-  // Near limit: 2 blocks fill the narrow side of the screen, measured to the ground under the center.
-  nearDistance() {
-    let hitZ = GAME.planet / 2;
+  // Height of the ground under the screen center (world z of the block top), or the planet surface.
+  groundZ() {
     if (this.w && this.vw) {
       const p = this.pick(this.vw / 2, this.vh / 2);
-      if (p && p.cell >= 0) hitZ = this.toWorld(this.cellPos(p.cell)).z + 0.5;
+      if (p && p.cell >= 0) return this.toWorld(this.cellPos(p.cell)).z + 0.5;
     }
-    return hitZ + 1 / Math.tan(this.halfNarrow());
+    return GAME.planet / 2;
   }
+  // Near limit: 2 blocks fill the narrow side of the screen, measured to the ground under the center.
+  nearDistance() { return this.groundZ() + 1 / Math.tan(this.halfNarrow()); }
   get zoom() { return this.fitDistance() / (this.dist || this.fitDistance()); }
 
   _placeCamera() {
@@ -511,29 +512,107 @@ export class Renderer {
     this.shadowDirty = true;
   }
 
-  rotateBy(dx, dy) {
+  // Camera rules (platform):
+  // - Zoom works on a log scale of the height above the planet surface, so one wheel notch or a
+  //   pinch ratio changes what you see by the same factor at every zoom level.
+  // - Zoom keeps the point under the cursor or between the fingers where it is.
+  // - A drag turns the planet less when zoomed in, so the ground follows the finger.
+  // - After 1.5 s without camera input, a gentle roll levels the planet (the face axis that points
+  //   most up turns to screen up). It never runs while the player touches the camera.
+  // - The camera only moves out by itself when it would clip into terrain.
+  _userCam() { this._camAt = performance.now(); }
+  _height() { return Math.max(0.05, (this.dist || this.fitDistance()) - GAME.planet / 2); }
+  rotateBy(dx, dy, user = true) {
+    if (user) {
+      this._userCam();
+      const k = THREE.MathUtils.clamp(this._height() / Math.max(1, this.fitDistance() - GAME.planet / 2), 0.04, 1);
+      dx *= k; dy *= k;
+    }
     const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(dy, dx, 0, 'XYZ'));
     this.rot.premultiply(q).normalize();
     this.planet.quaternion.copy(this.rot);
     this.shadowDirty = true;
   }
-  rollBy(a) {
+  rollBy(a, user = true) {
+    if (user) this._userCam();
     this.rot.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), a)).normalize();
     this.planet.quaternion.copy(this.rot);
     this.shadowDirty = true;
   }
-  zoomBy(f) {
+  // f > 1 zooms in. (px, py): the screen point that stays put. smooth: ease there over a few frames.
+  zoomBy(f, px, py, smooth = false) {
+    if (!(f > 0) || f === 1) return;
+    this._userCam();
+    if (smooth) { this._zoomGoal = (this._zoomGoal || 0) + Math.log(f); this._zoomAt = px === undefined ? null : [px, py]; return; }
     this.planet.updateMatrixWorld();
-    const near = this.nearDistance(), far = this.fitDistance();
-    this.dist = THREE.MathUtils.clamp((this.dist || far) / f, Math.min(near, far), far);
+    const far = this.fitDistance(), near = Math.min(this.nearDistance(), far), ref = GAME.planet / 2;
+    const d0 = this.dist || far;
+    const d = THREE.MathUtils.clamp(ref + this._height() / f, near, far);
+    if (px !== undefined && this.vw) {
+      const tv = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+      const nx = (px / this.vw) * 2 - 1, ny = 1 - (py / this.vh) * 2;
+      this.pan.x += (d0 - d) * nx * tv * this.camera.aspect;
+      this.pan.y += (d0 - d) * ny * tv;
+    }
+    this.dist = d;
     this._placeCamera();
   }
   panBy(dx, dy) {
+    this._userCam();
     const k = this.dist / this.vh * 0.9;
     this.pan.x -= dx * k; this.pan.y += dy * k;
     this._placeCamera();
   }
-  resetView() { this.dist = this.fitDistance(); this.pan.set(0, 0); this._placeCamera(); }
+  // Roll angle that levels the planet: the face axis that points most up goes to screen up.
+  _levelAngle() {
+    const v = new THREE.Vector3();
+    let best = null, by = -Infinity;
+    for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      v.set(x, y, z).applyQuaternion(this.rot);
+      if (v.y > by) { by = v.y; best = v.clone(); }
+    }
+    if (Math.hypot(best.x, best.y) < 0.2) return 0; // looking straight along it: nothing to level
+    return Math.atan2(best.x, best.y);
+  }
+  resetView() {
+    this.dist = this.fitDistance(); this.pan.set(0, 0); this._zoomGoal = 0;
+    const a = this._levelAngle();
+    if (a) this.rollBy(a, false);
+    this._placeCamera();
+  }
+  // Keep and give back the player's zoom and pan (ambient mode uses its own view).
+  saveView() { if (!this._saved) this._saved = { dist: this.dist, pan: this.pan.clone() }; }
+  restoreView() {
+    if (!this._saved) return;
+    this.dist = this._saved.dist; this.pan.copy(this._saved.pan); this._saved = null;
+    this._placeCamera();
+  }
+  // Called once a frame: eased wheel zoom, auto-level when idle, push out of terrain.
+  // Real time, not the capped frame dt: the camera is presentation, and a slow device must level
+  // and ease at the same speed.
+  _stepCamera() {
+    const t = performance.now(), dt = Math.min(0.25, (t - (this._camT || t)) / 1000);
+    this._camT = t;
+    const idle = (t - (this._camAt || 0)) / 1000;
+    if (this._zoomGoal) {
+      let part = this._zoomGoal * Math.min(1, dt * 14);
+      if (Math.abs(this._zoomGoal - part) < 1e-3) part = this._zoomGoal;
+      this._zoomGoal -= part;
+      const at = this._zoomAt, at0 = this._camAt;
+      this.zoomBy(Math.exp(part), at ? at[0] : undefined, at ? at[1] : undefined);
+      this._camAt = at0; // easing is not new input
+    }
+    if (idle > 1.5) {
+      const a = this._levelAngle();
+      if (Math.abs(a) > 0.002) this.rollBy(a * (1 - Math.exp(-dt * 1.2)), false);
+    }
+    // Clip guard: the near plane must stay above the ground under the center.
+    if (this.dist && this.w && (this._nearT = (this._nearT || 0) + dt) > 0.1) {
+      this._nearT = 0;
+      const min = this.groundZ() + 1.0;
+      if (this.dist < min) { this.dist += (min + 0.2 - this.dist) * 0.5; this._placeCamera(); }
+    }
+  }
 
   // ---------- picking ----------
   // Returns { cell, air, liquid } for the first block on the ray, or null.
@@ -717,14 +796,13 @@ export class Renderer {
     this._stepSkyExtras(dt);
     this.stars.rotation.y += dt * 0.004;
     this.planet.updateMatrixWorld();
-    if (this.dist && this.w && this.dist < this.fitDistance() * 0.6 && (this._nearT = (this._nearT || 0) + dt) > 0.1) {
-      this._nearT = 0;
-      const near = this.nearDistance();
-      if (this.dist < near) { this.dist += (near - this.dist) * 0.5; this._placeCamera(); }
-    }
+    this._stepCamera(dt);
     // Shadows only when something changed, and at most 20 times a second when idle.
+    // Ambient mode (slow turn, nobody touching): at most 4 times a second, even when dirty.
     const now = this.time;
-    if (this.shadowDirty || now - this.lastShadow > (this.quality === 'high' ? 0.05 : 0.25)) {
+    const since = now - this.lastShadow;
+    const due = this.ambientMode ? since > 0.25 && (this.shadowDirty || since > 1) : this.shadowDirty || since > (this.quality === 'high' ? 0.05 : 0.25);
+    if (due) {
       this.gl.shadowMap.needsUpdate = true;
       this.shadowDirty = false;
       this.lastShadow = now;

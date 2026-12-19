@@ -25,13 +25,14 @@ export const MATERIALS = [
 ];
 export const MAT = Object.fromEntries(MATERIALS.map((m, i) => [m.name, i]));
 
-// 9 families (tiers 0..8). Biome counts: 8, 9, 11, 13, 10, 4, 5, 5, 1 = 66.
+// 9 families (tiers 0..8). pondBed: block under each pond. pondTop: a frozen top layer on ponds.
+// Every diggable material must appear in some family (test: sim.test.js 'every material'). Biome counts: 8, 9, 11, 13, 10, 4, 5, 5, 1 = 66.
 export const FAMILIES = [
   { id: 0, name: 'Greenlands', top: 'grass', soil: 'dirt', stone: 'stone', deep: 'deepslate',
-    ores: ['coal ore', 'iron ore'], liquid: 'water', wood: 'planks', wall: 'cobble', guard: 'Zombee',
+    ores: ['coal ore', 'iron ore'], liquid: 'water', wood: 'planks', wall: 'cobble', guard: 'Zombee', pondBed: 'clay',
     biomes: ['Playnes', 'Medoh', 'Forrist', 'Burch Woods', 'Flowr Forrist', 'Sunflowr Playnes', 'Beech', 'Rivr'] },
   { id: 1, name: 'Wildwoods', top: 'grass', soil: 'dirt', stone: 'stone', deep: 'deepslate',
-    ores: ['coal ore', 'iron ore', 'gold ore'], liquid: 'water', wood: 'planks', wall: 'cobble', guard: 'Skelly',
+    ores: ['coal ore', 'iron ore', 'gold ore'], liquid: 'water', wood: 'planks', wall: 'cobble', guard: 'Skelly', pondBed: 'clay',
     biomes: ['Tyga', 'Old Tyga', 'Dark Forrist', 'Swomp', 'Savana', 'Windswep Hills', 'Cherri Grove', 'Stoany Shore', 'Mushrum Fields'],
     tops: { 'Swomp': 'mud', 'Mushrum Fields': 'moss', 'Stoany Shore': 'gravel' } },
   { id: 2, name: 'Sunlands', top: 'sand', soil: 'sandstone', stone: 'terracotta', deep: 'deepslate',
@@ -39,7 +40,7 @@ export const FAMILIES = [
     biomes: ['Dezert', 'Badlandz', 'Eroded Badlandz', 'Wooded Badlandz', 'Jungel', 'Bambu Jungel', 'Sparse Jungel', 'Mangrov Swomp', 'Savana Plato', 'Windswep Savana', 'Warm Oshun'],
     tops: { 'Jungel': 'grass', 'Bambu Jungel': 'grass', 'Sparse Jungel': 'grass', 'Mangrov Swomp': 'mud' } },
   { id: 3, name: 'Frostlands', top: 'snow', soil: 'dirt', stone: 'packed ice', deep: 'deepslate',
-    ores: ['iron ore', 'gold ore', 'diamond ore'], liquid: 'water', wood: 'planks', wall: 'packed ice', guard: 'Strai',
+    ores: ['iron ore', 'gold ore', 'diamond ore'], liquid: 'water', wood: 'planks', wall: 'packed ice', guard: 'Strai', pondTop: 'ice',
     biomes: ['Snoay Playnes', 'Ice Spykes', 'Snoay Tyga', 'Grov', 'Snoay Slopes', 'Frozn Peeks', 'Jagd Peeks', 'Stoany Peeks', 'Frozn Rivr', 'Snoay Beech', 'Cold Oshun', 'Frozn Oshun', 'Deep Frozn Oshun'] },
   { id: 4, name: 'Deeps', top: 'sand', soil: 'gravel', stone: 'stone', deep: 'sculk',
     ores: ['iron ore', 'gold ore', 'diamond ore'], liquid: 'water', wood: 'planks', wall: 'bricks', guard: 'Drownd',
@@ -89,6 +90,25 @@ export const COMPANIONS = [
   C('Hogglin', 2, [5, 6]), C('Gast', 3, [5, 6], 'float'), C('Magmuh Cube', 1, [5, 6], 'hop'),
   C('Shulkr', 3, [7], 'float'), C('Endermite', 1, [7, 8]), C('Void Wisp', 4, [8], 'float'),
 ];
+
+// Companion buffs (round 6, Product table): [type, whole percent]. Types and bands in content.js BUFFS.
+// Unique amount per type; each amount inside its rarity band (test: sim.test.js).
+export const COMPANION_BUFFS = {
+  'Bunee': ['hitSpeed', 7], 'Chikn': ['hitSpeed', 6], 'Bea': ['hitSpeed', 5], 'Batt': ['hitSpeed', 4],
+  'Cowz': ['hitPower', 7], 'Pug': ['hitPower', 6], 'Shep': ['hitPower', 5],
+  'Samon': ['shards', 6], 'Codd': ['shards', 5], 'Skwid': ['shards', 4],
+  'Kat': ['hitSpeed', 12], 'Foks': ['hitSpeed', 11], 'Frogg': ['hitSpeed', 10], 'Endermite': ['hitSpeed', 9],
+  'Hors': ['hitPower', 12], 'Goate': ['hitPower', 11], 'Donkee': ['hitPower', 10], 'Wulf': ['hitPower', 9], 'Magmuh Cube': ['hitPower', 8],
+  'Tropi Fish': ['shards', 12], 'Puffr': ['shards', 11], 'Turtl': ['shards', 10], 'Lama': ['shards', 9],
+  'Ozelot': ['hitSpeed', 18], 'Parrit': ['hitSpeed', 16],
+  'Polr Bair': ['hitPower', 18], 'Hogglin': ['hitPower', 17], 'Panduh': ['hitPower', 16], 'Kamel': ['hitPower', 15], 'Mewl': ['hitPower', 14],
+  'Dolfin': ['shards', 18], 'Armadilo': ['shards', 16], 'Stryder': ['shards', 14],
+  'Alai': ['hitSpeed', 25], 'Gast': ['hitSpeed', 20],
+  'Snoa Golem': ['hitPower', 24], 'Mushmoo': ['hitPower', 21],
+  'Glo Skwid': ['shards', 26], 'Axolotel': ['shards', 23], 'Shulkr': ['shards', 21],
+  'Snifr': ['hitPower', 35], 'Void Wisp': ['shards', 40],
+};
+for (const c of COMPANIONS) c.buff = COMPANION_BUFFS[c.name] || null;
 
 // Crew personality animations, unlocked as world end rewards. Not wearable.
 export const CREW_QUIRKS = [

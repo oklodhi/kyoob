@@ -1,9 +1,9 @@
 // Kyoob: game rules. Pure and deterministic. No page, no clock, no storage.
 // The caller passes time (dt in seconds) and the real date (now, in ms) for records only.
-import { GAME, ECONOMY, TOOLS, CREW, CHESTS, POTIONS, RARE_EVENTS, RARITY, VARIANTS, VARIANT_WEIGHTS, REWARDS } from './content.js';
+import { GAME, ECONOMY, TOOLS, CREW, CHESTS, POTIONS, RARE_EVENTS, RARITY, VARIANTS, VARIANT_WEIGHTS, REWARDS, BUFFS } from './content.js';
 import { MATERIALS, FAMILIES, BIOMES, COMPANIONS, CREW_QUIRKS, KEEPSAKES, ACH_TIERS, ACH_WORDS } from './data.js';
 import { makeRng, cyrb53 } from './rng.js';
-import { generateWorld, floodReach, isDiggable, coords, NEIGHBORS6, snapshotWorld, worldFromSnapshot } from './world.js';
+import { generateWorld, floodReach, isDiggable, coords, NEIGHBORS6, snapshotWorld, worldFromSnapshot, fromB64 } from './world.js';
 
 export const SAVE_VERSION = 1;
 export const RUN_LENGTH = BIOMES.length; // 66
@@ -22,12 +22,12 @@ export function biomeOrder(seed) {
   return order;
 }
 
-export function newRun(seed = String(Date.now())) {
+export function newRun(seed = String(Date.now()), worldObj = null, worldNo = 1) { // worldObj, worldNo: save loading only
   const state = {
     v: SAVE_VERSION,
     seed,
     order: biomeOrder(seed),
-    world: 1,
+    world: worldNo,
     persist: {
       shards: 0, gems: 0, lifetimeGems: 0,
       discovered: {},     // species index -> bitmask of variants
@@ -45,7 +45,7 @@ export function newRun(seed = String(Date.now())) {
     meta: { lastSeen: 0, settings: { sky: 'auto', sound: true, music: true, fps: '0', gfx: '', reduceMotion: false, haptics: true, textSize: '1' } },
     level: null,
   };
-  startLevel(state);
+  startLevel(state, worldObj);
   return state;
 }
 
@@ -80,7 +80,7 @@ function startLevel(state, worldObj = null) {
     offer: null,
     rewardTaken: null,
     lastTap: -1e9,
-    broken: null, damaged: null, chestsOpened: null, // only used by saves
+    broken: null, damaged: null, chestsOpened: null, chestsFound: null, // only used by saves
     rng: makeRng(`${state.seed}:level:${state.world}`).state(),
   };
   attachWorld(state, worldObj || generateWorld(state.seed, state.world, biomeId));
@@ -96,6 +96,62 @@ function attachWorld(state, w) {
   w.queue = new Int32Array(w.N);
   w.orig = { type: w.type.slice(), hp: w.hp.slice() }; // pristine copy for saves
   buildFrontier(w);
+  buildVibe(w);
+}
+
+// Face vibe: each face's top 3 ground layers and its structure blocks. As they break, the
+// face's weather, life and clouds fade in proportion. Always built from the PRISTINE world
+// (w.orig.type and the outside air of the generated world), never from the current cells:
+// a loaded save applies its broken cells after this, and a snapshot world has no reach yet.
+function buildVibe(w) {
+  const G = w.G, N = w.N, h = G / 2;
+  const type = w.orig ? w.orig.type : w.type;
+  // Pristine outside air: flood from the grid border through air. Closed caves stay out.
+  const air = new Uint8Array(N);
+  const q = new Int32Array(N);
+  let qh = 0, qt = 0;
+  for (let i = 0; i < N; i++) {
+    if (type[i] !== 0) continue;
+    const [x, y, z] = coords(w, i);
+    if (x === 0 || y === 0 || z === 0 || x === G - 1 || y === G - 1 || z === G - 1) { air[i] = 1; q[qt++] = i; }
+  }
+  while (qh < qt) {
+    const i = q[qh++];
+    for (const n of neighbors(w, i)) if (!air[n] && type[n] === 0) { air[n] = 1; q[qt++] = n; }
+  }
+  // Depth from the outside air: 1, 2, 3 are the top 3 ground layers.
+  const dist = new Uint8Array(N).fill(255);
+  qh = 0; qt = 0;
+  for (let i = 0; i < N; i++) if (air[i]) { dist[i] = 0; q[qt++] = i; }
+  while (qh < qt) {
+    const i = q[qh++], d = dist[i];
+    if (d >= 3) continue;
+    for (const n of neighbors(w, i)) if (dist[n] === 255 && type[n] !== 0) { dist[n] = d + 1; q[qt++] = n; }
+  }
+  const cellFace = new Int8Array(N).fill(-1), total = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < N; i++) {
+    const t = type[i];
+    if (!t || MATERIALS[t].core || MATERIALS[t].liquid) continue;
+    if (dist[i] > 3 && !(w.struct[i] >= 0)) continue;
+    const [x, y, z] = coords(w, i);
+    const c = [x - h + 0.5, y - h + 0.5, z - h + 0.5];
+    const ax = Math.abs(c[0]) >= Math.abs(c[1]) ? (Math.abs(c[0]) >= Math.abs(c[2]) ? 0 : 2) : (Math.abs(c[1]) >= Math.abs(c[2]) ? 1 : 2);
+    const f = ax * 2 + (c[ax] > 0 ? 1 : 0);
+    cellFace[i] = f; total[f]++;
+  }
+  w.vibeCell = cellFace; w.vibeTotal = total; w.vibeLeft = null; // vibeLeft: counted from the live cells on first read
+}
+
+// Vibe per face, 0.1 to 1: intact / original. Derived from the world, so saves never hold it.
+// Cheap after the first call: breakBlock keeps the counts up to date.
+export function faceVibe(state) {
+  const w = state._w;
+  if (!w.vibeCell) buildVibe(w);
+  if (!w.vibeLeft) {
+    w.vibeLeft = [0, 0, 0, 0, 0, 0];
+    for (let i = 0; i < w.N; i++) { const f = w.vibeCell[i]; if (f >= 0 && w.type[i] !== 0) w.vibeLeft[f]++; }
+  }
+  return w.vibeTotal.map((t, f) => (t ? Math.max(GAME.vibeFloor, w.vibeLeft[f] / t) : 1));
 }
 
 // Frontier: diggable cells next to reachable air. Crew picks long-range targets from it.
@@ -135,12 +191,40 @@ export function playerLevel(lifetimeGems) {
 }
 
 export function effects(state) {
-  const e = { crewRate: 1, crewDamage: 1, shards: 1, runSpeed: 1 };
+  const e = { crewRate: 1, crewDamage: 1, shards: 1, runSpeed: 1, crewShards: 1 };
   for (const p of state.level.potions) {
     const k = POTIONS.kinds.find((x) => x.id === p.kind);
     e[k.stat] *= k.mult;
   }
+  // Companion buffs: additive per type (capped), then multiplied with potions.
+  const b = companionBuffs(state);
+  e.crewRate *= 1 + b.hitSpeed;
+  e.crewDamage *= 1 + b.hitPower;
+  e.crewShards *= 1 + b.shards; // shards from crew hits only
   return e;
+}
+
+// Buff of one companion: { type, pct } (pct in whole percent), or null.
+export function companionBuff(species) {
+  const b = COMPANIONS[species] && COMPANIONS[species].buff;
+  return b ? { type: b[0], pct: b[1] } : null;
+}
+
+// Sum of buffs from the companions (and the Kuchu Puchu pair) on this planet, per type,
+// as fractions (0.12 = +12%), each capped at BUFFS.capPerType. raw: the sums before the cap.
+export function companionBuffs(state) {
+  const L = state.level;
+  const raw = { hitSpeed: 0, hitPower: 0, shards: 0 };
+  for (const key of Object.keys(L.deployed || {})) {
+    const b = companionBuff(Number(key));
+    if (b) raw[b.type] += b.pct / 100;
+  }
+  if (L.pair && !L.pair.homeless) raw[BUFFS.pair[0]] += BUFFS.pair[1] / 100;
+  const cap = BUFFS.capPerType;
+  const out = { hitSpeed: Math.min(cap, raw.hitSpeed), hitPower: Math.min(cap, raw.hitPower), shards: Math.min(cap, raw.shards) };
+  out.capped = { hitSpeed: raw.hitSpeed >= cap - 1e-9, hitPower: raw.hitPower >= cap - 1e-9, shards: raw.shards >= cap - 1e-9 };
+  out.raw = raw;
+  return out;
 }
 
 // One tool set for everyone. The hitter argument stays for callers; it does not change the result.
@@ -177,7 +261,8 @@ function applyDamage(state, cell, amount, source) {
   const st = state.persist.stats;
   st.dealt += dealt;
   const mat = MATERIALS[w.type[cell]];
-  const shards = dealt * mat.value * effects(state).shards;
+  const e = effects(state);
+  const shards = dealt * mat.value * e.shards * (source === 'crew' ? e.crewShards : 1);
   state.persist.shards += shards;
   st.shardsLife += shards;
   if (w.hp[cell] <= 1e-6) {
@@ -216,9 +301,14 @@ function breakBlock(state, cell, source) {
     for (let k = 0; k < qt; k++) for (const n of neighbors(w, w.queue[k])) if (isDiggable(w.type[n])) w.frontier.add(n);
   }
 
-  // Chest inside this block
-  const chest = w.chests.find((c) => c.cell === cell && !c.opened);
-  if (chest) openChest(state, chest);
+  if (w.vibeLeft && w.vibeCell[cell] >= 0) w.vibeLeft[w.vibeCell[cell]]--;
+
+  // Chest inside this block: it is found, not opened. Only the player's tap opens it.
+  const idx = w.chests.findIndex((c) => c.cell === cell && !c.found && !c.opened);
+  if (idx >= 0) { w.chests[idx].found = true; state.events.push({ kind: 'chestFound', cell, idx }); }
+
+  // Loose blocks: a piece that lost its last link to the planet crumbles (see settle).
+  if (source !== 'crumble') settle(state, cell);
 
   // Structures: a pair leaves when its home has no blocks left.
   const sid = w.struct[cell];
@@ -233,19 +323,47 @@ function breakBlock(state, cell, source) {
   }
 }
 
+// Loose blocks (round 6 rule): when a block breaks, each solid neighbor must still be linked,
+// through solid blocks (6-neighbors), to the planet body: a cell 2 or more blocks under the
+// planet's surface plane (or the core). A small piece with no link (a tree top, a roof, a
+// pillar cut at its foot) crumbles at once into shards for the player, like a dug block.
+// Deterministic and cheap: each search stops at GAME.looseMaxCells cells (a bigger piece
+// counts as linked) or at the first anchor.
+function settle(state, cell) {
+  const w = state._w;
+  const lim = GAME.looseMaxCells;
+  if (!w.looseMark || w.looseMark.length !== w.N) { w.looseMark = new Int32Array(w.N); w.looseGen = 0; }
+  for (const n of neighbors(w, cell)) {
+    if (w.type[n] === 0 || MATERIALS[w.type[n]].core) continue;
+    const gen = ++w.looseGen, mark = w.looseMark;
+    const piece = [n];
+    mark[n] = gen;
+    let linked = false;
+    for (let h = 0; h < piece.length && !linked; h++) {
+      const c = piece[h];
+      if (MATERIALS[w.type[c]].core || surfaceDepth(w, c) >= GAME.looseAnchorDepth) { linked = true; break; }
+      if (piece.length > lim) { linked = true; break; }
+      for (const m of neighbors(w, c)) if (mark[m] !== gen && w.type[m] !== 0) { mark[m] = gen; piece.push(m); }
+    }
+    if (linked) continue;
+    for (const c of piece) if (w.type[c] !== 0 && !MATERIALS[w.type[c]].core) { state.persist.stats.crumbled = (state.persist.stats.crumbled || 0) + 1; applyDamage(state, c, w.hp[c] + 1, 'crumble'); }
+  }
+}
+
 // ---------- Player actions ----------
 
 // Returns a result object. ok=false gives a reason, so the UI can react.
-export function tap(state, cell) {
+// air: the open cell on the side of the block that the tap hit (from the renderer's pick).
+export function tap(state, cell, air = -1) {
   const w = state._w, L = state.level;
   if (cell < 0 || cell >= w.N || !isDiggable(w.type[cell])) return { ok: false, reason: 'not-a-block' };
   if (!touchesReach(w, cell)) return { ok: false, reason: 'hidden' };
   // Taps hit as fast as the player taps. (A hold repeats at its own rate in the input layer.)
-  // Knock on a door: a tap on a wall block next to a door knocks instead of digging.
-  const sid = w.struct[cell];
-  if (sid >= 0) {
-    const st = w.structures[sid];
-    if (st && st.door >= 0 && neighbors(w, cell).includes(st.door)) return knock(state, st);
+  // Knock on a door: only a tap into the door opening itself (the hit face looks into the door
+  // cell) knocks. Wall blocks beside the door dig like any other block.
+  if (air >= 0 && w.type[air] === 0) {
+    const st = w.structures.find((x) => x.door === air);
+    if (st && neighbors(w, cell).includes(air)) return knock(state, st);
   }
   L.lastTap = L.time;
   state.persist.stats.taps++;
@@ -253,6 +371,14 @@ export function tap(state, cell) {
   const broke = applyDamage(state, cell, dmg, 'player');
   checkGate(state);
   return { ok: true, broke };
+}
+
+// Knock on a structure's door by tapping the door itself (its lantern marks it).
+export function knockDoor(state, sid) {
+  const w = state._w, st = w.structures[sid];
+  if (!st || st.door < 0 || w.type[st.door] !== 0) return { ok: false, reason: 'no-door' };
+  if (!neighbors(w, st.door).some((n) => w.struct[n] === sid && w.type[n] !== 0)) return { ok: false, reason: 'no-door' };
+  return knock(state, st);
 }
 
 // Knock on a structure's door. The first knock on each structure in a world gives a small gift.
@@ -396,34 +522,53 @@ export function deployPair(state, airCell) {
 
 // ---------- Chests, items, potions ----------
 
+// The player taps a found chest. Fails if the chest is still buried or already open.
+export function openChestAt(state, idx) {
+  const chest = state._w.chests[idx];
+  if (!chest) return { ok: false, reason: 'no-chest' };
+  if (chest.opened) return { ok: false, reason: 'opened' };
+  if (!chest.found) return { ok: false, reason: 'hidden' };
+  state.level.lastTap = state.level.time;
+  const reward = openChest(state, chest);
+  return { ok: true, scenario: chest.scenario, reward };
+}
+
 function openChest(state, chest) {
   chest.opened = true;
+  chest.found = true;
   const st = state.persist.stats;
   st.chests++;
   st.chestByScenario[chest.scenario]++;
-  state.events.push({ kind: 'chest', cell: chest.cell, scenario: chest.scenario });
-  if (chest.scenario === 'potion') grantItem(state, 'potion');
-  else if (chest.scenario === 'collectible') grantItem(state, 'collectible');
-  else spawnGuard(state, chest.cell);
+  const at = state.events.length;
+  let reward;
+  if (chest.scenario === 'potion') reward = grantItem(state, 'potion', true);
+  else if (chest.scenario === 'collectible') reward = grantItem(state, 'collectible', true);
+  else { spawnGuard(state, chest.cell); reward = { kind: 'guard', name: FAMILIES[state._w.family].guard }; }
+  // The chest event comes before the item events it caused.
+  state.events.splice(at, 0, { kind: 'chest', cell: chest.cell, scenario: chest.scenario, reward });
+  return reward;
 }
 
-function grantItem(state, kind) {
+// Gives a random potion or companion. Returns what was given, for the reward card.
+function grantItem(state, kind, fromChest = false) {
   const rng = state._rng;
   if (kind === 'potion') {
     const k = POTIONS.kinds[Math.floor(rng() * POTIONS.kinds.length)];
     const dur = POTIONS.durations[rng.weighted(POTIONS.durationWeights)];
-    applyPotion(state, k.id, dur);
-  } else {
-    const fam = state._w.family;
-    const pool = COMPANIONS.map((c, i) => i).filter((i) => COMPANIONS[i].fam.includes(fam));
-    const species = pool[rng.weighted(pool.map((i) => RARITY.spawnWeight[COMPANIONS[i].rarity]))];
-    const variant = rng.weighted(VARIANT_WEIGHTS);
-    discover(state, species, variant);
-    state.events.push({ kind: 'collectible', species, variant });
+    applyPotion(state, k.id, dur, fromChest);
+    return { kind: 'potion', id: k.id, name: k.name, desc: k.desc, seconds: dur };
   }
+  const fam = state._w.family;
+  const pool = COMPANIONS.map((c, i) => i).filter((i) => COMPANIONS[i].fam.includes(fam));
+  const species = pool[rng.weighted(pool.map((i) => RARITY.spawnWeight[COMPANIONS[i].rarity]))];
+  const variant = rng.weighted(VARIANT_WEIGHTS);
+  discover(state, species, variant);
+  state.events.push({ kind: 'collectible', species, variant, fromChest });
+  const look = VARIANTS[variant];
+  return { kind: 'collectible', species, variant, name: `${look === 'normal' ? '' : cap(look) + ' '}${COMPANIONS[species].name}` };
 }
 
-export function applyPotion(state, kind, seconds) {
+export function applyPotion(state, kind, seconds, fromChest = false) {
   const L = state.level;
   const st = state.persist.stats;
   st.potions++;
@@ -431,7 +576,7 @@ export function applyPotion(state, kind, seconds) {
   const same = L.potions.find((p) => p.kind === kind);
   if (same) same.left += seconds; // the same potion adds its time
   else L.potions.push({ kind, left: seconds });
-  state.events.push({ kind: 'potion', potion: kind, seconds });
+  state.events.push({ kind: 'potion', potion: kind, seconds, fromChest });
 }
 
 function spawnGuard(state, cell) {
@@ -620,10 +765,10 @@ function pairCandidate(state) {
 
 function rollEvents(state, seconds, env) {
   if (seconds <= 0) return;
-  const q = 1 / state._w.totalHp;                 // chance each playable second
-  const p = 1 - Math.pow(1 - q, seconds);          // chance over this many seconds
+  const q = 1 / state._w.blockCount;              // chance each playable second: about once per planet's block count
   for (const ev of RARE_EVENTS) {
     if (!eventEligible(state, ev, env)) continue;
+    const p = 1 - Math.pow(1 - Math.min(1, q * (ev.rate || 1)), seconds); // chance over this many seconds
     if (state._rng() < p) fireEvent(state, ev);
   }
 }
@@ -684,7 +829,10 @@ function buildOffer(state) {
   const pool = [];
   const bid = biomeIdOf(state);
   if (!P.keepsakes[bid]) pool.push({ kind: 'keepsake', biome: bid });
+  // Habits only for crew types the player has placed at least once (a habit of a crew you
+  // never owned would show nothing).
   CREW_QUIRKS.forEach((list, t) => list.forEach((_, j) => {
+    if (!(P.stats.crewByType[t] > 0)) return;
     if (!((P.quirks[t] || 0) & (1 << j))) pool.push({ kind: 'quirk', type: t, quirk: j });
   }));
   rng.shuffle(pool);
@@ -749,7 +897,7 @@ export function step(state, dt, env = {}) {
   if (env.ambient) state.persist.stats.ambientSec += dt;
   for (const p of L.potions) p.left -= dt;
   L.potions = L.potions.filter((p) => p.left > 0);
-  stepCrew(state, dt);
+  if (env.coarse) stepCrewCoarse(state, dt); else stepCrew(state, dt); // coarse: offline catch-up only
   stepGuard(state, dt);
   L.secAcc += dt;
   const whole = Math.floor(L.secAcc);
@@ -763,50 +911,132 @@ export function step(state, dt, env = {}) {
   L.rng = state._rng.state();
 }
 
-// Offline catch-up: the same rules as online play, in 1 s steps, up to the world end.
-export function catchUp(state, seconds, env = {}) {
+// Offline catch-up: the same rules as online play, up to the world end.
+// Short absences (up to EXACT_SEC) run in 1 s steps, exactly like before. Longer ones run in
+// coarse steps: each crew unit spends its whole step in continuous time (travel, then hits at
+// its rate), so the totals stay close to the 1 s path at a small fraction of the cost.
+// With no crew and no guard, time jumps in one step (events roll in closed form).
+// opts.maxSteps: stop after this many steps (the caller continues later with the rest; the
+//   result does not depend on how the work is split, because each step depends only on the state
+//   and the seconds left). opts.track: an object kept across those calls; when the catch-up is
+//   finished it gets finished = true and one { kind: 'away', seconds, blocks, shards, gems } event
+//   is pushed (for absences of AWAY_MIN_SEC or more).
+// Returns the seconds done in this call.
+const CATCHUP = { exactSec: 600, minStep: 30, maxStep: 3600, targetSteps: 1500, hitsPerStep: 1000, awayMinSec: 60 };
+export function catchUp(state, seconds, env = {}, opts = {}) {
   const total = Math.min(Math.max(0, seconds), GAME.maxOfflineSec);
-  let done = 0;
+  const track = opts.track || {};
+  if (!track.base) {
+    const P = state.persist;
+    track.base = { blocks: P.stats.blocks, shards: P.shards, gems: P.gems, chests: P.stats.chests, potions: P.stats.potions, crewLost: P.stats.crewLost };
+    track.seconds = 0;
+    track.total = track.total ?? total;
+  }
+  const maxSteps = opts.maxSteps > 0 ? opts.maxSteps : Infinity;
+  const exact = track.total <= CATCHUP.exactSec;
+  let done = 0, steps = 0;
   const e = { ...env, online: false };
-  while (done < total && !state.level.endOffered) {
-    const dt = Math.min(1, total - done);
-    step(state, dt, e);
-    done += dt;
+  const ec = { ...e, coarse: true };
+  while (done < total - 1e-9 && !state.level.endOffered && steps < maxSteps) {
+    const left = total - done, L = state.level;
+    let dt, coarse = false;
+    if (exact || L.guard) dt = Math.min(1, left);
+    else {
+      coarse = true;
+      // Step size from the whole absence, so a split catch-up takes the same steps.
+      dt = L.units.length ? Math.min(CATCHUP.maxStep, Math.max(CATCHUP.minStep, Math.floor(track.total / CATCHUP.targetSteps))) : left;
+      // At most about HITS_PER_STEP crew hits a step, so one step is always a small piece of work
+      // (a strong crew digs a lot per second). Depends only on the state: still deterministic.
+      if (L.units.length) {
+        const rate = L.units.reduce((a, u) => a + CREW.types[u.type].hitsPerSec, 0) * GAME.crewHitsPerSec * effects(state).crewRate;
+        dt = Math.min(dt, Math.max(CATCHUP.minStep, Math.floor(CATCHUP.hitsPerStep / rate)));
+      }
+      // A potion ends inside a step: end the step there, so its effect is not stretched.
+      for (const p of L.potions) if (p.left > 0) dt = Math.min(dt, Math.max(1, Math.ceil(p.left)));
+      dt = Math.min(dt, left);
+    }
+    step(state, dt, coarse ? ec : e);
+    done += dt; steps++;
+  }
+  track.seconds += done;
+  if (done >= total - 1e-9 || state.level.endOffered) {
+    track.finished = true;
+    const P = state.persist, b = track.base;
+    if (track.seconds >= CATCHUP.awayMinSec) {
+      state.events.push({ kind: 'away', seconds: Math.round(track.seconds), blocks: P.stats.blocks - b.blocks, shards: P.shards - b.shards, gems: P.gems - b.gems,
+        chests: P.stats.chests - b.chests, potions: P.stats.potions - b.potions, crewLost: P.stats.crewLost - b.crewLost, worldEnd: !!state.level.endOffered });
+    }
   }
   return done;
 }
 
+// Crew work over a long step (offline only): the same targets, damage, tools and travel as
+// stepCrew, in continuous time. Stops digging at the world-end gate.
+function stepCrewCoarse(state, dt) {
+  const L = state.level, w = state._w;
+  const e = effects(state);
+  const stopAt = GAME.gate * w.totalHp;
+  for (const u of L.units) {
+    let t = dt, guard = 0;
+    const rate = CREW.types[u.type].hitsPerSec * GAME.crewHitsPerSec * e.crewRate;
+    while (t > 1e-9 && guard++ < 100000) {
+      if (L.dealt >= stopAt) return;
+      if (u.travel > 0) { const used = Math.min(u.travel, t); u.travel -= used; t -= used; continue; }
+      const valid = u.target >= 0 && isDiggable(w.type[u.target]) && (!protectedCell(state, u.target) || onlyProtectedLeft(state));
+      if (!valid) {
+        u.target = -1;
+        if (!chooseTarget(state, u, false)) { t = 0; u.budget = Math.min(u.budget, 1); break; }
+        if (u.travel > 0) continue;
+      }
+      const cell = u.target;
+      const dmg = toolMult(state, u.type, w.type[cell]) * e.crewDamage;
+      const need = Math.max(1, Math.ceil(w.hp[cell] / dmg - 1e-9));
+      const can = Math.floor(u.budget + rate * t + 1e-9);
+      if (can < 1) { u.budget += rate * t; t = 0; break; }
+      const use = Math.min(can, need);
+      const tUsed = Math.min(t, Math.max(0, (use - u.budget) / rate));
+      u.budget = Math.max(0, u.budget + rate * tUsed - use);
+      t -= tUsed;
+      if (applyDamage(state, cell, use * dmg, 'crew')) { walkTo(state, u, cell, 1); u.target = -1; }
+    }
+    u.budget = Math.min(u.budget, Math.max(2, rate * 2));
+  }
+}
+
 // ---------- Achievements ----------
 
+// Easter eggs stay secret until earned: every rare event (ev-*), the Kuchu Puchu names,
+// the knock on their home and the dragon tap.
+const SECRET_IDS = new Set(['kuchu', 'puchu', 'kuchupuchu', 'knock-home', 'dragonpet-0']);
 export const ACHIEVEMENTS = buildAchievements();
 
 function buildAchievements() {
   const list = [];
-  const add = (id, name, desc, test, gems) => list.push({ id, name, desc, test, gems, secret: ['kuchu', 'puchu', 'kuchupuchu', 'ev-pair', 'ev-pair-all'].includes(id) });
+  const add = (id, name, desc, test, gems) => list.push({ id, name, desc, test, gems, secret: SECRET_IDS.has(id) || id.startsWith('ev-') });
   const tierGems = (k) => 2 + 3 * k;
   const fmt = (n) => (n >= 1e12 ? `${n / 1e12}T` : n >= 1e9 ? `${n / 1e9}B` : n >= 1e6 ? `${n / 1e6}M` : n >= 1e3 ? `${n / 1e3}K` : `${n}`);
   const fam = (key, value, desc) => ACH_TIERS[key].forEach((n, k) =>
     add(`${key}-${k}`, ACH_WORDS[key][k], desc(fmt(n), n), (s) => value(s) >= n, tierGems(k)));
   const st = (s) => s.persist.stats;
-  fam('blocks', (s) => st(s).blocks, (t) => `Break ${t} blocks.`);
-  fam('taps', (s) => st(s).taps, (t) => `Tap ${t} times.`);
-  fam('shards', (s) => st(s).shardsLife, (t) => `Collect ${t} shards.`);
-  fam('gems', (s) => s.persist.lifetimeGems, (t) => `Collect ${t} gems.`);
-  fam('worlds', (s) => st(s).worlds, (t) => `Finish ${t} worlds.`);
-  fam('fullClears', (s) => st(s).fullClears, (t) => `Clear ${t} worlds to the last block.`);
+  fam('blocks', (s) => st(s).blocks, (t, n) => `Break ${t} ${pl(n, 'block', 'blocks')}.`);
+  fam('taps', (s) => st(s).taps, (t, n) => (n === 1 ? 'Tap once.' : `Tap ${t} times.`));
+  fam('shards', (s) => st(s).shardsLife, (t, n) => `Collect ${t} ${pl(n, 'shard', 'shards')}.`);
+  fam('gems', (s) => s.persist.lifetimeGems, (t, n) => `Collect ${t} ${pl(n, 'gem', 'gems')}.`);
+  fam('worlds', (s) => st(s).worlds, (t, n) => `Finish ${t} ${pl(n, 'world', 'worlds')}.`);
+  fam('fullClears', (s) => st(s).fullClears, (t, n) => `Clear ${t} ${pl(n, 'world', 'worlds')} to the last block.`);
   fam('crewPlaced', (s) => st(s).crewPlaced, (t) => `Place ${t} crew.`);
-  fam('crewLost', (s) => st(s).crewLost, (t) => `Lose ${t} crew to guards.`);
-  fam('guards', (s) => st(s).guards, (t) => `Defeat ${t} guards.`);
-  fam('chests', (s) => st(s).chests, (t) => `Open ${t} chests.`);
-  fam('potions', (s) => st(s).potions, (t) => `Drink ${t} potions.`);
-  fam('species', (s) => Object.keys(s.persist.discovered).length, (t) => `Discover ${t} kinds of companions.`);
-  fam('variants', (s) => Object.values(s.persist.discovered).reduce((a, m) => a + popcount(m), 0), (t) => `Discover ${t} companion looks.`);
-  fam('deploys', (s) => st(s).deploys, (t) => `Bring companions to a planet ${t} times.`);
-  fam('scenes', (s) => Object.values(s.persist.scenes).reduce((a, m) => a + popcount(m), 0), (t) => `See ${t} rare scenes.`);
-  fam('quirks', (s) => Object.values(s.persist.quirks).reduce((a, m) => a + popcount(m), 0), (t) => `Unlock ${t} crew habits.`);
-  fam('keepsakes', (s) => Object.keys(s.persist.keepsakes).length, (t) => `Keep ${t} keepsakes.`);
+  fam('crewLost', (s) => st(s).crewLost, (t, n) => `Lose ${t} crew to ${pl(n, 'a guard', 'guards')}.`);
+  fam('guards', (s) => st(s).guards, (t, n) => `Defeat ${t} ${pl(n, 'guard', 'guards')}.`);
+  fam('chests', (s) => st(s).chests, (t, n) => `Open ${t} ${pl(n, 'chest', 'chests')}.`);
+  fam('potions', (s) => st(s).potions, (t, n) => `Drink ${t} ${pl(n, 'potion', 'potions')}.`);
+  fam('species', (s) => Object.keys(s.persist.discovered).length, (t, n) => `Discover ${t} ${pl(n, 'kind of companion', 'kinds of companions')}.`);
+  fam('variants', (s) => Object.values(s.persist.discovered).reduce((a, m) => a + popcount(m), 0), (t, n) => `Discover ${t} ${pl(n, 'companion look', 'companion looks')}.`);
+  fam('deploys', (s) => st(s).deploys, (t, n) => (n === 1 ? 'Bring a companion to a planet.' : `Bring companions to a planet ${t} times.`));
+  fam('scenes', (s) => Object.values(s.persist.scenes).reduce((a, m) => a + popcount(m), 0), (t, n) => `See ${t} ${pl(n, 'rare scene', 'rare scenes')}.`);
+  fam('quirks', (s) => Object.values(s.persist.quirks).reduce((a, m) => a + popcount(m), 0), (t, n) => `Unlock ${t} ${pl(n, 'crew habit', 'crew habits')}.`);
+  fam('keepsakes', (s) => Object.keys(s.persist.keepsakes).length, (t, n) => `Keep ${t} ${pl(n, 'keepsake', 'keepsakes')}.`);
   fam('level', (s) => playerLevel(s.persist.lifetimeGems), (t) => `Reach level ${t}.`);
-  fam('ambientHours', (s) => st(s).ambientSec / 3600, (t) => `Watch your planet for ${t} hours.`);
+  fam('ambientHours', (s) => st(s).ambientSec / 3600, (t, n) => `Watch your planet for ${t} ${pl(n, 'hour', 'hours')}.`);
   // One per material: break 100 and 5000 of it.
   MATERIALS.forEach((m) => {
     if (m.air || m.core) return;
@@ -818,7 +1048,7 @@ function buildAchievements() {
   CREW.types.forEach((c, k) => add(`crew-${c.id}`, `Meet the ${c.name}`, `Place your first ${c.name}.`, (s) => st(s).crewByType[k] > 0, 3 + 2 * k));
   // One per companion, one golden and one shadow look each.
   COMPANIONS.forEach((c, i) => {
-    add(`sp-${i}`, `Hi, ${c.name}!`, `Discover a ${c.name}.`, (s) => !!s.persist.discovered[i], 2 + 2 * c.rarity);
+    add(`sp-${i}`, `Hi, ${c.name}!`, `Discover ${an(c.name)} ${c.name}.`, (s) => !!s.persist.discovered[i], 2 + 2 * c.rarity);
     add(`sp-${i}-gold`, `Golden ${c.name}`, `Discover a golden ${c.name}.`, (s) => !!((s.persist.discovered[i] || 0) & 16), 6 + 3 * c.rarity);
     add(`sp-${i}-shadow`, `Shadow ${c.name}`, `Discover a shadow ${c.name}.`, (s) => !!((s.persist.discovered[i] || 0) & 32), 8 + 3 * c.rarity);
   });
@@ -828,9 +1058,9 @@ function buildAchievements() {
     add(`ev-${ev.id}-all`, `${ev.name}: Complete`, `See all 5 ${ev.name} scenes.`, (s) => (s.persist.scenes[ev.id] || 0) === 31, 40);
   });
   // Potions: one of each kind.
-  POTIONS.kinds.forEach((k) => add(`potion-${k.id}`, `${k.name} Taster`, `Drink a ${k.name} potion.`, (s) => (st(s).potionByKind[k.id] || 0) > 0, 3));
+  POTIONS.kinds.forEach((k) => add(`potion-${k.id}`, `${k.name} Taster`, `Drink ${an(k.name)} ${k.name} potion.`, (s) => (st(s).potionByKind[k.id] || 0) > 0, 3));
   // Families: finish a world in each.
-  FAMILIES.forEach((f) => add(`fam-${f.id}`, `${f.name} Visitor`, `Reach a ${f.name} world.`, (s) => s.order.slice(0, s.world).some((b) => BIOMES[b].family === f.id), 4 + f.id));
+  FAMILIES.forEach((f) => add(`fam-${f.id}`, `${f.name} Visitor`, `Reach ${an(f.name)} ${f.name} world.`, (s) => s.order.slice(0, s.world).some((b) => BIOMES[b].family === f.id), 4 + f.id));
   const blockKinds = MATERIALS.filter((m) => !m.air && !m.core).length;
   [[1, 'First Find'], [5, 'Pocket Museum'], [10, 'Block Binder'], [20, 'Rock Collector'], [30, 'Curator'], [blockKinds, 'Every Block']].forEach(([n, name], k) =>
     add(`bfound-${k}`, name, n === blockKinds ? 'Collect every kind of block.' : n === 1 ? 'Collect your first block.' : `Collect ${n} kinds of blocks.`, (s) => Object.keys(s.persist.blocksFound).length >= n, 3 + 4 * k));
@@ -873,6 +1103,9 @@ export function unclaimed(state) { return Object.keys(state.persist.ach).filter(
 
 function popcount(m) { let c = 0; while (m) { c += m & 1; m >>>= 1; } return c; }
 function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+function pl(n, one, many) { return n === 1 ? one : many; }
+// Article for a name: 'an' before a vowel sound (Axolotel, Ashlands, Endermite), else 'a'.
+function an(word) { return /^[aeiou]/i.test(word) ? 'an' : 'a'; }
 
 export function checkAchievements(state, now) {
   const got = state.persist.ach;
@@ -898,10 +1131,19 @@ export function serialize(state) {
     if (gen.type[i] !== 0 && w.type[i] === 0) bits[i >> 3] |= 1 << (i & 7);
     // Partial damage is not saved: it heals within 30 s anyway.
   }
-  const level = { ...state.level, broken: b64(bits), damaged, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)),
-    structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)), snap: snapshotWorld(w) };
+  const level = { ...state.level, broken: b64(bits), damaged, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)), chestsFound: w.chests.map((c) => (c.found ? 1 : 0)),
+    structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)), snap: worldSnapshot(w) };
   const body = JSON.stringify({ ...state, level });
   return JSON.stringify({ v: SAVE_VERSION, hash: cyrb53(body), body });
+}
+
+// The planet snapshot is the pristine world: it never changes within a world, so it is built
+// once per world object and reused by every save (it was most of the save cost). Its per-structure
+// damaged flags and per-chest opened/found flags can be stale: the level's structDamaged,
+// chestsOpened and chestsFound arrays are saved on every save and win on load.
+function worldSnapshot(w) {
+  if (!w._snap) Object.defineProperty(w, '_snap', { value: snapshotWorld(w), writable: true, enumerable: false, configurable: true });
+  return w._snap;
 }
 
 export const MIGRATIONS = {
@@ -928,43 +1170,69 @@ export function deserialize(text) {
 // Repair or reject bad fields. Returns a live state or null.
 function validate(d) {
   const num = (x, def = 0) => (Number.isFinite(x) && x >= 0 ? x : def);
-  if (typeof d.seed !== 'string' || !Number.isInteger(d.world) || d.world < 1) return null;
-  const fresh = newRun(d.seed);
-  const state = fresh;
-  state.world = d.world;
-  const P = d.persist || {};
-  Object.assign(state.persist, {
-    shards: num(P.shards), gems: num(P.gems), lifetimeGems: num(P.lifetimeGems),
-    discovered: obj(P.discovered), unlocked: obj(P.unlocked), scenes: obj(P.scenes),
-    quirks: obj(P.quirks), keepsakes: obj(P.keepsakes), ach: obj(P.ach),
-    special: { kuchu: false, puchu: false, pair: false, ...obj(P.special) },
-    discoveredAt: obj(P.discoveredAt), blocksFound: obj(P.blocksFound), claimed: obj(P.claimed),
-    stats: { ...newStats(), ...obj(P.stats) },
-  });
-  if (d.meta && d.meta.settings) Object.assign(state.meta.settings, d.meta.settings);
-  if (d.meta && Number.isFinite(d.meta.lastSeen)) state.meta.lastSeen = d.meta.lastSeen;
-  const L = d.level;
+  if (!d || typeof d !== 'object' || typeof d.seed !== 'string' || !Number.isInteger(d.world) || d.world < 1) return null;
+  const L = obj(d.level);
+  const hasLevel = d.level && L.world === d.world;
   // The planet comes from the save's snapshot, so a newer generator cannot change it.
-  const snapWorld = L && L.snap ? worldFromSnapshot(L.snap, d.seed) : null;
-  startLevel(state, snapWorld);
-  if (!L || L.world !== d.world) return state; // a bad level starts the world again
-  state.restoredFrom = snapWorld ? 'snapshot' : 'seed';
+  // A snapshot whose cell lists do not add up to the grid was edited or damaged: reject the save.
+  let snapWorld = null;
+  if (hasLevel && L.snap) {
+    if (!snapOk(L.snap)) return null;
+    snapWorld = worldFromSnapshot(L.snap, d.seed);
+    if (!snapWorld) return null;
+  }
+  const state = newRun(d.seed, snapWorld, d.world); // attaches the world once
+  // Persist: every field the save has is kept (also fields added by newer code, such as
+  // knocked, seen and seenItems). A field that the fresh run also has must have its type.
+  state.persist = like(state.persist, obj(d.persist));
+  for (const k of ['shards', 'gems', 'lifetimeGems']) state.persist[k] = num(state.persist[k]);
+  const st = state.persist.stats;
+  if (!Array.isArray(st.crewByType) || st.crewByType.length !== CREW.types.length) st.crewByType = CREW.types.map((_, k) => num((st.crewByType || [])[k]));
+  if (d.meta && typeof d.meta === 'object') state.meta = like(state.meta, d.meta);
+  state.meta.lastSeen = Number.isFinite(state.meta.lastSeen) ? state.meta.lastSeen : 0;
+  if (!hasLevel) return state; // a bad level starts the world again
+  // A save with no planet snapshot (older builds) cannot be rebuilt: the world generator changed,
+  // so its broken-cell bits would land on a different planet. Keep every counter (persist), and
+  // start the current world again, cleanly. The caller shows a one-line note.
+  if (!snapWorld) { state.restoredFrom = 'restart'; return state; }
+  state.restoredFrom = 'snapshot';
   const w = state._w;
-  const keep = ['blocks', 'time', 'secAcc', 'nextUnit', 'potions', 'guard', 'pair', 'eventsDone', 'deployed', 'endOffered', 'offer', 'rewardTaken', 'lastTap'];
-  for (const k of keep) if (L[k] !== undefined) state.level[k] = L[k];
-  if (Array.isArray(L.bought) && L.bought.length === CREW.types.length) state.level.bought = L.bought.map((x) => num(x));
-  if (Array.isArray(L.tools) && L.tools.length === 3) state.level.tools = L.tools.map((t) => Math.min(8, Math.floor(num(t))));
-  if (Array.isArray(L.rng) && L.rng.length === 4) { state.level.rng = L.rng; state._rng.setState(L.rng); }
+  // Level: unknown fields pass through (for example knockedHere); known ones keep their type.
+  const SAVE_ONLY = new Set(['broken', 'damaged', 'chestsOpened', 'chestsFound', 'structDamaged', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt']);
+  const lv = state.level;
+  for (const k of Object.keys(L)) {
+    if (SAVE_ONLY.has(k) || L[k] === undefined) continue;
+    lv[k] = k in lv ? likeValue(lv[k], L[k]) : L[k];
+  }
+  for (const k of ['blocks', 'time', 'secAcc', 'nextUnit']) lv[k] = num(lv[k]);
+  if (!Number.isFinite(lv.lastTap)) lv.lastTap = -1e9;
+  lv.guard = guardOk(L.guard, w) ? L.guard : null;
+  lv.pair = L.pair && typeof L.pair === 'object' && Number.isInteger(L.pair.structure) && Number.isInteger(L.pair.cell) && L.pair.cell >= 0 && L.pair.cell < w.N && Number.isInteger(L.pair.scene) ? L.pair : null;
+  lv.potions = (Array.isArray(L.potions) ? L.potions : []).filter((p) => p && POTIONS.kinds.some((k) => k.id === p.kind) && Number.isFinite(p.left) && p.left > 0);
+  lv.deployed = {};
+  for (const [k, v] of Object.entries(obj(L.deployed))) if (COMPANIONS[Number(k)] && v && Number.isInteger(v.variant) && Number.isInteger(v.cell)) lv.deployed[k] = v;
+  lv.eventsDone = obj(L.eventsDone);
+  lv.endOffered = L.endOffered === true;
+  const offerOk = Array.isArray(L.offer) && L.offer.length > 0 && L.offer.every((r) => r && typeof r.kind === 'string');
+  if (!offerOk) { lv.offer = null; lv.endOffered = false; } // the gate offers the rewards again
+  lv.rewardTaken = L.rewardTaken && typeof L.rewardTaken === 'object' ? L.rewardTaken : null;
+  if (Array.isArray(L.bought) && L.bought.length === CREW.types.length) lv.bought = L.bought.map((x) => num(x));
+  if (Array.isArray(L.tools) && L.tools.length === 3) lv.tools = L.tools.map((t) => Math.min(8, Math.floor(num(t))));
+  if (Array.isArray(L.rng) && L.rng.length === 4 && L.rng.every(Number.isFinite)) { lv.rng = L.rng; state._rng.setState(L.rng); }
   // Apply broken cells and damage.
-  const bits = unb64(L.broken || '');
+  const bits = unb64(typeof L.broken === 'string' ? L.broken : '');
   for (let i = 0; i < w.N; i++) if (bits[i >> 3] & (1 << (i & 7))) { w.type[i] = 0; w.hp[i] = 0; }
   const dmg = Array.isArray(L.damaged) ? L.damaged : [];
   for (let k = 0; k + 1 < dmg.length; k += 2) {
     const i = dmg[k], h = dmg[k + 1];
     if (Number.isInteger(i) && i >= 0 && i < w.N && w.type[i] && Number.isFinite(h) && h > 0) w.hp[i] = Math.min(w.hp[i], h);
   }
-  (L.chestsOpened || []).forEach((o, k) => { if (w.chests[k]) w.chests[k].opened = !!o; });
-  (L.structDamaged || []).forEach((o, k) => { if (w.structures[k]) w.structures[k].damaged = !!o; });
+  const arr = (x) => (Array.isArray(x) ? x : []);
+  arr(L.chestsOpened).forEach((o, k) => { if (w.chests[k]) w.chests[k].opened = !!o; });
+  // Found: saved since round 6. In an older save, a chest whose block is broken counts as found.
+  const foundBits = arr(L.chestsFound);
+  w.chests.forEach((c, k) => { c.found = !!foundBits[k] || !!c.opened || w.type[c.cell] === 0; });
+  arr(L.structDamaged).forEach((o, k) => { if (w.structures[k]) w.structures[k].damaged = !!o; });
   // Rebuild reach from the outside, then the frontier.
   w.reach.fill(0);
   let qt = 0;
@@ -988,6 +1256,42 @@ function validate(d) {
   return state;
 }
 
+
+// Save helpers. like(def, val): val with the shape of def. A field that def has keeps def's
+// type (else def's value is used); a field that def lacks is kept as it is.
+function like(def, val) {
+  const out = { ...def };
+  for (const k of Object.keys(val)) {
+    if (val[k] === undefined) continue;
+    out[k] = k in def ? likeValue(def[k], val[k]) : val[k];
+  }
+  return out;
+}
+function likeValue(def, v) {
+  if (def === null || def === undefined) return v;
+  if (Array.isArray(def)) return Array.isArray(v) ? v : def;
+  if (typeof def === 'object') return v && typeof v === 'object' && !Array.isArray(v) ? like(def, v) : def;
+  if (typeof def === 'number') return Number.isFinite(v) ? v : def;
+  return typeof v === typeof def ? v : def;
+}
+// The snapshot's run-length lists must each cover the grid exactly.
+function snapOk(snap) {
+  if (!snap || typeof snap !== 'object' || !(snap.G > 0) || snap.N !== snap.G ** 3) return false;
+  for (const k of ['orig', 'cave', 'struct']) {
+    if (typeof snap[k] !== 'string') return false;
+    let b;
+    try { b = fromB64(snap[k]); } catch { return false; }
+    if (b.length % 3) return false;
+    let n = 0;
+    for (let i = 0; i + 2 < b.length; i += 3) n += b[i + 1] | (b[i + 2] << 8);
+    if (n !== snap.N) return false;
+  }
+  return Array.isArray(snap.heights) && Array.isArray(snap.structures) && Array.isArray(snap.chests);
+}
+function guardOk(g, w) {
+  if (!g || typeof g !== 'object' || Array.isArray(g)) return false;
+  return ['x', 'y', 'z', 'taps', 'life', 'windup'].every((k) => Number.isFinite(g[k])) && Number.isInteger(g.cell) && g.cell >= 0 && g.cell < w.N;
+}
 function obj(x) { return x && typeof x === 'object' && !Array.isArray(x) ? x : {}; }
 function b64(bytes) {
   let s = '';
