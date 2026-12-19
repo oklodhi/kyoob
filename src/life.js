@@ -145,6 +145,7 @@ export class Life {
       this.badgePts.name = 'chestBadges';
       this.r.planet.add(this.badgePts);
     }
+    this.chestSpots = list; // found, closed chests (planet space): the C3 edge arrow reads these
     const pts = this.badgePts, attr = pts.geometry.getAttribute('position');
     const cam = this.r.camera, planet = this.r.planet;
     // Device limit on point size (some low-end GPUs cap it): keep the badge whole and its tap

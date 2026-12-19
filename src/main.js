@@ -1,5 +1,6 @@
 // Kyoob: boot, frame loop, saves and the glue between the modules.
 import * as S from './sim.js';
+import * as THREE from 'three';
 import { Renderer } from './render.js';
 import { Life } from './life.js';
 import { Ambient, FRAMES } from './ambient.js';
@@ -100,10 +101,12 @@ const ui = new UI(document.body, {
   },
   newRun() { state = S.newRun(Math.random().toString(36).slice(2, 10)); state.meta.settings = settings; startWorld(); saveState(state); ui.toast('A new run begins'); },
   // The "A chest!" toast: turn to the newest found chest that is still closed.
-  focusChest() {
+  // The C3 edge arrow passes the index of the chest it points at.
+  focusChest(want) {
     const w = state._w;
+    const only = typeof want === 'number' ? want : -1;
     let best = null;
-    for (const p of life.pickables) if (p.kind === 'chest' && !p.badge && w.chests[p.idx] && w.chests[p.idx].found && !w.chests[p.idx].opened && (!best || chestOrder.lastIndexOf(p.idx) > chestOrder.lastIndexOf(best.idx))) best = p;
+    for (const p of life.pickables) if (p.kind === 'chest' && !p.badge && (only < 0 || p.idx === only) && w.chests[p.idx] && w.chests[p.idx].found && !w.chests[p.idx].opened && (!best || chestOrder.lastIndexOf(p.idx) > chestOrder.lastIndexOf(best.idx))) best = p;
     if (!best) return;
     spin.x = spin.y = 0;
     renderer.focusOn(best.pos, { up: life.upFor(w.chests[best.idx].cell), instant: !!settings.reduceMotion });
@@ -139,6 +142,7 @@ function applySetting(k, v) {
 
 function startWorld() {
   chestOrder.length = 0;
+  ui.chestArrow(null); // the old planet's chests are gone
   ui.clearStickyToasts();
   renderer.setWorld(state);
   life.setWorld(state);
@@ -397,6 +401,7 @@ function catchUp(sec) {
   if (catching) return;
   const away = sec > 0 ? sec : (Date.now() - (state.meta.lastSeen || Date.now())) / 1000;
   if (away < 5) return;
+  ui.chestArrow(null); // no arrow while catching up
   catching = { total: Math.min(away, GAME.maxOfflineSec), done: 0, track: {}, blocks0: state.persist.stats.blocks, world0: state.world, t0: now() };
   if (!stepCatchUp(60)) catchUpTick();
 }
@@ -558,11 +563,56 @@ function loop(t) {
   if (ambient) fly.clear();
   fly.step(dt);
   uiAcc += dt;
-  if (uiAcc > 0.25) { uiAcc = 0; ui.update(state); }
+  if (uiAcc > 0.25) { uiAcc = 0; ui.update(state); chestArrow(); }
   fpsCount++;
   if (t - fpsT > 1000) { fps = fpsCount; fpsCount = 0; fpsT = t; if (fpsEl) fpsEl.textContent = `${fps} fps · cap ${cap} · ${displayHz} Hz`; }
 }
 let uiAcc = 0, fpsEl = null, renderPaused = false;
+
+// ---------- C3: screen-edge arrow to an off-screen chest ----------
+// 4 times a second (with ui.update). Shown when found, closed chests exist but no chest badge is
+// on screen; points at the chest nearest the view. Hidden in ambient mode and under a sheet or modal.
+const _aw = new THREE.Vector3(), _ac = new THREE.Vector3(), _au = new THREE.Vector3(), _ar = new THREE.Vector3(), _aq = new THREE.Vector3();
+function chestArrow() {
+  const spots = life.chestSpots;
+  if (ambient || sheetOpen || renderPaused || !document.getElementById('modal').hidden || !spots || !spots.length) { ui.chestArrow(null); return; }
+  const R = renderer, cam = R.camera, planet = R.planet, vw = R.vw, vh = R.vh;
+  const camPos = _ac.setFromMatrixPosition(cam.matrixWorld), center = _aq.setFromMatrixPosition(planet.matrixWorld);
+  const view = camPos.clone().sub(center).normalize();
+  let best = null, bestDot = -2;
+  for (const b of spots) {
+    R.toWorld(b.p, _aw);
+    const up = _au.copy(b.up).applyQuaternion(planet.quaternion);
+    const facing = up.dot(camPos.clone().sub(_aw).normalize()) >= 0.05; // same test as the badge
+    const sp = R.toScreen(_aw);
+    if (facing && !sp.behind && sp.x > 0 && sp.x < vw && sp.y > 0 && sp.y < vh) { ui.chestArrow(null); return; } // a badge is on screen
+    const d = _aw.clone().sub(center).normalize().dot(view);
+    if (d > bestDot) { bestDot = d; best = { b, sp, facing, wp: _aw.clone() }; }
+  }
+  // Direction on screen: from the center toward the chest's projection when it is on the near
+  // side; otherwise toward where the planet must turn (the chest's offset from the planet center).
+  let dx, dy;
+  if (best.facing && !best.sp.behind) { dx = best.sp.x - vw / 2; dy = best.sp.y - vh / 2; }
+  else {
+    const off = best.wp.sub(center);
+    _ar.set(1, 0, 0).applyQuaternion(cam.quaternion); _au.set(0, 1, 0).applyQuaternion(cam.quaternion);
+    dx = off.dot(_ar); dy = -off.dot(_au);
+  }
+  if (Math.hypot(dx, dy) < 1e-3) { dx = 0; dy = 1; } // straight behind: point down
+  const ang = Math.atan2(dy, dx);
+  // Place it on an inset box along that ray: clear of the real top bar and dock (their rects, so
+  // safe-area insets and every device layout count) and of the side insets (landscape notch).
+  const AR = 26; // half the arrow plus a margin
+  const topEl = document.getElementById('top'), dockEl = document.getElementById('dock');
+  const css = getComputedStyle(document.documentElement);
+  const sal = parseFloat(css.getPropertyValue('--sal')) || 0, sar = parseFloat(css.getPropertyValue('--sar')) || 0;
+  const top = (topEl ? topEl.getBoundingClientRect().bottom : 60) + AR + 8;
+  const bot = (dockEl ? dockEl.getBoundingClientRect().top : vh - 110) - AR - 8;
+  const left = sal + AR + 10, right = vw - sar - AR - 10, cx = vw / 2, cy = (top + bot) / 2;
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const t = Math.min(c > 0 ? (right - cx) / c : c < 0 ? (left - cx) / c : 1e9, s > 0 ? (bot - cy) / s : s < 0 ? (top - cy) / s : 1e9);
+  ui.chestArrow({ idx: best.b.idx, x: cx + c * t, y: cy + s * t, ang });
+}
 
 // ---------- Start ----------
 applySetting('reduceMotion', settings.reduceMotion);

@@ -650,6 +650,29 @@ export class UI {
   // ---------- Chests ----------
   // A chest shows in the world when its block breaks. Only the player's tap opens it.
   // Tapping the toast turns the camera to the newest chest still waiting.
+  // C3: one gold arrow at the screen edge pointing to an off-screen chest. a: { idx, x, y, ang } or null.
+  // Called 4 times a second; writes only when something changed (no layout reads).
+  chestArrow(a) {
+    let el = this._arrow;
+    if (!el) {
+      if (!a) return;
+      el = this._arrow = document.createElement('button');
+      el.id = 'chestArrow'; el.className = 'glass'; el.hidden = true; el.setAttribute('aria-label', 'Go to the chest');
+      el.innerHTML = `<i class="pt"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M5 4l15 8-15 8 4-8z" fill="#ffd23a" stroke="#7a4a10" stroke-width="1.4" stroke-linejoin="round"/></svg></i>${badge('chest', '#c8883a', 22)}`;
+      el.onclick = () => { const i = this._arrowIdx; this.chestArrow(null); this._arrowQuiet = performance.now() + 1000; /* the camera flight */ if (this.h.focusChest) this.h.focusChest(i); };
+      this.root.appendChild(el);
+    }
+    if (!a || performance.now() < (this._arrowQuiet || 0)) { if (!el.hidden) el.hidden = true; return; }
+    this._arrowIdx = a.idx;
+    const key = `${Math.round(a.x)},${Math.round(a.y)},${a.ang.toFixed(2)}`;
+    if (key !== this._arrowKey) {
+      this._arrowKey = key;
+      el.style.transform = `translate(${Math.round(a.x)}px, ${Math.round(a.y)}px) translate(-50%, -50%)`;
+      el.firstChild.style.transform = `rotate(${a.ang.toFixed(3)}rad) translateX(24px)`;
+      el.dataset.ang = a.ang.toFixed(3);
+    }
+    if (el.hidden) el.hidden = false;
+  }
   chestFound(ev) { this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true, sticky: true, key: `chest${ev.idx}`, onTap: () => this.h.focusChest && this.h.focusChest(ev) }); }
   // A real cave opened: a located notice; tapping it turns to the cave mouth and marks it.
   caveFound(ev) { this.toast(ev.n && ev.of ? `Hidden cave ${ev.n} of ${ev.of}` : 'A hidden cave opens', 'Tap to see where', badge('cave', '#6a6a7a', 32), { important: true, sticky: true, key: `cave${ev.id}`, onTap: () => this.h.focusPlace && this.h.focusPlace(ev.mouth, { cave: ev.id }) }); }
