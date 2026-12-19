@@ -1,0 +1,8 @@
+# Kyoob release log
+
+Each release ships one change or one small group of changes. Each one passes the test gate and a team review first. Click a version for the full notes with before and after screenshots.
+
+| Version | Date | TL;DR |
+| --- | --- | --- |
+| [v0.6.1](docs/releases/v0.6.1.md) | 2026-12-19 | Tap the "A chest!" toast and the camera flies to the chest. |
+| [v0.6.0](docs/releases/v0.6.0.md) | 2026-12-19 | Round 6, reviewed by the team: a model per companion, tap-only chests, buffs, safer saves, smoother zoom. |
