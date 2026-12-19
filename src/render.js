@@ -296,6 +296,7 @@ export class Renderer {
 
   // ---------- world ----------
   setWorld(state) {
+    this._focus = null; // a focus animation never carries into a new world
     this.state = state;
     const w = state._w;
     this.w = w;
@@ -520,7 +521,7 @@ export class Renderer {
   // - After 1.5 s without camera input, a gentle roll levels the planet (the face axis that points
   //   most up turns to screen up). It never runs while the player touches the camera.
   // - The camera only moves out by itself when it would clip into terrain.
-  _userCam() { this._camAt = performance.now(); }
+  _userCam() { this._camAt = performance.now(); this._focus = null; }
   _height() { return Math.max(0.05, (this.dist || this.fitDistance()) - GAME.planet / 2); }
   rotateBy(dx, dy, user = true) {
     if (user) {
@@ -575,10 +576,78 @@ export class Renderer {
     return Math.atan2(best.x, best.y);
   }
   resetView() {
+    this._focus = null;
     this.dist = this.fitDistance(); this.pan.set(0, 0); this._zoomGoal = 0;
     const a = this._levelAngle();
     if (a) this.rollBy(a, false);
     this._placeCamera();
+  }
+  // Turn, pan and zoom so a planet-space point sits at the screen center, seen straight down its face.
+  // opts: { up: planet-space direction to look down (default: the point's direction),
+  //         px: pixels one block should span on screen (default 56), instant: jump (reduce motion) }.
+  // Eases over about 0.8 s; any camera input by the player cancels it.
+  focusOn(point, opts = {}) {
+    this.planet.updateMatrixWorld();
+    const up = (opts.up ? opts.up.clone() : point.clone()).normalize();
+    const cur = up.clone().applyQuaternion(this.rot);
+    // Seen a little from the side, so a chest's light column rises up the screen instead of
+    // pointing at the lens and hiding the chest. A deep, narrow pit would hide it at an angle:
+    // then steeper, down to straight above.
+    const tilts = opts.tilt !== undefined ? [opts.tilt] : [0.45, 0.3, 0.15, 0];
+    let q1 = null;
+    for (const tilt of tilts) {
+      q1 = this._facing(cur, tilt);
+      if (this._clearAbove(point, new THREE.Vector3(0, 0, 1).applyQuaternion(q1.clone().invert()))) break;
+    }
+    // Where the point lands once turned: pan to it, and measure the zoom from its height.
+    const p1 = point.clone().applyQuaternion(q1), r = p1.z;
+    const tv = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const px = opts.px || 48;
+    const far = this.fitDistance();
+    // Never closer than the zoom limit, so the next wheel or pinch does not jump.
+    const d1 = THREE.MathUtils.clamp(r + (this.vh || 800) / (2 * tv * px), Math.min(Math.max(r + 2.5, this.nearDistance()), far), far);
+    this._zoomGoal = 0;
+    this._focus = { q0: this.rot.clone(), q1, d0: this.dist || far, d1, p0: this.pan.clone(), p1: new THREE.Vector2(p1.x, p1.y), t0: performance.now(), dur: 800 };
+    if (opts.instant) this._stepFocus(Infinity);
+  }
+  // Planet rotation that turns direction cur (screen space now) to look at the camera from
+  // tilt radians below, spun about the view line so a face axis points straight up the screen
+  // (the idle auto-level then has nothing to do and cannot roll the target off the center).
+  _facing(cur, tilt) {
+    const view = new THREE.Vector3(0, Math.sin(tilt), Math.cos(tilt));
+    const q = new THREE.Quaternion().setFromUnitVectors(cur, view).multiply(this.rot).normalize();
+    const e2 = new THREE.Vector3(0, view.z, -view.y), ax = new THREE.Vector3();
+    let best = -Infinity, ang = 0;
+    for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      ax.set(x, y, z).applyQuaternion(q);
+      if (Math.abs(ax.dot(view)) > 0.5) continue; // the face's own axis (and its opposite)
+      const v = ax.dot(e2);
+      if (v > best) { best = v; ang = Math.PI / 2 - Math.atan2(v, ax.x); }
+    }
+    return q.premultiply(new THREE.Quaternion().setFromAxisAngle(view, ang)).normalize();
+  }
+  // True if no solid block stands on the line from a planet-space point along dir.
+  _clearAbove(point, dir) {
+    if (!this.w) return true;
+    const w = this.w, G = w.G, h = this.half, p = point.clone().addScalar(h);
+    for (let t = 0.4; t < G * 2; t += 0.25) {
+      const x = Math.floor(p.x + dir.x * t), y = Math.floor(p.y + dir.y * t), z = Math.floor(p.z + dir.z * t);
+      if (x < 0 || y < 0 || z < 0 || x >= G || y >= G || z >= G) return true;
+      const ty = w.type[x + G * (y + G * z)];
+      if (ty !== 0) return false; // water hides it too
+    }
+    return true;
+  }
+  _stepFocus(t) {
+    const f = this._focus;
+    const k = Math.min(1, (t - f.t0) / f.dur), e = k * k * (3 - 2 * k);
+    this.rot.slerpQuaternions(f.q0, f.q1, e);
+    this.planet.quaternion.copy(this.rot);
+    this.dist = f.d0 + (f.d1 - f.d0) * e;
+    this.pan.lerpVectors(f.p0, f.p1, e);
+    this._camAt = performance.now(); // no auto-level fight while it moves
+    this._placeCamera();
+    if (k >= 1) this._focus = null;
   }
   // Keep and give back the player's zoom and pan (ambient mode uses its own view).
   saveView() { if (!this._saved) this._saved = { dist: this.dist, pan: this.pan.clone() }; }
@@ -593,6 +662,7 @@ export class Renderer {
   _stepCamera() {
     const t = performance.now(), dt = Math.min(0.25, (t - (this._camT || t)) / 1000);
     this._camT = t;
+    if (this._focus) this._stepFocus(t);
     const idle = (t - (this._camAt || 0)) / 1000;
     if (this._zoomGoal) {
       let part = this._zoomGoal * Math.min(1, dt * 14);

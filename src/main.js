@@ -66,6 +66,7 @@ const audio = new Audio();
 audio.sound = settings.sound; audio.music = settings.music;
 
 let ambient = false, lastInput = performance.now(), sheetOpen = false, placing = null, lastTapCell = -1;
+const chestOrder = []; // chest indexes in the order they were found (newest last)
 let displayHz = 60, hzSamples = [], spin = { x: 0, y: 0 };
 const now = () => performance.now();
 
@@ -98,6 +99,15 @@ const ui = new UI(document.body, {
     state = r.state; startWorld(); saveState(state); ui.toast('Save loaded');
   },
   newRun() { state = S.newRun(Math.random().toString(36).slice(2, 10)); state.meta.settings = settings; startWorld(); saveState(state); ui.toast('A new run begins'); },
+  // The "A chest!" toast: turn to the newest found chest that is still closed.
+  focusChest() {
+    const w = state._w;
+    let best = null;
+    for (const p of life.pickables) if (p.kind === 'chest' && w.chests[p.idx] && w.chests[p.idx].found && !w.chests[p.idx].opened && (!best || chestOrder.lastIndexOf(p.idx) > chestOrder.lastIndexOf(best.idx))) best = p;
+    if (!best) return;
+    spin.x = spin.y = 0;
+    renderer.focusOn(best.pos, { up: life.upFor(w.chests[best.idx].cell), instant: !!settings.reduceMotion });
+  },
   takeAndGo(i) {
     if (!state.level.rewardTaken) { S.chooseReward(state, i); audio.ui('reward'); }
     S.nextWorld(state);
@@ -120,6 +130,7 @@ function applySetting(k, v) {
 }
 
 function startWorld() {
+  chestOrder.length = 0;
   renderer.setWorld(state);
   life.setWorld(state);
   audio.setFamily(state._w.family);
@@ -162,6 +173,7 @@ function drain() {
         break;
       case 'cave': for (const c of ev.cells) renderer.markCell(c); ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
       case 'chestFound':
+        chestOrder.push(ev.idx);
         audio.ui('found');
         { const up = life.upFor(ev.cell); ambientFx.chips(renderer.cellPos(ev.cell), up, '#ffd45a', 12, 1.6, 0.12); }
         if (ui.chestFound) ui.chestFound(ev); else ui.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32));

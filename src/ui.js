@@ -172,27 +172,33 @@ export class UI {
     this.toastQ = this.toastQ || [];
     if (document.body.classList.contains('ambient')) {
       // Hidden now: keep the important ones for when the player is back.
-      if (important && !this.toastQ.some((q) => q.key === key)) { this.toastQ.push({ title, sub, icon, key }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); }
+      if (important && !this.toastQ.some((q) => q.key === key)) { this.toastQ.push({ title, sub, icon, key, onTap: opts.onTap }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); }
       return;
     }
     if (box.children.length >= TOAST_MAX) {
       const plain = [...box.children].find((c) => !c.dataset.imp);
       if (plain) plain.remove();
-      else if (important) { this.toastQ.push({ title, sub, icon, key }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); return; }
+      else if (important) { this.toastQ.push({ title, sub, icon, key, onTap: opts.onTap }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); return; }
       else return;
     }
     const t = el('div', `toast glass${important ? ' imp' : ''}`, `${icon}<div>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`);
     t.dataset.key = key;
     if (important) t.dataset.imp = '1';
+    if (opts.onTap) {
+      t.classList.add('tap'); t.setAttribute('role', 'button'); t.tabIndex = 0;
+      const go = (e) => { e.stopPropagation(); if (!t.classList.contains('out')) opts.onTap(); };
+      t.addEventListener('click', go);
+      t.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(e); } });
+    }
     box.appendChild(t);
-    setTimeout(() => { t.classList.add('out'); setTimeout(() => { t.remove(); this.flushToasts(); }, 320); }, important ? TOAST_MS + 800 : TOAST_MS);
+    setTimeout(() => { t.classList.add('out'); setTimeout(() => { t.remove(); this.flushToasts(); }, 320); }, opts.onTap ? TOAST_MS + 3200 : important ? TOAST_MS + 800 : TOAST_MS); // a tappable one stays long enough to reach
   }
   // Show waiting important toasts, one at a time.
   flushToasts() {
     if (!this.toastQ || !this.toastQ.length || document.body.classList.contains('ambient')) return;
     if (this.$('toasts').children.length >= TOAST_MAX) return;
     const q = this.toastQ.shift();
-    this.showToast(q.title, q.sub, q.icon, { important: true });
+    this.showToast(q.title, q.sub, q.icon, { important: true, onTap: q.onTap });
     if (this.toastQ.length) setTimeout(() => this.flushToasts(), 450);
   }
 
@@ -619,7 +625,8 @@ export class UI {
 
   // ---------- Chests ----------
   // A chest shows in the world when its block breaks. Only the player's tap opens it.
-  chestFound() { this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true }); }
+  // Tapping the toast turns the camera to the newest chest still waiting.
+  chestFound(ev) { this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true, onTap: () => this.h.focusChest && this.h.focusChest(ev) }); }
 
   // What came out of a chest: a small card in the middle that goes away by itself or on a tap.
   chestReward(ev) {
