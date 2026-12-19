@@ -107,6 +107,14 @@ const ui = new UI(document.body, {
     if (!best) return;
     spin.x = spin.y = 0;
     renderer.focusOn(best.pos, { up: life.upFor(w.chests[best.idx].cell), instant: !!settings.reduceMotion });
+    life.mark(w.chests[best.idx].cell, { chest: best.idx });
+  },
+  // A located notice (a cave): turn the face with the cell to the screen center and mark it.
+  focusPlace(cell, opts = {}) {
+    if (!(cell >= 0)) return;
+    spin.x = spin.y = 0;
+    renderer.focusOn(renderer.cellPos(cell), { up: life.upFor(cell), instant: !!settings.reduceMotion });
+    life.mark(cell, opts);
   },
   takeAndGo(i) {
     if (!state.level.rewardTaken) { S.chooseReward(state, i); audio.ui('reward'); }
@@ -131,6 +139,7 @@ function applySetting(k, v) {
 
 function startWorld() {
   chestOrder.length = 0;
+  ui.clearStickyToasts();
   renderer.setWorld(state);
   life.setWorld(state);
   audio.setFamily(state._w.family);
@@ -172,7 +181,7 @@ function drain() {
         ui.blocksThisWorld = state.level.blocks || 0;
         break;
       case 'caveAir': for (const c of ev.cells) renderer.markCell(c); break;
-      case 'cave': ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
+      case 'cave': if (ui.caveFound) ui.caveFound(ev); else ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
       case 'chestFound':
         chestOrder.push(ev.idx);
         audio.ui('found');
@@ -289,6 +298,7 @@ function onTap(x, y, hold) {
     }
   }
   if (!p) return;
+  if (!placing) life.tapNear(p.cell);
   if (placing) {
     const spot = p.air;
     const r = placing.kind === 'crew' ? S.placeCrew(state, placing.id, spot) : placing.kind === 'pair' ? S.deployPair(state, spot) : S.deployCompanion(state, placing.id, spot);

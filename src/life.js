@@ -18,6 +18,7 @@ const MIN_TAP_PX = { chest: 36, guard: 32, wild: 28, door: 28, dragon: 28, bird:
 const TAP_PRIORITY = { chest: 0, guard: 0, door: 1, wild: 1, dragon: 1, bird: 2, cloud: 3 };
 const CHEST_SCALE = 2.0; // the chest model is half a block: drawn one block big
 const tmpM = new THREE.Matrix4();
+const MARK_S = 30, MARK_NEAR = 3, MARK_PX = 60; // place marker: seconds, tap radius in blocks, height on screen
 
 export class Life {
   constructor(renderer) {
@@ -49,6 +50,53 @@ export class Life {
       scatter: 0, seed: i,
     }));
     this.fam = this.w.family;
+    this.marker = null;
+    if (this.markSprite) this.markSprite.visible = false;
+  }
+
+  // ---------- Place marker (presentation only) ----------
+  // A tapped located notice marks its spot: a golden "dig here" arrow that bobs above the cell,
+  // always the same size on screen. One sprite (1 draw call). Clears when someone digs at the
+  // cave (or opens the chest), when the player taps near it, or after MARK_S seconds.
+  mark(cell, opts = {}) {
+    if (!this.w || cell < 0) return;
+    if (!this.markSprite) {
+      const cv = document.createElement('canvas'); cv.width = 64; cv.height = 96;
+      const g = cv.getContext('2d');
+      g.fillStyle = '#ffd23a'; g.strokeStyle = '#5a3a10'; g.lineWidth = 5; g.lineJoin = 'round';
+      g.beginPath(); g.moveTo(20, 6); g.lineTo(44, 6); g.lineTo(44, 50); g.lineTo(60, 50); g.lineTo(32, 88); g.lineTo(4, 50); g.lineTo(20, 50); g.closePath();
+      g.stroke(); g.fill();
+      const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+      // depthTest off: the mouth can sit deep in a shaft or behind a ridge; the marker shows through.
+      const m = new THREE.SpriteMaterial({ map: tex, sizeAttenuation: false, depthWrite: false, depthTest: false, transparent: true, toneMapped: false, fog: false });
+      this.markSprite = new THREE.Sprite(m);
+      this.markSprite.center.set(0.5, 0); // the arrow tip sits on the point
+      this.markSprite.renderOrder = 10;
+      this.markSprite.name = 'placeMarker';
+      this.r.planet.add(this.markSprite);
+    }
+    this.marker = { cell, cave: opts.cave ?? -1, chest: opts.chest ?? -1, t: 0, up: this.upFor(cell), at: this.r.cellPos(cell) };
+    this.markSprite.visible = true;
+  }
+  clearMark() { this.marker = null; if (this.markSprite) this.markSprite.visible = false; }
+  // A tap on the planet within MARK_NEAR blocks of the marker: the player found it.
+  tapNear(cell) {
+    const m = this.marker;
+    if (m && cell >= 0 && this.r.cellPos(cell).distanceTo(m.at) <= MARK_NEAR) this.clearMark();
+  }
+  _drawMark(dt) {
+    const m = this.marker, sp = this.markSprite;
+    if (!m || !sp) return;
+    m.t += dt;
+    const w = this.w;
+    if (m.t > MARK_S || (m.chest >= 0 && (!w.chests[m.chest] || w.chests[m.chest].opened))) { this.clearMark(); return; }
+    const still = typeof document !== 'undefined' && document.body.classList.contains('reduce-motion');
+    const bob = still ? 0.3 : 0.3 + 0.35 * Math.abs(Math.sin(m.t * 3.2));
+    sp.position.copy(m.at).addScaledVector(m.up, 0.5 + bob);
+    // Constant size on screen: MARK_PX tall (sizeAttenuation off: scale is in view-height units).
+    const cam = this.r.camera, vh = this.r.vh || 800;
+    const k = (2 * MARK_PX) / (vh * cam.projectionMatrix.elements[5]);
+    sp.scale.set(k * 0.66, k, 1);
   }
 
   // Gravity points into the face that a cell is over: up is that face's outward normal.
@@ -95,6 +143,15 @@ export class Life {
   }
 
   onEvent(ev) {
+    // Someone digs at the marked cave (any cell next to one of its cells): it is reached.
+    if (ev.kind === 'break' && this.marker && this.marker.cave >= 0 && ev.cell !== this.marker.cell && this.w.caveId) {
+      const G = this.w.G, c = ev.cell, x = c % G, y = ((c / G) | 0) % G, z = (c / (G * G)) | 0;
+      for (const [dx, dy, dz] of NEIGHBORS6) {
+        const nx = x + dx, ny = y + dy, nz = z + dz;
+        if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) continue;
+        if (this.w.caveId[nx + G * (ny + G * nz)] === this.marker.cave) { this.clearMark(); break; }
+      }
+    }
     if (ev.kind === 'rare') this.startRare(ev);
     if (ev.kind === 'deploy') { this.drops = this.drops || {}; this.drops[ev.species] = { t: 0, landed: false }; }
     if (ev.kind === 'crewLost') this.units.delete(ev.unit);
@@ -365,6 +422,7 @@ export class Life {
     }
 
     this.pool.end();
+    this._drawMark(dt);
   }
 
   // Crew habits (world-end rewards): a unit whose type has unlocked habits plays one now and

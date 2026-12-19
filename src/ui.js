@@ -33,7 +33,7 @@ const VARIANT_DOT = ['#d8d0c8', '#8a7a6a', '#a8d8ff', '#ff9a5a', '#ffd45a', '#6a
 const REWARD_CARD_MS = 2600;
 const BANNER_MS = 1800; // the new world banner
 // Toasts on screen at once, and how many important ones wait (in ambient mode or when full).
-const TOAST_MAX = 4, TOAST_QUEUE_MAX = 6, TOAST_MS = 2800, TOAST_GAP_MS = 650;
+const TOAST_MAX = 4, STICKY_MAX = 2, TOAST_QUEUE_MAX = 6, TOAST_MS = 2800, TOAST_GAP_MS = 650;
 // Companion buffs: the cap per type in percent, from content.js BUFFS (fallback 50).
 const BUFF_CAP_PCT = C.BUFFS && C.BUFFS.capPerType ? Math.round(C.BUFFS.capPerType * 100) : 50;
 const BUFF_NAME = C.BUFFS && C.BUFFS.names ? Object.fromEntries(Object.entries(C.BUFFS.names).map(([k, v]) => [k, v.toLowerCase()])) : { hitSpeed: 'hit speed', hitPower: 'hit power', shards: 'shard gain' };
@@ -167,38 +167,62 @@ export class UI {
   showToast(title, sub = '', icon = '', opts = {}) {
     const important = !!(opts && opts.important);
     const box = this.$('toasts');
-    const key = title + sub;
+    const key = (opts && opts.key) || title + sub;
     if ([...box.children].some((c) => c.dataset.key === key)) return; // no repeats on screen
     this.toastQ = this.toastQ || [];
     if (document.body.classList.contains('ambient')) {
       // Hidden now: keep the important ones for when the player is back.
-      if (important && !this.toastQ.some((q) => q.key === key)) { this.toastQ.push({ title, sub, icon, key, onTap: opts.onTap }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); }
+      if (important && !this.toastQ.some((q) => q.key === key)) { this.toastQ.push({ title, sub, icon, key, opts }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); }
       return;
     }
-    if (box.children.length >= TOAST_MAX) {
-      const plain = [...box.children].find((c) => !c.dataset.imp);
+    if (opts.sticky) {
+      // At most STICKY_MAX located notices stay; a newer one collapses the oldest away.
+      const st = [...box.children].filter((c) => c.dataset.sticky && !c.classList.contains('out'));
+      for (const c of st.slice(0, Math.max(0, st.length - STICKY_MAX + 1))) this.dropToast(c);
+    }
+    if ([...box.children].filter((c) => !c.classList.contains('out')).length >= TOAST_MAX) {
+      const plain = [...box.children].find((c) => !c.dataset.imp && !c.classList.contains('out'));
       if (plain) plain.remove();
-      else if (important) { this.toastQ.push({ title, sub, icon, key, onTap: opts.onTap }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); return; }
+      else if (important) { this.toastQ.push({ title, sub, icon, key, opts }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); return; }
       else return;
     }
     const t = el('div', `toast glass${important ? ' imp' : ''}`, `${icon}<div>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`);
     t.dataset.key = key;
     if (important) t.dataset.imp = '1';
+    if (opts.sticky) {
+      // A located notice: stays until tapped (which goes there) or closed with its x.
+      t.dataset.sticky = '1'; t.classList.add('sticky');
+      const x = el('button', 'toastX', '×');
+      x.setAttribute('aria-label', 'Close');
+      x.addEventListener('click', (e) => { e.stopPropagation(); this.dropToast(t); });
+      t.appendChild(x);
+    }
     if (opts.onTap) {
       t.classList.add('tap'); t.setAttribute('role', 'button'); t.tabIndex = 0;
-      const go = (e) => { e.stopPropagation(); if (!t.classList.contains('out')) opts.onTap(); };
+      const go = (e) => { e.stopPropagation(); if (t.classList.contains('out')) return; opts.onTap(); if (opts.sticky) this.dropToast(t); };
       t.addEventListener('click', go);
-      t.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(e); } });
+      t.addEventListener('keydown', (e) => { if (e.target !== t) return; /* Enter on the x closes */ if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(e); } });
     }
     box.appendChild(t);
-    setTimeout(() => { t.classList.add('out'); setTimeout(() => { t.remove(); this.flushToasts(); }, 320); }, opts.onTap ? TOAST_MS + 3200 : important ? TOAST_MS + 800 : TOAST_MS); // a tappable one stays long enough to reach
+    if (opts.sticky) return;
+    setTimeout(() => this.dropToast(t), opts.onTap ? TOAST_MS + 3200 : important ? TOAST_MS + 800 : TOAST_MS); // a tappable one stays long enough to reach
+  }
+  // A new world: located notices point at the old planet's caves and chests, so they go.
+  clearStickyToasts() {
+    for (const c of [...this.$('toasts').children]) if (c.dataset.sticky) c.remove();
+    if (this.toastQ) this.toastQ = this.toastQ.filter((q) => !(q.opts && q.opts.sticky));
+  }
+  dropToast(t) {
+    if (t.classList.contains('out')) return;
+    t.classList.add('out');
+    setTimeout(() => { t.remove(); this.flushToasts(); }, 320);
   }
   // Show waiting important toasts, one at a time.
   flushToasts() {
     if (!this.toastQ || !this.toastQ.length || document.body.classList.contains('ambient')) return;
     if (this.$('toasts').children.length >= TOAST_MAX) return;
     const q = this.toastQ.shift();
-    this.showToast(q.title, q.sub, q.icon, { important: true, onTap: q.onTap });
+    this.showToast(q.title, q.sub, q.icon, { ...q.opts, important: true });
     if (this.toastQ.length) setTimeout(() => this.flushToasts(), 450);
   }
 
@@ -626,7 +650,9 @@ export class UI {
   // ---------- Chests ----------
   // A chest shows in the world when its block breaks. Only the player's tap opens it.
   // Tapping the toast turns the camera to the newest chest still waiting.
-  chestFound(ev) { this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true, onTap: () => this.h.focusChest && this.h.focusChest(ev) }); }
+  chestFound(ev) { this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true, sticky: true, key: `chest${ev.idx}`, onTap: () => this.h.focusChest && this.h.focusChest(ev) }); }
+  // A real cave opened: a located notice; tapping it turns to the cave mouth and marks it.
+  caveFound(ev) { this.toast(ev.n && ev.of ? `Hidden cave ${ev.n} of ${ev.of}` : 'A hidden cave opens', 'Tap to see where', badge('cave', '#6a6a7a', 32), { important: true, sticky: true, key: `cave${ev.id}`, onTap: () => this.h.focusPlace && this.h.focusPlace(ev.mouth, { cave: ev.id }) }); }
 
   // What came out of a chest: a small card in the middle that goes away by itself or on a tap.
   chestReward(ev) {
