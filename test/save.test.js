@@ -314,3 +314,14 @@ test('save: old save without cavesOpened loads; cavesOpened = the caves already 
   assert.deepEqual(s.level.cavesOpened, want);
   assert.deepEqual(load(S.serialize(s)).level.cavesOpened, want, 'kept on the next save');
 });
+
+test('save: old save without level.blockStart loads; blockStart = the wallet balance now (E2)', () => {
+  const body = bodyOf(BASE);
+  delete body.level.blockStart;
+  body.persist.stats.matBlocks = { stone: 900, dirt: 40, log: 3 };
+  body.persist.blockSpent = { stone: 100 };
+  const s = load(rewrap(body));
+  assert.ok(s && s.restoredFrom === 'snapshot');
+  assert.deepEqual(s.level.blockStart, { shovel: 40, pick: 800, axe: 3 });
+  assert.deepEqual(load(S.serialize(s)).level.blockStart, { shovel: 40, pick: 800, axe: 3 }, 'kept on the next save');
+});

@@ -107,11 +107,14 @@ test('tap: hidden blocks and air are rejected', () => {
   assert.equal(S.tap(s, 0).reason, 'not-a-block');
 });
 
-test('shards: 1 per hit point; dirt pays 5 in world 1', () => {
+test('shards: 1 per hit point; a dirt block pays its hit points in world 1', () => {
   const s = S.newRun('sh');
-  const cell = surfaceCell(s, BIOMES[S.biomeIdOf(s)].top);
+  const top = BIOMES[S.biomeIdOf(s)].top;
+  const cell = surfaceCell(s, top);
   S.tap(s, cell);
-  assert.equal(Math.round(s.persist.shards), 5);
+  const hp = MATERIALS[MAT[top]].hp * s._w.scale;
+  assert.ok(hp <= GAME.playerHitsPerTap, '1 tap breaks it');
+  assert.ok(Math.abs(s.persist.shards - hp * MATERIALS[MAT[top]].value) < 1e-3);
   assert.ok(Object.keys(s.persist.blocksFound).length === 1, 'a block broken by a tap joins the collection');
 });
 
@@ -143,10 +146,12 @@ test('crew placement rules: spot, lock, price; no limit', () => {
   assert.ok(S.placeCrew(s, 1, 0).ok, 'goalem opens at world 1');
 });
 
-test('tools: one shared set, gem cost, max tier per family, reset each world', () => {
+test('tools: one shared set, gem and block cost, max tier per family, reset each world', () => {
   const s = S.newRun('tl');
   assert.equal(S.buyTool(s, 1).reason, 'gems');
   s.persist.gems = 1e6;
+  assert.equal(S.buyTool(s, 1).reason, 'blocks', 'E2: tools also cost blocks from the wallet');
+  s.persist.stats.matBlocks.stone = 1e6;
   const max = TOOLS.maxTier(s._w.family);
   for (let t = 1; t <= max; t++) assert.ok(S.buyTool(s, 1).ok);
   assert.equal(S.buyTool(s, 1).reason, 'max');
@@ -723,7 +728,8 @@ test('buffs: deployed companions add up per type, capped at +50%, multiply with 
   const before = s.persist.shards;
   S.tap(s, cell);
   const tapGain = s.persist.shards - before;
-  assert.ok(Math.abs(tapGain - GAME.playerHitsPerTap * MATERIALS[MAT.dirt].value) < 1e-6, 'player taps get no shard buff');
+  const tapHits = Math.min(GAME.playerHitsPerTap, MATERIALS[MAT.dirt].hp * s._w.scale); // E2: world-1 blocks scale with the family's tool ceiling
+  assert.ok(Math.abs(tapGain - tapHits * MATERIALS[MAT.dirt].value) < 1e-6, 'player taps get no shard buff');
   assert.ok(Math.abs(S.effects(s).crewShards - 1.4) < 1e-9);
 });
 

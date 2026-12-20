@@ -1,5 +1,5 @@
 // Kyoob: world generation. Pure and deterministic. No page access.
-import { GAME, WORLD_GEN as WG, CHESTS } from './content.js';
+import { GAME, WORLD_GEN as WG, CHESTS, TOOLS } from './content.js';
 import { MATERIALS, MAT, FAMILIES, BIOMES, STRUCTURES } from './data.js';
 import { makeRng } from './rng.js';
 
@@ -11,8 +11,14 @@ export const FACES = [
 ];
 export const NEIGHBORS6 = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]];
 
-export function blockScale(worldNumber, family) {
-  return Math.pow(GAME.worldGrowth, worldNumber - 1) * Math.pow(GAME.tierGrowth, family);
+// Block strength of a new world (design-r7 item 10). Polynomial growth with the world number keeps
+// late worlds possible; the hardness term keeps only GAME.hardKeep of a planet's extra hardness
+// (meanBaseHp = mean MATERIALS.hp over its diggable cells), so a hard family is tougher, not 3×.
+// The term only softens hard planets; it never hardens a soft one. The tool term evens out the
+// family's pick ceiling (TOOLS.maxTier = family + 2): a family whose best tool is weak gets weaker blocks.
+export function blockScale(worldNumber, meanBaseHp = GAME.refHp, family = 0) {
+  return Math.pow(1 + (worldNumber - 1) / GAME.scaleC, GAME.scaleQ) * Math.pow(Math.min(1, GAME.refHp / meanBaseHp), 1 - GAME.hardKeep)
+    * Math.pow(TOOLS.mult[TOOLS.maxTier(family)] / TOOLS.mult[GAME.toolRefTier], GAME.toolKeep);
 }
 
 export function isDiggable(t) {
@@ -334,7 +340,9 @@ export function generateWorld(seed, worldNumber, biomeId) {
   }
 
   // 6. Hit points. hp is the remaining scaled hit points of each block.
-  const scale = blockScale(worldNumber, biome.family);
+  let baseSum = 0, baseN = 0;
+  for (let i = 0; i < N; i++) if (isDiggable(type[i])) { baseSum += MATERIALS[type[i]].hp; baseN++; }
+  const scale = blockScale(worldNumber, baseN ? baseSum / baseN : GAME.refHp, biome.family);
   const hp = new Float32Array(N);
   let totalHp = 0, blockCount = 0;
   for (let i = 0; i < N; i++) {

@@ -13,8 +13,14 @@ export const GAME = {
   playerHealSec: 30,      // tap damage on a block heals this long after the last tap
   crewRunSpeed: 2,       // cells per second when a crew unit walks to a new block
   localSearch: 8,        // crew walks this many cells at most before a long search
-  worldGrowth: 1.076,    // block strength per world number (1.07 before round 6 companion buffs)
-  tierGrowth: 1.18,      // block strength per biome tier (family)
+  // Block strength (world.js blockScale, design-r7 item 10): (1 + (w-1)/scaleC)^scaleQ × min(1, refHp / meanBaseHp)^(1-hardKeep)
+  //   × (TOOLS.mult[maxTier(family)] / TOOLS.mult[toolRefTier])^toolKeep.
+  scaleC: 3.5,
+  scaleQ: 2.20,
+  refHp: 11,             // mean base hit points of a typical planet
+  hardKeep: 0.25,        // share of a family's extra hardness that stays
+  toolRefTier: 5,        // blocks × (best tool mult of the family / mult[toolRefTier])^toolKeep
+  toolKeep: 0.85,        // (Product E2 review: the pick ceiling family+2 made low families slow)
   simStep: 0.25,         // seconds between rule steps
   idleAmbientSec: 120,   // no input for this long starts ambient mode (Settings can change it)
   weatherSec: 300,       // each face rolls new weather about every 5 minutes
@@ -43,26 +49,42 @@ export const ECONOMY = {
 export const TOOLS = {
   classes: ['shovel', 'pick', 'axe'],
   tierNames: ['Wud', 'Stoan', 'Copr', 'Ironn', 'Goald', 'Dimond', 'Netheright', 'Glimmersteel', 'Voidheart'],
-  mult: [1, 1.8, 3.2, 5.6, 9.5, 16, 27, 45, 75],
-  // Gem cost of tier t. One tool set serves the player and every crew type, so it costs more.
-  cost: (t, world = 1) => Math.round(9 * Math.pow(2.2, t - 1) * (1 + 0.02 * (world - 1))), // grows a little with the world
+  mult: [1, 1.4, 1.8, 2.3, 2.9, 3.6, 4.4, 5.3, 6.4], // tiers are bought every world, so each step is small
+  // Gem cost of tier t. One tool set serves the player and every crew type.
+  cost: (t, world = 1) => Math.round((1 + 2 * t) * (1 + 0.01 * (world - 1))), // grows a little with the world
+  // Block cost of tier t (owner decision, design-r7 item 1; carry drain from Product's E2 review):
+  // blocks are a wallet that upgrades spend. The whole ladder of one tool, tier 1 to this planet's
+  // max tier m, costs ramp × (carryKeep × B0 + digShare × G): B0 is the group's wallet at world start
+  // (level.blockStart) and G this planet's pristine blocks of the tool's group (shovel: Soft, pick:
+  // Rock, axe: Wood). Tier t takes t / (1 + 2 + … + m) of it. So the carry is spent, and the top
+  // tiers wait for the crew to dig a little more (about digShare × G − (1 − carryKeep) × B0). The
+  // ladder never exceeds B0 + 0.85 G, and the 90% gate digs about 0.9 G, so it is always affordable
+  // before the gate. The first worlds ramp up: world w pays min(1, (w / rampWorlds)²).
+  carryKeep: 1,
+  digShare: 0.01,
+  rampWorlds: 6,
+  blockMin: 10,
+  blocks: (t, groupCount, maxTier, world = 1, b0 = 0) => Math.max(TOOLS.blockMin, Math.ceil(t / (maxTier * (maxTier + 1) / 2)
+    * Math.min(1, (world / TOOLS.rampWorlds) ** 2) * (TOOLS.carryKeep * b0 + TOOLS.digShare * groupCount))),
   maxTier: (family) => Math.min(8, family + 2),
 };
 
 // Crew types. Unit n of a type costs cost * costGrowth^n shards.
 // The next type opens only when the type before it is at its limit.
 export const CREW = {
-  costGrowth: 1.10,
+  costGrowth: 1.40, // fewer, stronger units
   // Every type is open from the start. Unit n costs cost * costGrowth^n. Base prices strictly increase.
+  // Base cost = 20 × hitsPerSec × 2^k (k = index), rounded: each type gives half the hits per shard
+  // of the type before it (design-r7 item 10), a clean ladder with no trap.
   types: [
-    { id: 'villager', name: 'Villager',       hitsPerSec: 1,   cost: 40,    opens: 1 },
-    { id: 'goalem',  name: 'Iron Goalem',     hitsPerSec: 2,   cost: 300,   opens: 1 },
-    { id: 'cart',    name: 'Minecrate Drill', hitsPerSec: 5,   cost: 2e3,   opens: 3 },
-    { id: 'tnt',     name: 'TNTeam',          hitsPerSec: 12,  cost: 1.2e4, opens: 7 },
-    { id: 'beeken',  name: 'Beeken Laser',    hitsPerSec: 30,  cost: 8e4,   opens: 13 },
-    { id: 'sculk',   name: 'Sculk Siphon',    hitsPerSec: 75,  cost: 5e5,   opens: 21 },
-    { id: 'bore',    name: 'Netheright Bore', hitsPerSec: 180, cost: 9e5,   opens: 31 },
-    { id: 'void',    name: 'Void Engine',     hitsPerSec: 450, cost: 2e6,   opens: 43 },
+    { id: 'villager', name: 'Villager',       hitsPerSec: 1,   cost: 20,    opens: 1 },
+    { id: 'goalem',  name: 'Iron Goalem',     hitsPerSec: 2,   cost: 80,    opens: 1 },
+    { id: 'cart',    name: 'Minecrate Drill', hitsPerSec: 5,   cost: 400,   opens: 3 },
+    { id: 'tnt',     name: 'TNTeam',          hitsPerSec: 12,  cost: 1900,  opens: 7 },
+    { id: 'beeken',  name: 'Beeken Laser',    hitsPerSec: 30,  cost: 9600,  opens: 13 },
+    { id: 'sculk',   name: 'Sculk Siphon',    hitsPerSec: 75,  cost: 48000, opens: 21 },
+    { id: 'bore',    name: 'Netheright Bore', hitsPerSec: 180, cost: 230000, opens: 31 },
+    { id: 'void',    name: 'Void Engine',     hitsPerSec: 450, cost: 1150000, opens: 43 },
   ],
 };
 

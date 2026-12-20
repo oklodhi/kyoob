@@ -86,10 +86,16 @@ function startLevel(state, worldObj = null) {
     rewardTaken: null,
     lastTap: -1e9,
     cavesOpened: {},      // real cave id -> true once it opened (one notice per cave)
+    blockStart: null,     // tool group -> wallet balance at world start (E2 block prices); set below
     broken: null, damaged: null, chestsOpened: null, chestsFound: null, // only used by saves
     rng: makeRng(`${state.seed}:level:${state.world}`).state(),
   };
   attachWorld(state, worldObj || generateWorld(state.seed, state.world, biomeId));
+  state.level.blockStart = groupBalances(state);
+}
+// Wallet balance of each tool group: { shovel, pick, axe }.
+export function groupBalances(state) {
+  return Object.fromEntries(TOOLS.classes.map((g) => [g, groupBalance(state, g)]));
 }
 
 // The world object is derived state: regenerated from the seed, then saved changes apply.
@@ -101,6 +107,7 @@ function attachWorld(state, w) {
   if (!state.events) Object.defineProperty(state, 'events', { value: [], writable: true, enumerable: false, configurable: true });
   w.queue = new Int32Array(w.N);
   w.orig = { type: w.type.slice(), hp: w.hp.slice() }; // pristine copy for saves
+  w.groupCount = groupCounts(w.orig.type);             // tool block prices (derived, never saved)
   buildFrontier(w);
   buildVibe(w);
 }
@@ -479,19 +486,50 @@ export function groupBalance(state, toolClass) {
   return n;
 }
 
-export function toolCost(state, cls) { return TOOLS.cost(state.level.tools[cls] + 1, state.world); }
+// Non-liquid blocks of each tool group in a pristine planet: { shovel, pick, axe }.
+export function groupCounts(type) {
+  const n = { shovel: 0, pick: 0, axe: 0 };
+  for (let i = 0; i < type.length; i++) { const m = MATERIALS[type[i]]; if (m.tool && !m.liquid && !m.air) n[m.tool]++; }
+  return n;
+}
+
+// Price of the next tier of tool class cls: gems AND blocks from the wallet of the tool's group
+// (shovel: Soft, pick: Rock, axe: Wood). Callers check the family's max tier themselves.
+export function toolCost(state, cls) {
+  const next = state.level.tools[cls] + 1;
+  const group = TOOLS.classes[cls];
+  const w = state._w;
+  const gc = w.groupCount || (w.groupCount = groupCounts(w.orig ? w.orig.type : w.type));
+  const b0 = (state.level.blockStart || {})[group] || 0;
+  return { gems: TOOLS.cost(next, state.world), blocks: TOOLS.blocks(next, gc[group], TOOLS.maxTier(state._w.family), state.world, b0), group };
+}
 export function buyTool(state, cls) {
-  const L = state.level;
+  const L = state.level, P = state.persist;
   const tiers = L.tools;
   if (!(cls >= 0 && cls < 3)) return { ok: false, reason: 'bad-class' };
   const next = tiers[cls] + 1;
   if (next > TOOLS.maxTier(state._w.family)) return { ok: false, reason: 'max' };
-  const cost = TOOLS.cost(next, state.world);
-  if (state.persist.gems < cost) return { ok: false, reason: 'gems' };
-  state.persist.gems -= cost;
+  const cost = toolCost(state, cls);
+  if (P.gems < cost.gems) return { ok: false, reason: 'gems' };
+  if (groupBalance(state, cost.group) < cost.blocks) return { ok: false, reason: 'blocks' };
+  P.gems -= cost.gems;
+  spendBlocks(state, cost.group, cost.blocks);
   tiers[cls] = next;
-  state.events.push({ kind: 'tool', cls, tier: next });
+  state.events.push({ kind: 'tool', cls, tier: next, gems: cost.gems, blocks: cost.blocks, group: cost.group });
   return { ok: true, tier: next };
+}
+// Takes n blocks of a group from the wallet: the most-held kinds first (ties: material order), so
+// the order is deterministic and rare kinds last longest. Lifetime counts never change.
+function spendBlocks(state, group, n) {
+  const kinds = MATERIALS.map((m, i) => ({ m, i, b: (m.tool === group && !m.liquid && !m.air) ? blockBalance(state, m.name) : 0 }))
+    .filter((k) => k.b > 0).sort((a, b) => b.b - a.b || a.i - b.i);
+  const spent = state.persist.blockSpent;
+  for (const k of kinds) {
+    if (n <= 0) break;
+    const take = Math.min(n, k.b);
+    spent[k.m.name] = (spent[k.m.name] || 0) + take;
+    n -= take;
+  }
 }
 
 // Discovery comes from a player tap on a spawned companion, or from a chest.
@@ -1231,6 +1269,8 @@ function validate(d) {
   st.matBlocks = numMap(st.matBlocks);
   state.persist.blockSpent = numMap(state.persist.blockSpent);
   if (!Array.isArray(st.crewByType) || st.crewByType.length !== CREW.types.length) st.crewByType = CREW.types.map((_, k) => num((st.crewByType || [])[k]));
+  // Block prices use the wallet at world start; an old save without it starts from the balance now.
+  state.level.blockStart = groupBalances(state);
   if (d.meta && typeof d.meta === 'object') state.meta = like(state.meta, d.meta);
   state.meta.lastSeen = Number.isFinite(state.meta.lastSeen) ? state.meta.lastSeen : 0;
   if (!hasLevel) return state; // a bad level starts the world again
@@ -1241,7 +1281,7 @@ function validate(d) {
   state.restoredFrom = 'snapshot';
   const w = state._w;
   // Level: unknown fields pass through (for example knockedHere); known ones keep their type.
-  const SAVE_ONLY = new Set(['broken', 'damaged', 'chestsOpened', 'chestsFound', 'structDamaged', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt']);
+  const SAVE_ONLY = new Set(['broken', 'damaged', 'chestsOpened', 'chestsFound', 'structDamaged', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart']);
   const lv = state.level;
   for (const k of Object.keys(L)) {
     if (SAVE_ONLY.has(k) || L[k] === undefined) continue;
@@ -1260,6 +1300,8 @@ function validate(d) {
   if (!offerOk) { lv.offer = null; lv.endOffered = false; } // the gate offers the rewards again
   lv.rewardTaken = L.rewardTaken && typeof L.rewardTaken === 'object' ? L.rewardTaken : null;
   if (Array.isArray(L.bought) && L.bought.length === CREW.types.length) lv.bought = L.bought.map((x) => num(x));
+  const bs = obj(L.blockStart);
+  if (TOOLS.classes.every((g) => Number.isFinite(bs[g]) && bs[g] >= 0)) lv.blockStart = Object.fromEntries(TOOLS.classes.map((g) => [g, bs[g]]));
   if (Array.isArray(L.tools) && L.tools.length === 3) lv.tools = L.tools.map((t) => Math.min(8, Math.floor(num(t))));
   if (Array.isArray(L.rng) && L.rng.length === 4 && L.rng.every(Number.isFinite)) { lv.rng = L.rng; state._rng.setState(L.rng); }
   // Apply broken cells and damage.

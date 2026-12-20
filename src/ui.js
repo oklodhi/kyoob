@@ -30,6 +30,7 @@ export const fmt = (n) => {
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
 const CLASS_NAMES = ['Shovel', 'Pick', 'Axe'];
+const TOOL_GROUP = ['Soft', 'Rock', 'Wood']; // block wallet group of each tool class (Blocks tab names)
 const VARIANT_DOT = ['#d8d0c8', '#8a7a6a', '#a8d8ff', '#ff9a5a', '#ffd45a', '#6a5a8a'];
 // UI timing. Local numbers (not game balance): how long the chest reward card stays.
 const REWARD_CARD_MS = 2600;
@@ -356,21 +357,25 @@ export class UI {
     const max = TOOLS.maxTier(s._w.family);
     let h = '<p class="lead">For you and your crew. Resets each world.</p>';
     TOOLS.classes.forEach((cls, ci) => {
-      const t = L.tools[ci], next = t + 1, cost = S.toolCost(s, ci);
+      const t = L.tools[ci], next = t + 1, cost = S.toolCost(s, ci), have = S.groupBalance(s, ci);
       const name = `${TOOLS.tierNames[t]} ${CLASS_NAMES[ci]}`;
       const what = cls === 'shovel' ? 'soil and sand' : cls === 'pick' ? 'stone and ore' : 'wood and plants';
       const top = next > max;
       const nextLine = top ? 'Best tool for this world' : `Next: ${esc(TOOLS.tierNames[next])} ${CLASS_NAMES[ci]} ×${TOOLS.mult[next]}`;
       const btn = top ? '<button class="btn soft" disabled>Best here</button>'
-        : `<button class="btn gem" data-act="tool" data-c="${ci}" ${P.gems < cost ? 'disabled' : ''}>Upgrade ${GEM_SVG}${fmt(cost)}</button>`;
-      h += `<div class="row tool" data-tool="${ci}"><div class="ic">${badge(['shovel', 'pick', 'axe'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40, { tier: t })}</div><div class="tx"><b>${esc(name)} <em>×${TOOLS.mult[t]}</em></b><span>Yours · on ${what}</span><span class="next">${nextLine}</span></div>${btn}</div>`;
+        : `<button class="btn gem" data-act="tool" data-c="${ci}" ${P.gems < cost.gems || have < cost.blocks ? 'disabled' : ''}>${GEM_SVG}${fmt(cost.gems)} · ${TOOL_GROUP[ci]} ${fmt(cost.blocks)}</button>`;
+      h += `<div class="row tool" data-tool="${ci}"><div class="ic">${badge(['shovel', 'pick', 'axe'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40, { tier: t })}</div><div class="tx"><b>${esc(name)} <em>×${TOOLS.mult[t]}</em></b><span>Yours · on ${what} · ${TOOL_GROUP[ci]} ${fmt(have)}</span><span class="next">${nextLine}</span></div>${btn}</div>`;
     });
     return h;
   }
   toolAffordable(s) {
     if (!s._w) return false;
     const max = TOOLS.maxTier(s._w.family);
-    return TOOLS.classes.some((c, ci) => s.level.tools[ci] + 1 <= max && s.persist.gems >= S.toolCost(s, ci));
+    return TOOLS.classes.some((c, ci) => {
+      if (s.level.tools[ci] + 1 > max) return false;
+      const cost = S.toolCost(s, ci);
+      return s.persist.gems >= cost.gems && S.groupBalance(s, ci) >= cost.blocks;
+    });
   }
 
   // Companion buffs now on this planet, per type, in whole percent, plus which types are at the cap.
