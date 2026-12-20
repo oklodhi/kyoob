@@ -22,7 +22,9 @@ export const fmt = (n) => {
   let i = -1;
   while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
   // Only trailing zeros after a decimal point go ("1.50K" -> "1.5K"); "500K" stays "500K".
-  const t = n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2);
+  let t = n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2);
+  // Rounding can reach the next unit (999999 -> "1000K"): step up ("1M").
+  if (parseFloat(t) >= 1000 && i < u.length - 1) { i++; t = (parseFloat(t) / 1000).toFixed(2); }
   return (t.includes('.') ? t.replace(/\.?0+$/, '') : t) + u[i];
 };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -485,16 +487,30 @@ export class UI {
     return h + '</div>';
   }
 
-  // Block collection: a block joins when your own tap breaks one.
+  // Block collection: a block joins when your own tap breaks one. Tiles are grouped by the tool
+  // that digs them. A found tile shows its wallet balance (lifetime dug − spent, see sim.js
+  // blockBalance) big, and the lifetime total in its tooltip.
   blocksHTML(s) {
     const P = s.persist;
     const all = MATERIALS.filter((m) => !m.air && !m.core);
-    const got = all.filter((m) => P.blocksFound[m.name]).sort((a, b) => (P.blocksFound[a.name] - P.blocksFound[b.name]) || a.name.localeCompare(b.name));
-    const rest = all.filter((m) => !P.blocksFound[m.name]).sort((a, b) => a.name.localeCompare(b.name));
-    let h = `<h3>${got.length} of ${all.length} collected · break one with a tap</h3><div class="grid blocks">`;
-    for (const m of got) h += `<div class="card${this.isFresh(m.name) ? ' new' : ''}" data-b="${esc(m.name)}">${this.isFresh(m.name) ? '<i class="newdot" aria-label="New"></i>' : ''}${blockIcon(m.name, 52)}<b>${esc(cap(m.name))}</b></div>`;
-    for (const m of rest) h += `<div class="card unknown">${blockIcon(m.name, 52, true)}<b>???</b></div>`;
-    return h + '</div>';
+    const nGot = all.filter((m) => P.blocksFound[m.name]).length;
+    let h = `<h3>${nGot} of ${all.length} collected · break one with a tap</h3>`;
+    const groups = [['shovel', 'Soft', 'Shovel'], ['pick', 'Rock', 'Pick'], ['axe', 'Wood', 'Axe'], ['liquid', 'Liquid', '']];
+    for (const [key, name, tool] of groups) {
+      const ms = all.filter((m) => (m.liquid ? 'liquid' : m.tool) === key);
+      if (!ms.length) continue;
+      const got = ms.filter((m) => P.blocksFound[m.name]).sort((a, b) => (P.blocksFound[a.name] - P.blocksFound[b.name]) || a.name.localeCompare(b.name));
+      const rest = ms.filter((m) => !P.blocksFound[m.name]).sort((a, b) => a.name.localeCompare(b.name));
+      const tot = key === 'liquid' ? '' : `<span class="gbal">${fmt(S.groupBalance(s, key))} blocks</span>`;
+      h += `<div class="bgroup" data-g="${key}"><b>${name}</b>${tool ? `<span>${tool}</span>` : ''}${tot}</div><div class="grid blocks">`;
+      for (const m of got) {
+        const bal = S.blockBalance(s, m.name), life = S.blockLifetime(s, m.name);
+        h += `<div class="card${this.isFresh(m.name) ? ' new' : ''}" data-b="${esc(m.name)}" title="Dug ${full(life)} in total">${this.isFresh(m.name) ? '<i class="newdot" aria-label="New"></i>' : ''}${blockIcon(m.name, 52)}<b>${esc(cap(m.name))}</b><span class="bal" aria-label="${full(bal)} blocks">${fmt(bal)}</span><span class="rar">blocks · dug ${fmt(life)}</span></div>`;
+      }
+      for (const m of rest) h += `<div class="card unknown">${blockIcon(m.name, 52, true)}<b>???</b></div>`;
+      h += '</div>';
+    }
+    return h;
   }
 
   settingsHTML(s) {

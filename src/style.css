@@ -198,6 +198,11 @@ body.ambient #ambient { opacity: 1; }
 .card.unknown { opacity: 0.6; }
 .card.special { background: linear-gradient(160deg, rgba(255, 122, 176, 0.22), rgba(138, 122, 255, 0.18)); }
 .grid.blocks { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); }
+.grid.blocks .bal { font-size: 20px; font-weight: 750; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.bgroup { display: flex; align-items: baseline; gap: 8px; margin: 14px 2px 6px; }
+.bgroup b { font-size: 15px; font-weight: 700; }
+.bgroup span { font-size: 12px; color: var(--text-2); }
+.bgroup .gbal { margin-left: auto; font-variant-numeric: tabular-nums; }
 .flygem { position: fixed; z-index: 60; pointer-events: none; transition: transform 0.75s cubic-bezier(0.3, 0.7, 0.4, 1), opacity 0.75s ease; }
 /* Claiming gems: the number jumps like every other counter tick (icons stay still). */
 .chip.bump > span { animation: numJump 0.38s cubic-bezier(.3,1.5,.5,1); }

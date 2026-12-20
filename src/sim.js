@@ -41,6 +41,11 @@ export function newRun(seed = String(Date.now()), worldObj = null, worldNo = 1) 
       claimed: {},        // achievement id -> true once its gems were taken
       ach: {},            // achievement id -> date earned (ms)
       stats: newStats(),
+      // Block wallet (design-r7 item 1, owner decision): balance of a block kind =
+      // stats.matBlocks[name] (lifetime dug, never goes down) − blockSpent[name] (spent on upgrades).
+      // Only the spent side is stored, so the wallet can never drift from the lifetime count, and an
+      // old save without this field starts with balance = lifetime. Nothing spends yet (release E2).
+      blockSpent: {},     // material name -> blocks spent
     },
     meta: { lastSeen: 0, settings: { sky: 'auto', sound: true, music: true, fps: '0', gfx: '', reduceMotion: false, haptics: true, textSize: '1' } },
     level: null,
@@ -455,6 +460,23 @@ export function placeCrew(state, type, airCell) {
   st.crewByType[type]++;
   state.events.push({ kind: 'crewPlaced', unit: unit.id, type, gender: unit.gender });
   return { ok: true, unit };
+}
+
+// Block wallet (see persist.blockSpent). mat: material name or index. toolClass: 'shovel' | 'pick'
+// | 'axe' or its index 0..2. Liquids never count toward a group.
+export function blockLifetime(state, mat) {
+  const name = typeof mat === 'number' ? MATERIALS[mat].name : mat;
+  return state.persist.stats.matBlocks[name] || 0;
+}
+export function blockBalance(state, mat) {
+  const name = typeof mat === 'number' ? MATERIALS[mat].name : mat;
+  return Math.max(0, blockLifetime(state, name) - (state.persist.blockSpent[name] || 0));
+}
+export function groupBalance(state, toolClass) {
+  const cls = typeof toolClass === 'number' ? TOOLS.classes[toolClass] : toolClass;
+  let n = 0;
+  for (const m of MATERIALS) if (m.tool === cls && !m.liquid && !m.air) n += blockBalance(state, m.name);
+  return n;
 }
 
 export function toolCost(state, cls) { return TOOLS.cost(state.level.tools[cls] + 1, state.world); }
@@ -1206,6 +1228,8 @@ function validate(d) {
   state.persist = like(state.persist, obj(d.persist));
   for (const k of ['shards', 'gems', 'lifetimeGems']) state.persist[k] = num(state.persist[k]);
   const st = state.persist.stats;
+  st.matBlocks = numMap(st.matBlocks);
+  state.persist.blockSpent = numMap(state.persist.blockSpent);
   if (!Array.isArray(st.crewByType) || st.crewByType.length !== CREW.types.length) st.crewByType = CREW.types.map((_, k) => num((st.crewByType || [])[k]));
   if (d.meta && typeof d.meta === 'object') state.meta = like(state.meta, d.meta);
   state.meta.lastSeen = Number.isFinite(state.meta.lastSeen) ? state.meta.lastSeen : 0;
@@ -1318,6 +1342,12 @@ function snapOk(snap) {
 function guardOk(g, w) {
   if (!g || typeof g !== 'object' || Array.isArray(g)) return false;
   return ['x', 'y', 'z', 'taps', 'life', 'windup'].every((k) => Number.isFinite(g[k])) && Number.isInteger(g.cell) && g.cell >= 0 && g.cell < w.N;
+}
+// A { name: count } map with only finite, non-negative counts.
+function numMap(x) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj(x))) if (Number.isFinite(v) && v >= 0) out[k] = v;
+  return out;
 }
 function obj(x) { return x && typeof x === 'object' && !Array.isArray(x) ? x : {}; }
 function b64(bytes) {
