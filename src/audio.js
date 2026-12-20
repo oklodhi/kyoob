@@ -149,6 +149,7 @@ export class Audio {
     else if (kind === 'guardHit') { this._noise(t, 0.08, 700, 2, 0.3); this._tone(t, 0.12, 220, 150, 0.15, 'square'); }
     else if (kind === 'claim') [659, 880, 1175, 1568].forEach((f, i) => this._tone(t + i * 0.05, 0.25, f, f, 0.08));
     else if (kind === 'found') [523, 784, 1047].forEach((f, i) => this._tone(t + i * 0.06, 0.3, f, f, 0.08, 'triangle'));
+    else if (kind === 'splash') { this._noise(t, 0.28, 1800, 0.8, 0.14, 'bandpass'); this._tone(t, 0.14, 520, 260, 0.05); this._tone(t + 0.08, 0.1, 900, 1300, 0.03); }
     else if (kind === 'upgrade') { this._tone(t, 0.3, 330, 990, 0.1, 'triangle'); this._noise(t + 0.1, 0.2, 5000, 2, 0.06); }
   }
 

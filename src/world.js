@@ -21,10 +21,15 @@ export function blockScale(worldNumber, meanBaseHp = GAME.refHp, family = 0) {
     * Math.pow(TOOLS.mult[TOOLS.maxTier(family)] / TOOLS.mult[GAME.toolRefTier], GAME.toolKeep);
 }
 
+// Liquids (water, lava, toxic) are not dug (L1): a tap splashes, crew never target them, and
+// they are not part of a world's totals.
 export function isDiggable(t) {
   const m = MATERIALS[t];
-  return !m.air && !m.core;
+  return !m.air && !m.core && !m.liquid;
 }
+// Any block, liquid or not (no air, no core). The block scale keeps its pre-L1 mean over these,
+// so block hardness (balance) does not move when liquids left the totals.
+function isFilled(t) { const m = MATERIALS[t]; return !m.air && !m.core; }
 
 export function generateWorld(seed, worldNumber, biomeId) {
   const P = GAME.planet, m = GAME.margin, G = P + 2 * m, N = G * G * G;
@@ -341,7 +346,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
 
   // 6. Hit points. hp is the remaining scaled hit points of each block.
   let baseSum = 0, baseN = 0;
-  for (let i = 0; i < N; i++) if (isDiggable(type[i])) { baseSum += MATERIALS[type[i]].hp; baseN++; }
+  for (let i = 0; i < N; i++) if (isFilled(type[i])) { baseSum += MATERIALS[type[i]].hp; baseN++; }
   const scale = blockScale(worldNumber, baseN ? baseSum / baseN : GAME.refHp, biome.family);
   const hp = new Float32Array(N);
   let totalHp = 0, blockCount = 0;

@@ -11,7 +11,7 @@ import { FlyLayer } from './fly.js';
 import { Input } from './input.js';
 import { createSaves, createTabLock } from './saves.js';
 import { GAME, CREW, VARIANTS } from './content.js';
-import { COMPANIONS, WEATHER, MATERIALS, FAMILIES } from './data.js';
+import { COMPANIONS, WEATHER, MATERIALS, FAMILIES, MAT_COLORS } from './data.js';
 import { RARE_EVENTS, POTIONS } from './content.js';
 import { achievementIcon, crewIcon, companionIcon, badge } from './art.js';
 
@@ -184,6 +184,14 @@ function drain() {
         else if (ev.source === 'crew') { audio.hit(ev.mat, { brk: true, crew: true }); if (Math.random() < 0.5) ambientFx.blockChips(ev.cell, life.upFor(ev.cell), ev.mat, false); }
         ui.blocksThisWorld = state.level.blocks || 0;
         break;
+      case 'splash': {
+        // L1: a ripple ring on the liquid's surface, a few droplets (≤ 20 points) and a splash sound.
+        const up = life.upFor(ev.cell), col = (MAT_COLORS[ev.mat] || ['#5ab0ff'])[0];
+        life.splash(ev.cell, col);
+        if (!settings.reduceMotion) ambientFx.chips(renderer.cellPos(ev.cell).addScaledVector(up, 0.5), up, col, 10, 1.6, 0.12);
+        audio.ui('splash');
+        break;
+      }
       case 'caveAir': for (const c of ev.cells) renderer.markCell(c); break;
       case 'cave': if (ui.caveFound) ui.caveFound(ev); else ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
       case 'chestFound':
@@ -329,6 +337,7 @@ function onTap(x, y, hold) {
   const matName = MATERIALS[state._w.type[p.cell]].name;
   const r = S.tap(state, p.cell, p.air);
   if (r.ok && r.knock) { drain(); return; } // the knock event gives its own cue
+  if (r.ok && r.splash) { haptic(6); drain(); return; } // L1: liquids splash (the splash event gives the ring and sound)
   if (r.ok) {
     lastTapCell = p.cell;
     flyFrom(p.cell, Math.max(1, Math.min(6, Math.round(r.dealt || GAME.playerHitsPerTap))), false);

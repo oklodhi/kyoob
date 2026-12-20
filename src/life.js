@@ -31,6 +31,7 @@ const RING_ALPHA = 0.42, RING_AMBIENT = 0.35; // base alpha; ambient mode keeps 
 // Landing ring (P1): a flat glowing square ring, 1.5 blocks wide, at the cell where a crew unit or
 // companion lands (gold) or where a placement failed (red). One pooled mesh (1 draw call), alive
 // LAND_DUR s: grows and fades; with reduce motion it stays still at full size, then goes.
+const SPLASH_DUR = 0.7;
 const LAND_DUR = 0.6, LAND_HALF = 0.75, LAND_W = 0.16, LAND_LIFT = 0.07, CREW_DROP = 3, CREW_DROP_T = 0.3;
 
 const RING_VS = `
@@ -105,6 +106,7 @@ export class Life {
     this.hearts = [];
     this.fx = [];
     this.landings = []; this.land = null; if (this.landMesh) this.landMesh.visible = false;
+    this.splashFx = null; if (this.splashMesh) this.splashMesh.visible = false;
     this.chestVis = new Map();
     this.birds = Array.from({ length: 7 }, (_, i) => ({
       dir: V().randomDirection(), axis: V().randomDirection(), speed: 0.12 + Math.random() * 0.1, h: CEIL_H - 3 - Math.random() * 2,
@@ -313,6 +315,38 @@ export class Life {
     if (k >= 1) { m.visible = false; m.material.opacity = 0; this.land = null; return; }
     if (L.still) { m.scale.setScalar(1); m.material.opacity = 0.85; }
     else { m.scale.setScalar(0.45 + 0.55 * easeOut(k)); m.material.opacity = 0.95 * (1 - k * k); }
+  }
+
+  // L1: splash ripple on a tapped liquid. One pooled round ring on the liquid's top face, in the
+  // liquid's color; grows and fades over SPLASH_DUR s (wall clock). Presentation only.
+  splash(cell, color = '#5ab0ff') {
+    if (typeof document === 'undefined' || !this.w || cell < 0) return;
+    if (!this.splashMesh) {
+      const geo = new THREE.RingGeometry(0.34, 0.46, 24);
+      geo.rotateX(-Math.PI / 2); // into the XZ plane (up = +Y)
+      const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      this.splashMesh = new THREE.Mesh(geo, mat);
+      this.splashMesh.name = 'splashRing'; this.splashMesh.renderOrder = 4; this.splashMesh.visible = false; this.splashMesh.frustumCulled = false;
+      this.r.planet.add(this.splashMesh);
+    }
+    const up = this.upFor(cell), m = this.splashMesh;
+    m.position.copy(this.r.cellPos(cell)).addScaledVector(up, 0.5 + LAND_LIFT);
+    m.quaternion.setFromUnitVectors(V().set(0, 1, 0), up);
+    m.material.color.set(color).lerp(new THREE.Color('#ffffff'), 0.45);
+    m.visible = true;
+    this.splashes = (this.splashes || 0) + 1;
+    this.splashFx = { cell, t0: performance.now(), t: 0, still: document.body.classList.contains('reduce-motion') };
+    this._splashStep();
+  }
+
+  _splashStep() {
+    const L = this.splashFx, m = this.splashMesh;
+    if (!L || !m) return;
+    L.t = (performance.now() - L.t0) / 1000;
+    const k = Math.min(1, L.t / SPLASH_DUR);
+    if (k >= 1) { m.visible = false; m.material.opacity = 0; this.splashFx = null; return; }
+    if (L.still) { m.scale.setScalar(1); m.material.opacity = 0.8; }
+    else { m.scale.setScalar(0.6 + 1.6 * easeOut(k)); m.material.opacity = 0.9 * (1 - k); }
   }
 
   startRare(ev) {
@@ -593,6 +627,7 @@ export class Life {
     this._drawMark(dt);
     this._drawRings(dt);
     this._landStep();
+    this._splashStep();
   }
 
   // ---------- Buff rings (B2, presentation only) ----------

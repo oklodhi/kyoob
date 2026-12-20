@@ -355,9 +355,11 @@ function breakBlock(state, cell, source) {
     state.persist.blocksFound[name] = state.now || 1;
     state.events.push({ kind: 'blockFound', mat: name });
   }
-  st.blocks++;
-  L.blocks = (L.blocks || 0) + 1;
-  st.matBlocks[name] = (st.matBlocks[name] || 0) + 1;
+  if (!MATERIALS[t].liquid) { // a spilled liquid (L1) is not a dug block
+    st.blocks++;
+    L.blocks = (L.blocks || 0) + 1;
+    st.matBlocks[name] = (st.matBlocks[name] || 0) + 1;
+  }
   state.events.push({ kind: 'break', cell, mat: name, source });
 
   // Reach: the new air joins the outside air if it touches it. A cave opens with it.
@@ -396,7 +398,7 @@ function breakBlock(state, cell, source) {
   if (idx >= 0) { w.chests[idx].found = true; state.events.push({ kind: 'chestFound', cell, idx }); }
 
   // Loose blocks: a piece that lost its last link to the planet crumbles (see settle).
-  if (source !== 'crumble') settle(state, cell);
+  if (source !== 'crumble' && source !== 'spill') settle(state, cell);
 
   // Structures: a pair leaves when its home has no blocks left.
   const sid = w.struct[cell];
@@ -434,7 +436,9 @@ function settle(state, cell) {
       for (const m of neighbors(w, c)) if (mark[m] !== gen && w.type[m] !== 0) { mark[m] = gen; piece.push(m); }
     }
     if (linked) continue;
-    for (const c of piece) if (w.type[c] !== 0 && !MATERIALS[w.type[c]].core) { state.persist.stats.crumbled = (state.persist.stats.crumbled || 0) + 1; applyDamage(state, c, w.hp[c] + 1, 'crumble'); }
+    // L1: liquid in a cut-off piece is not dug; it spills away (no shards, no progress, no block).
+    for (const c of piece) if (w.type[c] !== 0 && MATERIALS[w.type[c]].liquid) breakBlock(state, c, 'spill');
+    for (const c of piece) if (isDiggable(w.type[c])) { state.persist.stats.crumbled = (state.persist.stats.crumbled || 0) + 1; applyDamage(state, c, w.hp[c] + 1, 'crumble'); }
   }
 }
 
@@ -442,8 +446,19 @@ function settle(state, cell) {
 
 // Returns a result object. ok=false gives a reason, so the UI can react.
 // air: the open cell on the side of the block that the tap hit (from the renderer's pick).
+// L1: water, lava and toxic are liquids: never dug.
+export function isLiquid(t) { return t > 0 && t < MATERIALS.length && !!MATERIALS[t].liquid; }
+
 export function tap(state, cell, air = -1) {
   const w = state._w, L = state.level;
+  // L1: a liquid is not a hit target. The tap splashes: no damage, no shards, no progress.
+  // The first splash in a liquid collects it (Discovery and "Splash Collector").
+  if (cell >= 0 && cell < w.N && w.type[cell] && MATERIALS[w.type[cell]].liquid) {
+    const name = MATERIALS[w.type[cell]].name;
+    if (!state.persist.blocksFound[name]) { state.persist.blocksFound[name] = state.now || 1; state.events.push({ kind: 'blockFound', mat: name }); }
+    state.events.push({ kind: 'splash', cell, mat: name });
+    return { ok: true, splash: true, broke: false };
+  }
   if (cell < 0 || cell >= w.N || !isDiggable(w.type[cell])) return { ok: false, reason: 'not-a-block' };
   if (!touchesReach(w, cell)) return { ok: false, reason: 'hidden' };
   // Taps hit as fast as the player taps. (A hold repeats at its own rate in the input layer.)
@@ -1276,9 +1291,10 @@ function buildAchievements() {
   fam('keepsakes', (s) => Object.keys(s.persist.keepsakes).length, (t, n) => `Keep ${t} ${pl(n, 'keepsake', 'keepsakes')}.`);
   fam('level', (s) => playerLevel(s.persist.lifetimeGems), (t) => `Reach level ${t}.`);
   fam('ambientHours', (s) => st(s).ambientSec / 3600, (t, n) => `Watch your planet for ${t} ${pl(n, 'hour', 'hours')}.`);
-  // One per material: break 100 and 5000 of it.
+  // One per material: break 100 and 5000 of it. Liquids are not dug (L1), so they have none:
+  // they could never be earned and would block Completionist.
   MATERIALS.forEach((m) => {
-    if (m.air || m.core) return;
+    if (m.air || m.core || m.liquid) return;
     ACH_TIERS.materialBlocks.forEach((n, k) =>
       add(`mat-${m.name}-${k}`, `${cap(m.name)} ${k ? 'Expert' : 'Fan'}`, `Break ${fmt(n)} ${m.name} blocks.`,
         (s) => (st(s).matBlocks[m.name] || 0) >= n, tierGems(k + 1)));
@@ -1304,7 +1320,7 @@ function buildAchievements() {
   [[1, 'First Find'], [5, 'Pocket Museum'], [10, 'Block Binder'], [20, 'Rock Collector'], [30, 'Curator'], [blockKinds, 'Every Block']].forEach(([n, name], k) =>
     add(`bfound-${k}`, name, n === blockKinds ? 'Collect every kind of block.' : n === 1 ? 'Collect your first block.' : `Collect ${n} kinds of blocks.`, (s) => Object.keys(s.persist.blocksFound).length >= n, 3 + 4 * k));
   add('bfound-ores', 'Ore Hunter', 'Collect every ore.', (s) => MATERIALS.filter((m) => m.ore).every((m) => s.persist.blocksFound[m.name]), 20);
-  add('bfound-liquids', 'Splash Collector', 'Collect every liquid.', (s) => MATERIALS.filter((m) => m.liquid).every((m) => s.persist.blocksFound[m.name]), 15);
+  add('bfound-liquids', 'Splash Collector', 'Splash in every liquid.', (s) => MATERIALS.filter((m) => m.liquid).every((m) => s.persist.blocksFound[m.name]), 15);
   add('bfound-gems', 'Gem Keeper', 'Collect every gem block.', (s) => MATERIALS.filter((m) => m.gem).every((m) => s.persist.blocksFound[m.name]), 20);
   add('kuchu', 'Kuchu in Love', 'A male villager earns the name Kuchu.', (s) => !!s.persist.special.kuchu, 15);
   add('puchu', 'Puchu in Love', 'A female villager earns the name Puchu.', (s) => !!s.persist.special.puchu, 15);

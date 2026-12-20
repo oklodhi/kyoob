@@ -126,7 +126,7 @@ test('economy: an old save mid-world keeps its block scale and totalHp', () => {
   assert.equal(r.state._w.scale, oldScale);
   const w = r.state._w;
   let sum = 0;
-  for (let i = 0; i < w.N; i++) if (MATERIALS[w.orig.type[i]] && !MATERIALS[w.orig.type[i]].air && !MATERIALS[w.orig.type[i]].core) sum += MATERIALS[w.orig.type[i]].hp * oldScale;
+  for (let i = 0; i < w.N; i++) if (MATERIALS[w.orig.type[i]] && !MATERIALS[w.orig.type[i]].air && !MATERIALS[w.orig.type[i]].core && !MATERIALS[w.orig.type[i]].liquid) sum += MATERIALS[w.orig.type[i]].hp * oldScale;
   assert.ok(Math.abs(w.totalHp - sum) / sum < 1e-3, 'totalHp from the saved scale');
 });
 
