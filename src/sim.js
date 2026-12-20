@@ -308,6 +308,12 @@ function breakBlock(state, cell, source) {
         done[id] = true;
         st.caves++;
         state.events.push({ kind: 'cave', id, mouth: cell, n: Object.keys(done).length, of: w.caves.length });
+        // K2: the cave's chest is found with it (the badge shows; only the player's tap opens it).
+        w.chests.forEach((ch, k) => {
+          if (ch.cave !== id || ch.found || ch.opened) return;
+          ch.found = true;
+          state.events.push({ kind: 'chestFound', cell: ch.cell, idx: k, cave: id });
+        });
       }
     }
     // All newly reached air makes its diggable neighbors part of the frontier.
@@ -1244,7 +1250,8 @@ function validate(d) {
   arr(L.chestsOpened).forEach((o, k) => { if (w.chests[k]) w.chests[k].opened = !!o; });
   // Found: saved since round 6. In an older save, a chest whose block is broken counts as found.
   const foundBits = arr(L.chestsFound);
-  w.chests.forEach((c, k) => { c.found = !!foundBits[k] || !!c.opened || w.type[c.cell] === 0; });
+  // A cave chest (K2) stands in cave air: it counts as found once its cave opened (below).
+  w.chests.forEach((c, k) => { c.found = !!foundBits[k] || !!c.opened || (!Number.isInteger(c.cave) && w.type[c.cell] === 0); });
   arr(L.structDamaged).forEach((o, k) => { if (w.structures[k]) w.structures[k].damaged = !!o; });
   // Rebuild reach from the outside, then the frontier.
   w.reach.fill(0);
@@ -1263,6 +1270,7 @@ function validate(d) {
   for (const [k, v] of Object.entries(obj(L.cavesOpened))) if (v === true && w.caves[Number(k)]) co[Number(k)] = true;
   for (let i = 0; i < w.N; i++) if (w.reach[i] && w.caveId[i] >= 0) co[w.caveId[i]] = true;
   lv.cavesOpened = co;
+  w.chests.forEach((c) => { if (Number.isInteger(c.cave) && co[c.cave]) c.found = true; });
   // Units: keep the ones that stand in reachable air.
   state.level.units = (Array.isArray(L.units) ? L.units : []).filter((u) =>
     u && Number.isInteger(u.type) && u.type >= 0 && u.type < CREW.types.length &&

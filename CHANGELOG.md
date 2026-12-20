@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.10](docs/releases/v0.6.10.md) | 2026-12-19 | Every hidden cave holds a chest, revealed when the cave opens. |
 | [v0.6.9](docs/releases/v0.6.9.md) | 2026-12-19 | A gold chest arrow at the screen edge points to chests out of view; tap it to fly there. |
 | [v0.6.8](docs/releases/v0.6.8.md) | 2026-12-19 | Found chests show a gold chest badge you can tap at normal zoom; the fire glow is gone. |
 | [v0.6.7](docs/releases/v0.6.7.md) | 2026-12-19 | Cave notices stay until tapped; a tap flies to the cave and a gold arrow marks where to dig. |

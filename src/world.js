@@ -358,7 +358,37 @@ export function generateWorld(seed, worldNumber, biomeId) {
     structures, chests, totalHp, blockCount, scale, heights };
   floodReach(world, queue, qh, qt);
   labelCaves(world);
+  placeCaveChests(world, makeRng(`${seed}:caves:${worldNumber}`));
   return world;
+}
+
+// K2: each real cave holds one chest, appended after the buried chests (so their indexes and
+// cells stay as before). The chest stands in a cave air cell on a solid floor: the cell below it
+// (toward the planet, the same "down" the view uses) is solid, not core, not liquid, not a
+// structure. It is found when its cave opens (sim.js breakBlock). Own stream: nothing else changes.
+export function placeCaveChests(w, rng) {
+  const { G, N, type, struct, caveId, caves, chests } = w;
+  const h = G / 2;
+  const scen = CHESTS.scenarios.map((s) => s.weight);
+  const below = (i) => {
+    const x = i % G, y = ((i / G) | 0) % G, z = (i / (G * G)) | 0;
+    const c = [x - h + 0.5, y - h + 0.5, z - h + 0.5];
+    const ax = [0, 1, 2].reduce((a, b) => (Math.abs(c[b]) > Math.abs(c[a]) ? b : a), 0);
+    const p = [x, y, z]; p[ax] -= Math.sign(c[ax]) || 1;
+    if (p[ax] < 0 || p[ax] >= G) return -1;
+    return p[0] + G * (p[1] + G * p[2]);
+  };
+  const solidFloor = (j) => j >= 0 && type[j] !== 0 && type[j] !== MAT.core && isDiggable(type[j]) && !MATERIALS[type[j]].liquid && struct[j] < 0;
+  const cells = caves.map(() => []);
+  for (let i = 0; i < N; i++) {
+    const id = caveId[i];
+    if (id >= 0 && struct[i] < 0 && solidFloor(below(i))) cells[id].push(i);
+  }
+  for (const cave of caves) {
+    const list = cells[cave.id];
+    const cell = list.length ? list[rng.int(0, list.length - 1)] : cave.floorCell;
+    chests.push({ cell, scenario: CHESTS.scenarios[rng.weighted(scen)].id, opened: false, found: false, cave: cave.id });
+  }
 }
 
 // Real caves: connected groups of closed cave air (6-neighbors) of WG.caveMinCells or more,
@@ -497,7 +527,9 @@ export function snapshotWorld(w) {
     orig: rle(w.orig ? w.orig.type : w.type), cave: rle(w.cave), struct: rle(struct8),
     heights: w.heights.map((h) => toB64(new Uint8Array(h.buffer.slice(0)))),
     structures: w.structures.map((s) => ({ ...s, cells: undefined, damaged: !!s.damaged })),
-    chests: w.chests.map((c) => ({ cell: c.cell, scenario: c.scenario, opened: !!c.opened, found: !!c.found })),
+    chests: w.chests.map((c) => (Number.isInteger(c.cave)
+      ? { cell: c.cell, scenario: c.scenario, opened: !!c.opened, found: !!c.found, cave: c.cave }
+      : { cell: c.cell, scenario: c.scenario, opened: !!c.opened, found: !!c.found })),
   };
 }
 

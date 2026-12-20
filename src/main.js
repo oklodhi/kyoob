@@ -190,6 +190,9 @@ function drain() {
         chestOrder.push(ev.idx);
         audio.ui('found');
         { const up = life.upFor(ev.cell); ambientFx.chips(renderer.cellPos(ev.cell), up, '#ffd45a', 12, 1.6, 0.12); }
+        // A cave chest (K2) comes with its cave's notice: no second sticky notice (the cap is 3);
+        // its badge and edge arrow show it.
+        if (ev.cave !== undefined) break;
         if (ui.chestFound) ui.chestFound(ev); else ui.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32));
         break;
       case 'chest': {
@@ -429,7 +432,7 @@ function stepCatchUp(budgetMs) {
 // scenes are counted into the 'away' event. World end and level up still speak for themselves.
 const AWAY_KEEP = new Set(['worldEnd', 'newWorld', 'levelUp', 'saveFailed', 'saveBlocked', 'tabYield']);
 function collapseAway(evs, c) {
-  const n = { achievements: 0, newBlocks: 0, chestsFound: 0, rare: 0 };
+  const n = { achievements: 0, newBlocks: 0, chestsFound: 0, rare: 0, caves: 0 };
   const keep = [];
   let away = null;
   for (const e of evs) {
@@ -437,6 +440,7 @@ function collapseAway(evs, c) {
     else if (e.kind === 'achievement') n.achievements++;
     else if (e.kind === 'blockFound') n.newBlocks++;
     else if (e.kind === 'chestFound') n.chestsFound++;
+    else if (e.kind === 'cave') n.caves++;
     else if (e.kind === 'rare') n.rare++;
     else if (e.kind === 'crewLost') life.onEvent(e); // quietly: counted in crewLost
     else if (AWAY_KEEP.has(e.kind)) keep.push(e);
@@ -451,6 +455,7 @@ function awayText(ev) {
   const part = [];
   if (!ev.short) part.push(`${fmt(ev.blocks)} blocks dug`, `+${fmt(ev.shards)} shards`);
   if (ev.gems > 0) part.push(`+${fmt(ev.gems)} gems`);
+  if (ev.caves) part.push(`${ev.caves} cave${ev.caves > 1 ? 's' : ''} opened`);
   if (ev.chestsWaiting) part.push(`${ev.chestsWaiting} chest${ev.chestsWaiting > 1 ? 's' : ''} waiting to be tapped`);
   if (ev.achievements) part.push(`${ev.achievements} new achievement${ev.achievements > 1 ? 's' : ''} to claim`);
   if (ev.crewLost) part.push(`${ev.crewLost} crew lost`);

@@ -675,7 +675,7 @@ export class UI {
   }
   chestFound(ev) { this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true, sticky: true, key: `chest${ev.idx}`, onTap: () => this.h.focusChest && this.h.focusChest(ev) }); }
   // A real cave opened: a located notice; tapping it turns to the cave mouth and marks it.
-  caveFound(ev) { this.toast(ev.n && ev.of ? `Hidden cave ${ev.n} of ${ev.of}` : 'A hidden cave opens', 'Tap to see where', badge('cave', '#6a6a7a', 32), { important: true, sticky: true, key: `cave${ev.id}`, onTap: () => this.h.focusPlace && this.h.focusPlace(ev.mouth, { cave: ev.id }) }); }
+  caveFound(ev) { this.toast(ev.n && ev.of ? `Hidden cave ${ev.n} of ${ev.of}` : 'A hidden cave opens', 'A chest waits inside · tap to see where', badge('cave', '#6a6a7a', 32), { important: true, sticky: true, key: `cave${ev.id}`, onTap: () => this.h.focusPlace && this.h.focusPlace(ev.mouth, { cave: ev.id }) }); }
 
   // What came out of a chest: a small card in the middle that goes away by itself or on a tap.
   chestReward(ev) {

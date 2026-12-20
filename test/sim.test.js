@@ -57,7 +57,9 @@ test('world gen: core is never diggable, caves start unreached, rooms are air', 
   }
   assert.equal(core, 64, 'Core is the 4x4x4 center');
   assert.ok(hiddenCave > 0, 'some caves are hidden');
-  assert.ok(w.chests.length >= CHESTS.perWorld[0] && w.chests.length <= CHESTS.perWorld[1]);
+  const buried = w.chests.filter((c) => !Number.isInteger(c.cave));
+  assert.ok(buried.length >= CHESTS.perWorld[0] && buried.length <= CHESTS.perWorld[1]);
+  assert.equal(w.chests.length - buried.length, w.caves.length, 'plus one chest per cave (K2)');
   for (const st of w.structures) for (const r of st.room) assert.equal(w.type[r], 0);
   assert.ok(Math.abs(w.totalHp - [...w.hp].reduce((a, b) => a + b, 0)) < 1);
 });
@@ -579,7 +581,11 @@ test('saves: an old save without found flags loads; broken chest blocks count as
   const cw = r.state._w;
   assert.equal(cw.chests[0].found, true);
   assert.equal(cw.chests[0].opened, true);
-  for (let k = 1; k < cw.chests.length; k++) assert.equal(cw.chests[k].found, cw.type[cw.chests[k].cell] === 0);
+  for (let k = 1; k < cw.chests.length; k++) {
+    const c = cw.chests[k];
+    // A cave chest (K2) stands in air: it counts as found only once its cave opened.
+    assert.equal(c.found, Number.isInteger(c.cave) ? !!r.state.level.cavesOpened[c.cave] : cw.type[c.cell] === 0);
+  }
   // Old save with a broken but unopened chest (not possible before, but safe): found, openable.
   w.chests[0].opened = false;
   const b2 = JSON.parse(JSON.parse(S.serialize(s)).body);
@@ -861,7 +867,7 @@ test('K1 caves: 20 worlds each have 3-10 closed caves of 12+ cells; chests stay 
     const sizes = new Array(w.caves.length).fill(0);
     for (let i = 0; i < w.N; i++) if (w.caveId[i] >= 0) { sizes[w.caveId[i]]++; assert.equal(w.type[i], 0); assert.equal(w.reach[i], 0, 'a real cave starts closed'); }
     w.caves.forEach((c, id) => { assert.equal(c.size, sizes[id]); assert.ok(c.size >= WORLD_GEN.caveMinCells); assert.equal(w.caveId[c.floorCell], id); });
-    for (const ch of w.chests) assert.notEqual(w.type[ch.cell], 0, 'chest cell is a block');
+    for (const ch of w.chests) if (!Number.isInteger(ch.cave)) assert.notEqual(w.type[ch.cell], 0, 'buried chest cell is a block');
   }
 });
 
@@ -951,4 +957,105 @@ test('K1 caves: an old save (no cavesOpened) loads; caves already reached give n
   assert.deepEqual(t2.level.cavesOpened, t.level.cavesOpened);
   // labelCaves is pure: the same world gives the same labels.
   assert.deepEqual(labelCaves(generateWorld('k1old', 1, S.biomeIdOf(t))).map((c) => c.size), generateWorld('k1old', 1, S.biomeIdOf(t)).caves.map((c) => c.size));
+});
+
+// ---------- K2: a chest in every cave ----------
+// The cell below a cell: toward the planet along the face axis (the same "down" as life.js upFor).
+const belowCell = (w, i) => {
+  const p = coords(w, i), h = w.G / 2, c = p.map((v) => v - h + 0.5);
+  const ax = [0, 1, 2].reduce((a, b) => (Math.abs(c[b]) > Math.abs(c[a]) ? b : a), 0);
+  p[ax] -= Math.sign(c[ax]) || 1;
+  return p[0] + w.G * (p[1] + w.G * p[2]);
+};
+
+test('K2 cave chests: every cave of 12 generated worlds holds exactly one chest, on a solid floor', () => {
+  for (let k = 0; k < 12; k++) {
+    const w = generateWorld(`k2-${k}`, 1 + k * 5, (k * 11) % BIOMES.length);
+    const caveChests = w.chests.filter((c) => Number.isInteger(c.cave));
+    assert.equal(caveChests.length, w.caves.length, `world ${k}`);
+    for (const cv of w.caves) {
+      const mine = w.chests.filter((c) => w.caveId[c.cell] === cv.id);
+      assert.equal(mine.length, 1, `world ${k} cave ${cv.id}: one chest inside`);
+      const ch = mine[0];
+      assert.equal(ch.cave, cv.id);
+      assert.equal(ch.found, false); assert.equal(ch.opened, false);
+      assert.equal(w.type[ch.cell], 0, 'stands in cave air');
+      assert.ok(w.struct[ch.cell] < 0, 'not in a structure');
+      const f = belowCell(w, ch.cell), t = w.type[f];
+      assert.ok(t !== 0 && t !== MAT.core && !MATERIALS[t].liquid && w.struct[f] < 0, 'on a solid, plain floor (no core, liquid or structure)');
+    }
+    // Buried chests come first and are untouched (indexes kept).
+    const firstCave = w.chests.findIndex((c) => Number.isInteger(c.cave));
+    assert.ok(w.chests.slice(firstCave).every((c) => Number.isInteger(c.cave)));
+  }
+});
+
+test('K2 cave chests: deterministic from the seed', () => {
+  const a = generateWorld('k2det', 7, 12), b = generateWorld('k2det', 7, 12), c = generateWorld('k2det2', 7, 12);
+  const key = (w) => JSON.stringify(w.chests.map((x) => [x.cell, x.scenario, x.cave ?? null]));
+  assert.equal(key(a), key(b));
+  assert.notEqual(key(a), key(c));
+});
+
+test('K2 cave chests: opening a cave finds its chest (badge shows); only the tap opens it', () => {
+  const s = S.newRun('k2open');
+  const w = s._w;
+  let done = false;
+  for (const cv of w.caves) {
+    const cells = [];
+    for (let i = 0; i < w.N; i++) if (w.caveId[i] === cv.id) cells.push(i);
+    for (const [axis, sign] of [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]]) {
+      const t = cells.reduce((a, b) => (coords(w, b)[axis] * sign > coords(w, a)[axis] * sign ? b : a));
+      const line = lineTo(w, t, axis, sign);
+      if (!line || !line.length || line.some((c) => w.caveId[c] >= 0)) continue;
+      const idx = w.chests.findIndex((c) => c.cave === cv.id);
+      assert.equal(w.chests[idx].found, false);
+      const evs = digLine(s, line).flat();
+      const caveAt = evs.findIndex((e) => e.kind === 'cave' && e.id === cv.id);
+      assert.ok(caveAt >= 0, 'the cave opened');
+      assert.equal(w.chests[idx].found, true, 'its chest is found');
+      assert.equal(w.chests[idx].opened, false, 'not opened');
+      const found = evs.filter((e) => e.kind === 'chestFound' && e.idx === idx);
+      assert.equal(found.length, 1);
+      assert.ok(evs.indexOf(found[0]) > caveAt, 'after the cave notice');
+      assert.equal(found[0].cell, w.chests[idx].cell);
+      // Chests of caves that did not open stay hidden.
+      const opened = new Set(Object.keys(s.level.cavesOpened).map(Number));
+      assert.equal(w.chests.filter((c) => Number.isInteger(c.cave) && !opened.has(c.cave) && c.found).length, 0);
+      // Found survives a save and load; then the tap opens it.
+      const t2 = clone(s);
+      assert.equal(t2._w.chests[idx].found, true);
+      assert.equal(t2._w.chests.filter((c) => c.found).length, w.chests.filter((c) => c.found).length);
+      w.chests[idx].scenario = 'potion';
+      assert.equal(S.openChestAt(s, idx).ok, true);
+      done = true; break;
+    }
+    if (done) break;
+  }
+  assert.ok(done, 'found a cave to dig into');
+});
+
+test('K2 cave chests: an old snapshot save (no cave chests) loads with its chests unchanged', () => {
+  const s = S.newRun('k2old');
+  S.devDigTo(s, 0.15);
+  const wrap = JSON.parse(S.serialize(s)), body = JSON.parse(wrap.body);
+  // A pre-K2 save: the snapshot holds the buried chests only.
+  const keep = body.level.snap.chests.map((c, k) => (Number.isInteger(c.cave) ? -1 : k)).filter((k) => k >= 0);
+  assert.ok(keep.length < body.level.snap.chests.length, 'the new world has cave chests to strip');
+  body.level.snap.chests = keep.map((k) => body.level.snap.chests[k]);
+  body.level.chestsOpened = keep.map((k) => body.level.chestsOpened[k]);
+  body.level.chestsFound = keep.map((k) => body.level.chestsFound[k]);
+  wrap.body = JSON.stringify(body); wrap.hash = cyrb53(wrap.body);
+  const r = S.deserialize(JSON.stringify(wrap));
+  assert.ok(r.ok && r.state.restoredFrom === 'snapshot');
+  const t = r.state;
+  const want = keep.map((k) => ({ cell: s._w.chests[k].cell, scenario: s._w.chests[k].scenario, opened: s._w.chests[k].opened, found: s._w.chests[k].found }));
+  assert.deepEqual(t._w.chests.map((c) => ({ cell: c.cell, scenario: c.scenario, opened: c.opened, found: c.found })), want, 'same chests, same flags');
+  assert.ok(t._w.chests.every((c) => !('cave' in c)), 'no chest added');
+  // Opening more caves gives cave notices but no new chest; a re-save keeps the list.
+  t.events.length = 0;
+  S.devDigTo(t, 0.4);
+  assert.equal(t._w.chests.length, keep.length);
+  assert.ok(!t.events.some((e) => e.kind === 'chestFound' && e.cave !== undefined));
+  assert.equal(clone(t)._w.chests.length, keep.length);
 });
