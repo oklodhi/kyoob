@@ -669,11 +669,17 @@ function spawnGuard(state, cell) {
   const c = [x - h + 0.5, y - h + 0.5, z - h + 0.5];
   const ax = [0, 1, 2].reduce((a, b) => (Math.abs(c[b]) > Math.abs(c[a]) ? b : a), 0);
   const step = Math.sign(c[ax]) || 1;
+  // Open sky: the first air cell with only air beyond it along "up" (the face axis, as the
+  // view and the crew use it). Reachable air alone is not enough: under leaves or an
+  // overhang the guard would be hidden and the player's taps on it rejected.
   const p = [x, y, z];
-  for (let k = 0; k < w.G && !(w.type[p[0] + w.G * (p[1] + w.G * p[2])] === 0 && w.reach[p[0] + w.G * (p[1] + w.G * p[2])]); k++) {
-    p[ax] += step;
-    if (p[ax] < 0 || p[ax] >= w.G) { p[ax] -= step; break; }
+  const at = () => p[0] + w.G * (p[1] + w.G * p[2]);
+  let sky = -1;
+  for (; p[ax] >= 0 && p[ax] < w.G; p[ax] += step) {
+    if (w.type[at()] !== 0) sky = -1;
+    else if (sky < 0) sky = p[ax];
   }
+  p[ax] = sky >= 0 ? sky : p[ax] - step; // no open sky: the outermost cell
   [x, y, z] = p;
   state.level.guard = {
     x, y, z, taps: CHESTS.guardTaps(w.family), life: CHESTS.guardLifeSec,

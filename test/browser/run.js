@@ -391,8 +391,10 @@ await t('guard: tapping it saves the crew and gives 2 treasures', async () => {
   await K(page, () => window.__kyoob.pauseRender(true)); // a software GPU is 3x too slow for real-time taps
   await K(page, () => { const k = window.__kyoob, s = k.state; s.persist.shards = 1e6; for (let i = 0; i < 4; i++) k.S.placeCrew(s, 0, k.life.surfaceSpot()); for (const x of s._w.chests) x.scenario = 'potion'; const c = s._w.chests.find((x) => !x.opened);
     if (!c) throw new Error('no chest'); c.scenario = 'guarded'; k.S.devBreak(s, c.cell); k.drain(); const r = k.S.openChestAt(s, s._w.chests.indexOf(c)); if (!r.ok) throw new Error('open failed: ' + r.reason); k.drain(); }); // a broken block only reveals the chest; the player's tap opens it
+  // Look straight down the guard's face "up" (the axis it climbs): near a cube edge the
+  // ray from the planet center crosses the terrain beside it and hides it from taps.
   for (let i = 0; i < 20; i++) {
-    await K(page, () => { const k = window.__kyoob, g = k.state.level.guard; if (!g) return; const h = k.state._w.G / 2; const v = new k.renderer.planet.position.constructor(g.x - h, g.y - h, g.z - h).applyQuaternion(k.renderer.rot).normalize(); const q = new k.renderer.rot.constructor().setFromUnitVectors(v, new v.constructor(0, 0, 1)); k.renderer.rot.premultiply(q); k.renderer.planet.quaternion.copy(k.renderer.rot); k.renderer.planet.updateMatrixWorld(); k.life.update(0.01, {}); });
+    await K(page, () => { const k = window.__kyoob, g = k.state.level.guard; if (!g) return; const G = k.state._w.G; const v = k.life.upFor(Math.round(g.x) + G * (Math.round(g.y) + G * Math.round(g.z))).applyQuaternion(k.renderer.rot); const q = new k.renderer.rot.constructor().setFromUnitVectors(v, new v.constructor(0, 0, 1)); k.renderer.rot.premultiply(q); k.renderer.planet.quaternion.copy(k.renderer.rot); k.renderer.planet.updateMatrixWorld(); k.life.update(0.01, {}); });
     await K(page, () => window.__kyoob.life.update(0.001, {}));
     const g = await K(page, () => { const k = window.__kyoob; const p = k.life.pickables.find((x) => x.kind === 'guard'); if (!p) return null; const v = k.renderer.toScreen(k.renderer.toWorld(p.pos)); return v; });
     if (!g) break;
