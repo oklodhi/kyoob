@@ -1,11 +1,14 @@
 // Balance bot: plays a full run of 66 worlds with the real rules.
 // Player model: taps 1 a second for the first 10 minutes of each world, then idles.
 // The player is present for half of the worlds: then the player taps guards and opens found chests.
-// Gems: tools first; then the bot deploys owned companions and, with tools maxed, unlocks more
-// (best buff per gem first).
+// Achievements (design-r7 item 10, release E1): claimed during play, as the toast tells a real
+// player: every 5 s when present, every 10 min when away; and at world end.
+// Gems: tools first (pick, then shovel; the axe only after the pick is maxed; a tool whose group
+// has < 1000 blocks on this planet is skipped). The bot deploys owned companions, and unlocks new
+// ones only with gems above a reserve that pays the rest of the pick and shovel ladder.
 import * as S from '../src/sim.js';
 import { CREW, TOOLS, BUFFS } from '../src/content.js';
-import { COMPANIONS } from '../src/data.js';
+import { COMPANIONS, MATERIALS } from '../src/data.js';
 import { makeRng } from '../src/rng.js';
 import { coords } from '../src/world.js';
 
@@ -17,11 +20,16 @@ export function runBot(seed, opts = {}) {
   const rows = [];
   let softLocks = 0;
   const rare = {};
+  const firstCrew = {};               // crew type index -> first world it was bought
+  const firstTier = [{}, {}, {}];     // tool class -> tier -> first world it was bought
   for (let n = 0; n < worlds; n++) {
     const L = () => state.level;
     const w = () => state._w;
     let t = 0, lastDealt = 0, stall = 0, caveEvents = 0;
     const present = rng() < 0.5;
+    const P = state.persist;
+    const ctx = { group: pristineGroups(w()), spent: { tools: 0, companions: 0 }, claimedLive: 0, firstTier, world: state.world };
+    const gems0 = P.gems, life0 = P.lifetimeGems;
     while (!L().endOffered) {
       // Taps on a frontier cell near the planet's top face.
       if (t < tapSeconds) {
@@ -30,7 +38,10 @@ export function runBot(seed, opts = {}) {
       }
       if (L().guard && present) S.tapGuard(state);
       if (present) w().chests.forEach((c, k) => { if (c.found && !c.opened) S.openChestAt(state, k); });
-      if (t % 5 === 0) buyAll(state, rng);
+      if (t % 5 === 0) {
+        if (present || t % 600 === 0) for (const id of Object.keys(P.ach)) if (S.claimAchievement(state, id).ok) ctx.claimedLive++;
+        buyAll(state, rng, ctx);
+      }
       S.step(state, 1, { online: true, night: t % 1200 > 800 });
       for (const e of state.events) { if (e.kind === 'rare') rare[e.id] = (rare[e.id] || 0) + 1; else if (e.kind === 'cave') caveEvents++; }
       state.events.length = 0;
@@ -41,20 +52,36 @@ export function runBot(seed, opts = {}) {
         if (stall >= 3 || t > 40 * 3600) { softLocks++; break; }
       }
     }
+    L().bought.forEach((b, k) => { if (b > 0 && firstCrew[k] === undefined) firstCrew[k] = state.world; });
     rows.push({ world: state.world, family: state._w.family, sec: t, units: L().units.length,
-      shards: state.persist.shards, gems: state.persist.gems, tools: Math.max(...L().tools), types: L().bought.filter((b) => b > 0).length,
-      caveEvents, caves: w().caves.length });
+      shards: P.shards, gems: P.gems, tools: Math.max(...L().tools), toolTiers: [...L().tools], maxTier: TOOLS.maxTier(state._w.family),
+      types: L().bought.filter((b) => b > 0).length, present,
+      gemsStart: gems0, gemsIn: P.lifetimeGems - life0, spentTools: ctx.spent.tools, spentCompanions: ctx.spent.companions,
+      claimedLive: ctx.claimedLive, caveEvents, caves: w().caves.length });
     if (!L().endOffered) break;
     for (const id of Object.keys(state.persist.ach)) S.claimAchievement(state, id);
     // A collector takes the convert reward on every third world, else an unlock.
     S.chooseReward(state, n % 3 === 2 ? 0 : 1);
     S.nextWorld(state);
+    // Gem income of this world includes its end: world clear, end claims, the convert reward.
+    rows[rows.length - 1].gemsIn = P.lifetimeGems - life0;
   }
   const hours = rows.reduce((a, r) => a + r.sec, 0) / 3600;
-  return { seed, hours, softLocks, rows, state, rare };
+  return { seed, hours, softLocks, rows, state, rare, firstCrew, firstTier };
 }
 
-function buyAll(state, rng) {
+// Non-liquid blocks of each tool group in the freshly generated planet (item 1's pristineCount).
+function pristineGroups(w) {
+  const n = { shovel: 0, pick: 0, axe: 0 };
+  const type = w.orig ? w.orig.type : w.type;
+  for (let i = 0; i < w.N; i++) { const m = MATERIALS[type[i]]; if (m && m.tool && !m.liquid) n[m.tool]++; }
+  return n;
+}
+const MIN_GROUP = 1000;
+// Tools worth owning on this planet: the pick always, the shovel if its group is big enough.
+const ladder = (ctx) => [1, 0].filter((cls) => cls === 1 || ctx.group[TOOLS.classes[cls]] >= MIN_GROUP);
+
+function buyAll(state, rng, ctx) {
   const w = state._w;
   // Crew: buy the type with the most hits per shard, many times. There is no limit.
   for (let guard = 0; guard < 60; guard++) {
@@ -70,22 +97,36 @@ function buyAll(state, rng) {
     const spot = randomStand(state, rng);
     if (spot < 0 || !S.placeCrew(state, best, spot).ok) break;
   }
-  // Tools: one shared set. Pick first (most blocks are stone), then shovel, then axe.
+  // Tools: one shared set. Pick first (most blocks are stone), then shovel; the axe only after the
+  // pick is maxed. A tool whose group has < 1000 blocks here is skipped. buyTool decides (gems, and
+  // from E2 the dig need): the bot just asks and takes no for an answer.
+  const max = TOOLS.maxTier(w.family);
   for (let guard = 0; guard < 10; guard++) {
     let bought = false;
     for (const cls of [1, 0, 2]) {
-      if (state.level.tools[cls] >= TOOLS.maxTier(w.family)) continue;
-      if (state.persist.gems >= S.toolCost(state, cls)) { S.buyTool(state, cls); bought = true; break; }
+      if (state.level.tools[cls] >= max) continue;
+      if (cls !== 1 && ctx.group[TOOLS.classes[cls]] < MIN_GROUP) continue;
+      if (cls === 2 && state.level.tools[1] < max) continue;
+      const cost = S.toolCost(state, cls);
+      if (state.persist.gems < cost) continue;
+      const r = S.buyTool(state, cls);
+      if (!r.ok) continue;
+      ctx.spent.tools += cost;
+      if (ctx.firstTier[cls][r.tier] === undefined) ctx.firstTier[cls][r.tier] = ctx.world;
+      bought = true; break;
     }
     if (!bought) break;
   }
-  buyCompanions(state, rng);
+  buyCompanions(state, rng, ctx);
 }
 
-function buyCompanions(state, rng) {
+function buyCompanions(state, rng, ctx) {
   const P = state.persist, L = state.level, w = state._w;
-  // Unlock at most one new companion per world (a collector's habit); tools come first in buyAll.
-  const toolsMaxed = !L.botUnlocked;
+  // Gems kept for the rest of the pick and shovel ladder; only gems above it unlock new companions.
+  // Deploying an owned companion is cheap and never waits for the reserve.
+  const max = TOOLS.maxTier(w.family);
+  let reserve = 0;
+  for (const cls of ladder(ctx)) for (let t = L.tools[cls] + 1; t <= max; t++) reserve += TOOLS.cost(t, state.world);
   const value = (sp) => { const b = S.companionBuff(sp); return b ? b.pct : 0; };
   for (let guard = 0; guard < 50; guard++) {
     const buffs = S.companionBuffs(state);
@@ -95,16 +136,16 @@ function buyCompanions(state, rng) {
       const b = S.companionBuff(sp);
       if (!b || buffs[b.type] >= BUFFS.capPerType) continue;
       const owned = !!P.unlocked[sp];
-      if (!owned && !toolsMaxed) continue;
       const cost = S.companionDeployCost(sp) + (owned ? 0 : S.companionUnlockCost(sp));
-      if (P.gems < cost) continue;
+      if (P.gems < cost + (owned ? 0 : reserve)) continue;
       const sc = value(sp) / cost;
       if (sc > score) { score = sc; best = sp; unlock = !owned; }
     }
     if (best < 0) break;
-    if (unlock) { if (!S.unlockCompanion(state, best).ok) break; L.botUnlocked = true; }
+    if (unlock) { if (!S.unlockCompanion(state, best).ok) break; ctx.spent.companions += S.companionUnlockCost(best); }
     const spot = randomStand(state, rng);
     if (spot < 0 || !S.deployCompanion(state, best, spot).ok) break;
+    ctx.spent.companions += S.companionDeployCost(best);
   }
 }
 
@@ -125,12 +166,21 @@ function randomStand(state, rng) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const seeds = (process.argv[2] || 's1').split(',');
   const worlds = Number(process.argv[3]) || S.RUN_LENGTH;
+  const sum = (a, f) => a.reduce((x, r) => x + f(r), 0);
   for (const seed of seeds) {
     const t0 = Date.now();
     const r = runBot(seed, { worlds });
-    const longest = Math.max(...r.rows.map((x) => x.sec)) / 3600;
-    console.log(`seed ${seed}: ${r.hours.toFixed(1)} h, longest ${longest.toFixed(2)} h, soft locks ${r.softLocks}, rare ${JSON.stringify(r.rare)}, deploys ${r.state.persist.stats.deploys}, chests ${r.state.persist.stats.chests}, ${((Date.now() - t0) / 1000).toFixed(0)} s real`);
+    const longest = r.rows.reduce((a, x) => (x.sec > a.sec ? x : a));
+    console.log(`seed ${seed}: ${r.hours.toFixed(1)} h, longest w${longest.world} ${(longest.sec / 3600).toFixed(2)} h, soft locks ${r.softLocks}, max crew ${Math.max(...r.rows.map((x) => x.units))}, rare ${JSON.stringify(r.rare)}, deploys ${r.state.persist.stats.deploys}, chests ${r.state.persist.stats.chests}, ${((Date.now() - t0) / 1000).toFixed(0)} s real`);
+    const fams = {};
+    for (const row of r.rows) (fams[row.family] ||= []).push(row);
+    console.log('  per family (worlds, total h, mean min/world): ' + Object.entries(fams).map(([f, a]) => `f${f} ${a.length}w ${(sum(a, (x) => x.sec) / 3600).toFixed(1)}h ${(sum(a, (x) => x.sec) / 60 / a.length).toFixed(0)}m`).join(' · '));
+    console.log('  first world bought, crew: ' + CREW.types.map((c, k) => `${c.id} ${r.firstCrew[k] ?? '-'}`).join(' · '));
+    console.log('  first world bought, tool tiers: ' + TOOLS.classes.map((c, k) => `${c} ` + (Object.entries(r.firstTier[k]).map(([t, wd]) => `t${t}:w${wd}`).join(',') || '-')).join(' | '));
+    console.log(`  gems: in ${sum(r.rows, (x) => x.gemsIn)}, tools ${sum(r.rows, (x) => x.spentTools)}, companions ${sum(r.rows, (x) => x.spentCompanions)}, end wallet ${r.state.persist.gems}; claims during play ${sum(r.rows, (x) => x.claimedLive)}`);
+    const endShare = sum(r.rows, (x) => x.toolTiers[1] / x.maxTier) / r.rows.length;
+    console.log(`  pick at world end: mean ${(endShare * 100).toFixed(0)}% of max`);
     for (const row of r.rows) if (row.world <= 3 || row.world % 6 === 0 || row.world === worlds)
-      console.log(`  w${row.world} f${row.family} ${(row.sec / 60).toFixed(0)} min units ${row.units} shards ${row.shards.toExponential(1)} gems ${row.gems} kuchuTool ${row.tools} types ${row.types}`);
+      console.log(`  w${row.world} f${row.family} ${(row.sec / 60).toFixed(0)} min units ${row.units} tools ${row.toolTiers.join('')}/${row.maxTier} gems start ${row.gemsStart} in ${row.gemsIn} tools ${row.spentTools} comp ${row.spentCompanions} types ${row.types}`);
   }
 }

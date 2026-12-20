@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.12](docs/releases/v0.6.12.md) | 2026-12-19 | Test-only: the balance bot claims achievements and saves gems like a real player; no gameplay change. |
 | [v0.6.11](docs/releases/v0.6.11.md) | 2026-12-19 | Discovery Blocks counts every block kind you dig (the new block wallet), grouped by tool. |
 | [v0.6.10](docs/releases/v0.6.10.md) | 2026-12-19 | Every hidden cave holds a chest, revealed when the cave opens. |
 | [v0.6.9](docs/releases/v0.6.9.md) | 2026-12-19 | A gold chest arrow at the screen edge points to chests out of view; tap it to fly there. |
