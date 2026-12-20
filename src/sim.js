@@ -1,7 +1,7 @@
 // Kyoob: game rules. Pure and deterministic. No page, no clock, no storage.
 // The caller passes time (dt in seconds) and the real date (now, in ms) for records only.
 import { GAME, ECONOMY, TOOLS, CREW, CHESTS, POTIONS, RARE_EVENTS, RARITY, VARIANTS, VARIANT_WEIGHTS, REWARDS, BUFFS } from './content.js';
-import { MATERIALS, FAMILIES, BIOMES, COMPANIONS, CREW_QUIRKS, KEEPSAKES, ACH_TIERS, ACH_WORDS } from './data.js';
+import { MATERIALS, MAT, FAMILIES, BIOMES, COMPANIONS, CREW_QUIRKS, KEEPSAKES, ACH_TIERS, ACH_WORDS } from './data.js';
 import { makeRng, cyrb53 } from './rng.js';
 import { generateWorld, floodReach, isDiggable, coords, NEIGHBORS6, snapshotWorld, worldFromSnapshot, fromB64 } from './world.js';
 
@@ -91,6 +91,10 @@ function startLevel(state, worldObj = null) {
     pendingTotal: 0,      // the reward gems this world started with
     rewardPending: 0,     // reward taken at this world's end, moved to the next world's pendingGems
     broken: null, damaged: null, chestsOpened: null, chestsFound: null, // only used by saves
+    flowQ: [],            // L2: liquid cells to check for flow, in order (saved, so a load continues mid-flow)
+    flowSide: {},         // L2: cell -> sideways moves this liquid made since it last fell (≤ FLOW.side)
+    obsFormed: { n: 0, hp: 0 }, // L2: obsidian formed in this world (blocks, hit points): part of the totals, saved
+    peakProgress: 0,      // L2: shown progress before obsidian raised the totals (the bar never goes down)
     rng: makeRng(`${state.seed}:level:${state.world}`).state(),
   };
   attachWorld(state, worldObj || generateWorld(state.seed, state.world, biomeId));
@@ -200,6 +204,8 @@ function neighbors(w, i) {
 
 export function world(state) { return state._w; }
 export function progress(state) { return state.level.dealt / state._w.totalHp; }
+// The progress the player sees: never lower than before an obsidian block joined the totals (L2).
+export function shownProgress(state) { return Math.max(progress(state), state.level.peakProgress || 0); }
 export function playerLevel(lifetimeGems) {
   let n = 0;
   while (lifetimeGems >= ECONOMY.levelGems(n + 1)) n++;
@@ -361,8 +367,37 @@ function breakBlock(state, cell, source) {
     st.matBlocks[name] = (st.matBlocks[name] || 0) + 1;
   }
   state.events.push({ kind: 'break', cell, mat: name, source });
+  if (L.flowSide && L.flowSide[cell] !== undefined) delete L.flowSide[cell];
 
-  // Reach: the new air joins the outside air if it touches it. A cave opens with it.
+  openAir(state, cell);
+  // L2: liquid next to the new air may flow into it (checked by stepFlow, in queue order).
+  for (const n of neighbors(w, cell)) if (isLiquid(w.type[n])) flowPush(state, n);
+
+  if (w.vibeLeft && w.vibeCell[cell] >= 0) w.vibeLeft[w.vibeCell[cell]]--;
+
+  // Chest inside this block: it is found, not opened. Only the player's tap opens it.
+  const idx = w.chests.findIndex((c) => c.cell === cell && !c.found && !c.opened);
+  if (idx >= 0) { w.chests[idx].found = true; state.events.push({ kind: 'chestFound', cell, idx }); }
+
+  // Loose blocks: a piece that lost its last link to the planet crumbles (see settle).
+  if (source !== 'crumble' && source !== 'spill') settle(state, cell);
+
+  // Structures: a pair leaves when its home has no blocks left.
+  const sid = w.struct[cell];
+  if (sid >= 0) {
+    const s = w.structures[sid];
+    s.damaged = true;
+    if (s.cells.every((c) => w.type[c] === 0 || isLiquid(w.type[c]))) { // L2: liquid that flowed in is not a block
+      st.structuresCleared++;
+      state.events.push({ kind: 'structureGone', structure: sid });
+      if (L.pair && L.pair.structure === sid) { state.events.push({ kind: 'pairLeaves' }); L.pair.homeless = true; }
+    }
+  }
+}
+
+// Reach: a cell that just became air joins the outside air if it touches it. A cave opens with it.
+function openAir(state, cell) {
+  const w = state._w, L = state.level, st = state.persist.stats;
   if (touchesReach(w, cell)) {
     w.reach[cell] = 1;
     w.queue[0] = cell;
@@ -390,27 +425,133 @@ function breakBlock(state, cell, source) {
     // All newly reached air makes its diggable neighbors part of the frontier.
     for (let k = 0; k < qt; k++) for (const n of neighbors(w, w.queue[k])) if (isDiggable(w.type[n])) w.frontier.add(n);
   }
+}
 
-  if (w.vibeLeft && w.vibeCell[cell] >= 0) w.vibeLeft[w.vibeCell[cell]]--;
+// ---------- L2: liquids flow (design-r7 item 4) ----------
+// When a cell next to a liquid becomes air, the liquid moves: first down (toward the core, along
+// the gravity of its face: the cell's dominant axis, the same "down" the view and the cave chests
+// use), else sideways into an air cell whose floor is solid. Volume is kept: the liquid cell moves
+// and its old cell becomes air. One cell per liquid cell per second; at most FLOW.moves moves a
+// second, the rest waits in the queue (queue order: deterministic). No grid scans.
+// A liquid makes at most FLOW.side sideways moves before it falls again, so flat ground never
+// keeps a liquid moving for ever. Lava next to water turns into obsidian: a normal diggable block
+// that joins the world's totals (totalHp, blockCount).
+export const FLOW = { moves: 64, checks: 512, side: 5 };
 
-  // Chest inside this block: it is found, not opened. Only the player's tap opens it.
-  const idx = w.chests.findIndex((c) => c.cell === cell && !c.found && !c.opened);
-  if (idx >= 0) { w.chests[idx].found = true; state.events.push({ kind: 'chestFound', cell, idx }); }
+function flowPush(state, c) {
+  const w = state._w, L = state.level;
+  if (!w.flowIn) { w.flowIn = new Uint8Array(w.N); for (const q of L.flowQ) w.flowIn[q] = 1; }
+  if (w.flowIn[c]) return;
+  w.flowIn[c] = 1;
+  L.flowQ.push(c);
+}
 
-  // Loose blocks: a piece that lost its last link to the planet crumbles (see settle).
-  if (source !== 'crumble' && source !== 'spill') settle(state, cell);
+// The cell under i along its face gravity (toward the planet center), or -1 outside the grid.
+export function downOf(w, i) {
+  const G = w.G, h = G / 2;
+  const x = i % G, y = ((i / G) | 0) % G, z = (i / (G * G)) | 0;
+  const c = [x - h + 0.5, y - h + 0.5, z - h + 0.5];
+  const ax = Math.abs(c[0]) >= Math.abs(c[1]) ? (Math.abs(c[0]) >= Math.abs(c[2]) ? 0 : 2) : (Math.abs(c[1]) >= Math.abs(c[2]) ? 1 : 2);
+  const p = [x, y, z]; p[ax] -= c[ax] > 0 ? 1 : -1;
+  if (p[ax] < 0 || p[ax] >= G) return -1;
+  return p[0] + G * (p[1] + G * p[2]);
+}
+// The 4 sideways neighbors of i (perpendicular to its gravity), in NEIGHBORS6 order.
+function sideOf(w, i) {
+  const d = downOf(w, i), G = w.G;
+  const [x, y, z] = coords(w, i), out = [];
+  const dAx = d < 0 ? -1 : (Math.abs(d - i) === 1 ? 0 : Math.abs(d - i) === G ? 1 : 2);
+  NEIGHBORS6.forEach(([dx, dy, dz]) => {
+    const ax = dx ? 0 : dy ? 1 : 2;
+    if (ax === dAx) return;
+    const nx = x + dx, ny = y + dy, nz = z + dz;
+    if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) return;
+    out.push(nx + G * (ny + G * nz));
+  });
+  return out;
+}
+const solidAt = (w, j) => j >= 0 && w.type[j] !== 0 && !MATERIALS[w.type[j]].liquid;
 
-  // Structures: a pair leaves when its home has no blocks left.
-  const sid = w.struct[cell];
-  if (sid >= 0) {
-    const s = w.structures[sid];
-    s.damaged = true;
-    if (s.cells.every((c) => w.type[c] === 0)) {
-      st.structuresCleared++;
-      state.events.push({ kind: 'structureGone', structure: sid });
-      if (L.pair && L.pair.structure === sid) { state.events.push({ kind: 'pairLeaves' }); L.pair.homeless = true; }
-    }
+// Run the flow queue for one second. Only cells queued before this second move now.
+// Returns the number of cell changes (moves and obsidian).
+export function stepFlow(state) {
+  const L = state.level, w = state._w, q = L.flowQ;
+  if (!q.length) return 0;
+  if (!w.flowIn) flowPush(state, q[0]); // builds the in-queue marks
+  const busy = new Set();               // liquid never flows onto crew, companions or a closed chest
+  for (const u of L.units) busy.add(u.pos);
+  for (const v of Object.values(L.deployed)) if (v && v.cell >= 0) busy.add(v.cell);
+  for (const c of w.chests) if (!c.opened) busy.add(c.cell);
+  if (L.pair && L.pair.cell >= 0) busy.add(L.pair.cell);
+  if (L.guard && L.guard.cell >= 0) busy.add(L.guard.cell);
+  const n = q.length;
+  let moves = 0, k = 0;
+  while (k < n && k < FLOW.checks && moves < FLOW.moves) {
+    const c = q[k++];
+    w.flowIn[c] = 0;
+    moves += flowCell(state, c, busy);
   }
+  L.flowQ = q.slice(k);
+  if (moves) state.persist.stats.flowMoves = (state.persist.stats.flowMoves || 0) + moves;
+  return moves;
+}
+
+function flowCell(state, c, busy) {
+  const w = state._w, L = state.level, t = w.type[c];
+  if (!isLiquid(t)) return 0;
+  let moves = solidify(state, c);
+  if (w.type[c] !== t) return moves;
+  const free = (j) => j >= 0 && w.type[j] === 0 && !busy.has(j);
+  const d = downOf(w, c);
+  let to = -1, side = false;
+  if (free(d)) to = d;
+  else if ((L.flowSide[c] || 0) < FLOW.side) {
+    for (const s of sideOf(w, c)) if (free(s) && solidAt(w, downOf(w, s))) { to = s; side = true; break; }
+  }
+  if (to < 0) return moves;
+  const used = side ? (L.flowSide[c] || 0) + 1 : 0;
+  delete L.flowSide[c];
+  if (used) L.flowSide[to] = used;
+  w.type[to] = t; w.hp[to] = 0; w.reach[to] = 0;
+  w.type[c] = 0; w.hp[c] = 0;
+  state.events.push({ kind: 'flow', from: c, to, mat: MATERIALS[t].name });
+  // Blocks that only touched the filled cell's air leave the frontier.
+  for (const nb of neighbors(w, to)) if (w.frontier.has(nb) && !touchesReach(w, nb)) w.frontier.delete(nb);
+  openAir(state, c);
+  flowPush(state, to);
+  for (const nb of neighbors(w, c)) if (isLiquid(w.type[nb])) flowPush(state, nb);
+  return moves + 1 + solidify(state, to);
+}
+
+// Lava next to water: the lava cell turns into obsidian. Returns the number of cells changed.
+function solidify(state, c) {
+  const w = state._w, t = w.type[c];
+  if (t === MAT.lava) {
+    for (const nb of neighbors(w, c)) if (w.type[nb] === MAT.water) { toObsidian(state, c); return 1; }
+    return 0;
+  }
+  if (t !== MAT.water) return 0;
+  let n = 0;
+  for (const nb of neighbors(w, c)) if (w.type[nb] === MAT.lava) { toObsidian(state, nb); n++; }
+  return n;
+}
+function toObsidian(state, i) {
+  const w = state._w, L = state.level;
+  const hp = MATERIALS[MAT.obsidian].hp * w.scale;
+  L.peakProgress = Math.max(L.peakProgress || 0, progress(state)); // the bar holds while the total grows
+  w.type[i] = MAT.obsidian; w.hp[i] = hp; w.reach[i] = 0;
+  w.totalHp += hp; w.blockCount++;
+  const of = L.obsFormed || (L.obsFormed = { n: 0, hp: 0 });
+  of.n++; of.hp += hp;                 // saved: the totals keep it after the block is dug
+  delete L.flowSide[i];
+  if (touchesReach(w, i)) w.frontier.add(i);
+  state.persist.stats.obsidian = (state.persist.stats.obsidian || 0) + 1;
+  state.events.push({ kind: 'obsidian', cell: i });
+}
+
+// Full hit points of the block in a cell: its generated value, or a new block's (obsidian).
+function maxHp(w, cell) {
+  return w.type[cell] === w.orig.type[cell] ? w.orig.hp[cell] : MATERIALS[w.type[cell]].hp * w.scale;
 }
 
 // Loose blocks (round 6 rule): when a block breaks, each solid neighbor must still be linked,
@@ -1033,7 +1174,7 @@ function healDamage(state) {
     if (h[2] > 0 && L.time - h[3] >= GAME.crewHealSec) { heal += h[2]; h[2] = 0; }
     if (h[0] > 0 && L.time - h[1] >= GAME.playerHealSec) { heal += h[0]; h[0] = 0; }
     if (heal > 0) {
-      const max = w.orig.hp[cell];
+      const max = maxHp(w, cell);
       const real = Math.min(heal, max - w.hp[cell]);
       w.hp[cell] += real;
       L.dealt = Math.max(0, L.dealt - real);
@@ -1155,6 +1296,7 @@ export function step(state, dt, env = {}) {
   if (whole >= 1) {
     L.secAcc -= whole;
     rollEvents(state, whole, env);
+    for (let k = 0; k < whole && L.flowQ.length; k++) stepFlow(state); // L2: one flow tick per whole second
     healDamage(state);
     checkAchievements(state, env.now || 0);
   }
@@ -1191,7 +1333,9 @@ export function catchUp(state, seconds, env = {}, opts = {}) {
   while (done < total - 1e-9 && !state.level.endOffered && steps < maxSteps) {
     const left = total - done, L = state.level;
     let dt, coarse = false;
-    if (exact || L.guard) dt = Math.min(1, left);
+    // L2: while liquid is flowing, run 1 s steps (the same path as online play), so the crew's digs
+    // and the flow ticks interleave exactly as they would online.
+    if (exact || L.guard || L.flowQ.length) dt = Math.min(1, left);
     else {
       coarse = true;
       // Step size from the whole absence, so a split catch-up takes the same steps.
@@ -1381,12 +1525,13 @@ export function serialize(state) {
   const w = state._w;
   const gen = w.orig;
   const bits = new Uint8Array(Math.ceil(w.N / 8));
-  const damaged = [];
+  const damaged = [], moved = [];
   for (let i = 0; i < w.N; i++) {
     if (gen.type[i] !== 0 && w.type[i] === 0) bits[i >> 3] |= 1 << (i & 7);
+    else if (w.type[i] !== 0 && w.type[i] !== gen.type[i]) moved.push(i, w.type[i]); // L2: flowed liquid, obsidian
     // Partial damage is not saved: it heals within 30 s anyway.
   }
-  const level = { ...state.level, broken: b64(bits), damaged, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)), chestsFound: w.chests.map((c) => (c.found ? 1 : 0)),
+  const level = { ...state.level, broken: b64(bits), damaged, moved, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)), chestsFound: w.chests.map((c) => (c.found ? 1 : 0)),
     structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)), snap: worldSnapshot(w) };
   const body = JSON.stringify({ ...state, level });
   return JSON.stringify({ v: SAVE_VERSION, hash: cyrb53(body), body });
@@ -1462,7 +1607,7 @@ function validate(d) {
   state.restoredFrom = 'snapshot';
   const w = state._w;
   // Level: unknown fields pass through (for example knockedHere); known ones keep their type.
-  const SAVE_ONLY = new Set(['broken', 'damaged', 'chestsOpened', 'chestsFound', 'structDamaged', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart', 'pendingGems', 'pendingTotal', 'rewardPending']);
+  const SAVE_ONLY = new Set(['broken', 'damaged', 'moved', 'flowQ', 'flowSide', 'obsFormed', 'peakProgress', 'chestsOpened', 'chestsFound', 'structDamaged', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart', 'pendingGems', 'pendingTotal', 'rewardPending']);
   const lv = state.level;
   for (const k of Object.keys(L)) {
     if (SAVE_ONLY.has(k) || L[k] === undefined) continue;
@@ -1496,6 +1641,27 @@ function validate(d) {
   // Apply broken cells and damage.
   const bits = unb64(typeof L.broken === 'string' ? L.broken : '');
   for (let i = 0; i < w.N; i++) if (bits[i >> 3] & (1 << (i & 7))) { w.type[i] = 0; w.hp[i] = 0; }
+  // L2: cells that changed to another non-air type (flowed liquid, obsidian). Old saves: none.
+  const mv = Array.isArray(L.moved) ? L.moved : [];
+  for (let k = 0; k + 1 < mv.length; k += 2) {
+    const i = mv[k], t = mv[k + 1];
+    if (!Number.isInteger(i) || i < 0 || i >= w.N || !Number.isInteger(t) || t <= 0 || t >= MATERIALS.length || MATERIALS[t].core || MATERIALS[t].air) continue;
+    if (w.type[i] === t) continue;
+    w.type[i] = t;
+    w.hp[i] = isDiggable(t) ? MATERIALS[t].hp * w.scale : 0;
+  }
+  // Obsidian formed in this world joins the totals, whether it still stands or was dug (L2).
+  const of = obj(L.obsFormed);
+  lv.obsFormed = { n: Number.isInteger(of.n) && of.n > 0 ? of.n : 0, hp: Number.isFinite(of.hp) && of.hp > 0 ? of.hp : 0 };
+  w.totalHp += lv.obsFormed.hp; w.blockCount += lv.obsFormed.n;
+  lv.peakProgress = Number.isFinite(L.peakProgress) ? Math.min(1, Math.max(0, L.peakProgress)) : 0;
+  // L2: the flow queue and sideways counts continue where the save left them. Old saves: empty.
+  const fq = [], seenQ = new Set();
+  for (const c of (Array.isArray(L.flowQ) ? L.flowQ : [])) if (Number.isInteger(c) && c >= 0 && c < w.N && !seenQ.has(c)) { seenQ.add(c); fq.push(c); }
+  lv.flowQ = fq;
+  lv.flowSide = {};
+  for (const [k, v] of Object.entries(obj(L.flowSide))) { const c = Number(k); if (Number.isInteger(c) && c >= 0 && c < w.N && Number.isInteger(v) && v > 0) lv.flowSide[c] = Math.min(FLOW.side, v); }
+  w.flowIn = null;
   const dmg = Array.isArray(L.damaged) ? L.damaged : [];
   for (let k = 0; k + 1 < dmg.length; k += 2) {
     const i = dmg[k], h = dmg[k + 1];

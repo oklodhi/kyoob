@@ -241,7 +241,7 @@ export class UI {
     if (this.shownWorld != null && state.world > this.shownWorld && state._w) this.worldBanner(state.world, FAMILIES[state._w.family] && FAMILIES[state._w.family].name);
     this.shownWorld = state.world;
     const L = state.level, P = state.persist;
-    const pr = S.progress(state);
+    const pr = S.shownProgress(state);
     this.$('aBar').style.width = `${Math.min(100, pr * 100)}%`;
     // Dock header: the real world progress, the same number as Settings and ambient mode.
     // The next world opens at the 90% mark; the line glows from there.
@@ -293,7 +293,7 @@ export class UI {
   }
   hideHint() { this.$('hint').hidden = true; if (this.state) this.state.persist.hintShown = 1; }
 
-  pctText() { const p = S.progress(this.state) * 100; return `${p.toFixed(p < 10 ? 1 : 0)}%`; }
+  pctText() { const p = S.shownProgress(this.state) * 100; return `${p.toFixed(p < 10 ? 1 : 0)}%`; }
 
   setPlacing(text) {
     this.$('placing').hidden = !text;
@@ -541,7 +541,7 @@ export class UI {
     const seg = (key, opts) => `<div class="seg">${opts.map(([v, l]) => `<button data-act="set" data-k="${key}" data-v="${v}" class="${String(st[key]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     const tog = (key) => `<button class="toggle ${st[key] ? 'on' : ''}" data-act="toggle" data-k="${key}" role="switch" aria-checked="${!!st[key]}"></button>`;
     const row = (name, ctl, sub = '') => `<div class="row"><div class="tx"><b>${name}</b>${sub ? `<span>${sub}</span>` : ''}</div>${ctl}</div>`;
-    const pr = Math.min(100, S.progress(s) * 100);
+    const pr = Math.min(100, S.shownProgress(s) * 100);
     const eot = `<div class="eot"><div class="lbl"><b>End of Time</b><span>${this.pctText()}</span></div><div class="bar"><i style="width:${pr.toFixed(1)}%"></i><b></b></div><span>World ${s.world} · the next world opens at 90%</span></div>`;
     return eot
       + row('Ambient mode', '<button class="btn soft" data-act="set" data-k="ambientNow" data-v="1">Start</button>', 'A living wallpaper. Touch to return')

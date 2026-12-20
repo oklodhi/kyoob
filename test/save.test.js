@@ -325,3 +325,15 @@ test('save: old save without level.blockStart loads; blockStart = the wallet bal
   assert.deepEqual(s.level.blockStart, { shovel: 40, pick: 800, axe: 3 });
   assert.deepEqual(load(S.serialize(s)).level.blockStart, { shovel: 40, pick: 800, axe: 3 }, 'kept on the next save');
 });
+
+test('save: old save without level.moved / flowQ / flowSide loads; flow state = empty (L2)', () => {
+  const body = bodyOf(BASE);
+  delete body.level.moved; delete body.level.flowQ; delete body.level.flowSide;
+  const s = load(rewrap(body));
+  assert.ok(s && s.restoredFrom === 'snapshot');
+  assert.deepEqual(s.level.flowQ, []);
+  assert.deepEqual(s.level.flowSide, {});
+  const again = load(S.serialize(s));
+  assert.deepEqual(again.level.flowQ, [], 'kept on the next save');
+  assert.deepEqual(Array.from(again._w.type), Array.from(s._w.type), 'same cells');
+});

@@ -109,6 +109,7 @@ async function digPoint() {
       const x = innerWidth / 2 + Math.cos(a) * r, y = innerHeight / 2 + Math.sin(a) * r;
       const p = k.renderer.pick(x, y);
       if (!p || p.cell < 0) continue;
+      if (p.liquid === p.cell) continue; // L1: a tap on water/lava/toxic splashes, it is not a dig tap
       if (k.life.pickRay(k.renderer.ray(x, y).world)) continue;
       return [x, y];
     }
@@ -286,7 +287,9 @@ await t('clouds: tap tap poof', async () => {
   await page.waitForTimeout(200);
   await K(page, ([x, y]) => { window.__kyoob.onTap(x, y, false); }, [r.x, r.y]);
   const n1 = await K(page, () => window.__kyoob.state.persist.stats.cloudsPoofed || 0);
-  assert(n1 === n0 + 1, `poofs ${n0} -> ${n1}`);
+  // On failure, say what the tap point hits now (diagnostic for the full-suite flake, task #34).
+  const hit = n1 === n0 + 1 ? null : await K(page, ([x, y]) => { const k = window.__kyoob, h = k.life.pickRay(k.renderer.ray(x, y).world); return h ? `${h.kind}${h.badge ? ' (badge)' : ''}${h.exact === false ? ' (enlarged)' : ''}` : 'nothing'; }, [r.x, r.y]);
+  assert(n1 === n0 + 1, `poofs ${n0} -> ${n1}; the tap point now hits: ${hit}`);
 });
 await t('zoom: out to the planet and clouds, in to 2 blocks across the screen', async () => {
   const r = await K(page, () => {

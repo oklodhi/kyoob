@@ -109,9 +109,12 @@ test('L1: crew never target or damage a liquid (online and catch-up)', () => {
     for (const u of s.level.units) if (u.target >= 0) assert.ok(!isLiq(w.type[u.target]), 'crew target is never a liquid');
   }
   S.step(s, 3600 * 4, {}); // catch-up path
-  // A liquid only leaves by spilling out of a cut-off piece, never by a hit.
-  const spilled = new Set(s.events.filter((e) => e.kind === 'break' && e.source === 'spill').map((e) => e.cell));
-  for (const i of liq0) assert.ok(isLiq(w.type[i]) || spilled.has(i), `liquid cell ${i} was never dug`);
+  // A liquid only leaves by spilling out of a cut-off piece, never by a hit. Since L2 it may also
+  // flow (move one cell, volume kept): the liquid count drops only by the spilled cells.
+  const spills = s.events.filter((e) => e.kind === 'break' && e.source === 'spill').length;
+  let liqNow = 0;
+  for (let i = 0; i < w.N; i++) if (isLiq(w.type[i])) liqNow++;
+  assert.equal(liqNow, liq0.length - spills, 'liquid cells were never dug (only spilled or moved)');
   for (const e of s.events) if (e.kind === 'break' && MATERIALS[MAT[e.mat]].liquid) assert.equal(e.source, 'spill', 'no liquid is hit to break');
   for (const name of ['water', 'lava', 'toxic']) assert.ok(!s.persist.stats.matBlocks[name], `${name} never counts as a dug block`);
   assert.ok(s.persist.stats.blocks > 0, 'the crew did dig solid blocks');

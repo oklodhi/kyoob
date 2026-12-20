@@ -193,6 +193,8 @@ function drain() {
         break;
       }
       case 'caveAir': for (const c of ev.cells) renderer.markCell(c); break;
+      case 'flow': renderer.markCell(ev.from); renderer.markCell(ev.to); break; // L2: a liquid moved one cell
+      case 'obsidian': renderer.markCell(ev.cell); break;                       // L2: lava met water
       case 'cave': if (ui.caveFound) ui.caveFound(ev); else ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
       case 'chestFound':
         chestOrder.push(ev.idx);
