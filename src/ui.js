@@ -30,7 +30,8 @@ export const fmt = (n) => {
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
 const CLASS_NAMES = ['Shovel', 'Pick', 'Axe'];
-const TOOL_GROUP = ['Soft', 'Rock', 'Wood']; // block wallet group of each tool class (Blocks tab names)
+const TOOL_GROUP = ['Soft', 'Rock', 'Wood'];
+const TOOL_WORD = ['soil', 'rock', 'wood']; // plain word for "Dig N more ..." // block wallet group of each tool class (Blocks tab names)
 const VARIANT_DOT = ['#d8d0c8', '#8a7a6a', '#a8d8ff', '#ff9a5a', '#ffd45a', '#6a5a8a'];
 // UI timing. Local numbers (not game balance): how long the chest reward card stays.
 const REWARD_CARD_MS = 2600;
@@ -357,14 +358,27 @@ export class UI {
     const max = TOOLS.maxTier(s._w.family);
     let h = '<p class="lead">For you and your crew. Resets each world.</p>';
     TOOLS.classes.forEach((cls, ci) => {
-      const t = L.tools[ci], next = t + 1, cost = S.toolCost(s, ci), have = S.groupBalance(s, ci);
+      const t = L.tools[ci], next = t + 1;
       const name = `${TOOLS.tierNames[t]} ${CLASS_NAMES[ci]}`;
       const what = cls === 'shovel' ? 'soil and sand' : cls === 'pick' ? 'stone and ore' : 'wood and plants';
       const top = next > max;
-      const nextLine = top ? 'Best tool for this world' : `Next: ${esc(TOOLS.tierNames[next])} ${CLASS_NAMES[ci]} ×${TOOLS.mult[next]}`;
-      const btn = top ? '<button class="btn soft" disabled>Best here</button>'
-        : `<button class="btn gem" data-act="tool" data-c="${ci}" ${P.gems < cost.gems || have < cost.blocks ? 'disabled' : ''}>${GEM_SVG}${fmt(cost.gems)} · ${TOOL_GROUP[ci]} ${fmt(cost.blocks)}</button>`;
-      h += `<div class="row tool" data-tool="${ci}"><div class="ic">${badge(['shovel', 'pick', 'axe'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40, { tier: t })}</div><div class="tx"><b>${esc(name)} <em>×${TOOLS.mult[t]}</em></b><span>Yours · on ${what} · ${TOOL_GROUP[ci]} ${fmt(have)}</span><span class="next">${nextLine}</span></div>${btn}</div>`;
+      let mid, btn;
+      if (top) {
+        mid = '<span class="tneed max">Maxed for this planet</span>';
+        btn = '<button class="btn soft tbuy" disabled>Maxed</button>';
+      } else {
+        // The block wallet toward the price, then one plain line saying what is missing.
+        const cost = S.toolCost(s, ci), have = S.groupBalance(s, ci);
+        const needB = Math.max(0, cost.blocks - have), needG = Math.max(0, cost.gems - P.gems);
+        const pct = cost.blocks > 0 ? Math.min(100, (100 * have) / cost.blocks) : 100;
+        const gemsTxt = `${fmt(needG)} more gem${needG === 1 ? '' : 's'}`;
+        const need = needB ? `Dig ${fmt(needB)} more ${TOOL_WORD[ci]}${needG ? ` · ${gemsTxt}` : ''}` : needG ? `Need ${gemsTxt}` : '';
+        mid = `<span class="tprog${needB ? '' : ' met'}"><span class="tval">${TOOL_GROUP[ci]} ${fmt(have)} / ${fmt(cost.blocks)}</span><i><u style="width:${pct.toFixed(1)}%"></u></i></span>`
+          + `<span class="tneed${need ? '' : ' ok'}">${need || 'Ready to upgrade'}</span>`
+          + `<span class="next">Next: ${esc(TOOLS.tierNames[next])} ${CLASS_NAMES[ci]} ×${TOOLS.mult[next]}</span>`;
+        btn = `<button class="btn gem tbuy" data-act="tool" data-c="${ci}" ${needB || needG ? 'disabled' : ''}><span class="${needG ? 'short' : ''}"><i class="gi">${GEM_SVG}</i>${fmt(cost.gems)}</span><span class="${needB ? 'short' : ''}">${TOOL_GROUP[ci]} ${fmt(cost.blocks)}</span></button>`;
+      }
+      h += `<div class="row tool" data-tool="${ci}"><div class="ic">${badge(['shovel', 'pick', 'axe'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40, { tier: t })}</div><div class="tx"><b>${esc(name)} <em>×${TOOLS.mult[t]}</em></b><span>Yours · on ${what}</span>${mid}</div>${btn}</div>`;
     });
     return h;
   }

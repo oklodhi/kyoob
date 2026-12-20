@@ -307,6 +307,26 @@ body:not(.night) .chip > span { color: #14122a; }
 .row.tool .tx b em { font-style: normal; font-weight: 750; color: #1f9a52; margin-left: 4px; }
 .night .row.tool .tx b em { color: #6ff0a8; }
 .row.tool .tx span.next { font-size: 12px; }
+/* Tool price: wallet progress toward the block price, the missing amount, a two-line buy button. */
+.row.tool { gap: 10px; }
+.row.tool .tx .tprog { display: flex; align-items: center; gap: 8px; margin: 3px 0 1px; font-size: 13px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; }
+.row.tool .tx .tprog .tval { display: inline; flex: none; font-size: 13px; color: inherit; }
+.row.tool .tprog i { flex: 1; max-width: 120px; height: 5px; border-radius: 3px; background: rgba(30, 30, 60, 0.14); overflow: hidden; }
+.night .row.tool .tprog i { background: rgba(255, 255, 255, 0.16); }
+.row.tool .tprog u { display: block; height: 100%; border-radius: 3px; background: #e0a43a; }
+.row.tool .tprog.met u { background: #2bb866; }
+.row.tool .tx .tneed { font-size: 13px; font-weight: 650; color: #b05a00; }
+.night .row.tool .tx .tneed { color: #ffc070; }
+.row.tool .tx .tneed.ok { color: #1f9a52; }
+.night .row.tool .tx .tneed.ok { color: #6ff0a8; }
+.row.tool .tx .tneed.max { color: var(--text-2); }
+.btn.tbuy { flex: none; flex-direction: column; gap: 0; min-width: 74px; height: 46px; padding: 0 10px; border-radius: 14px; line-height: 1.15; font-size: 13px; }
+.btn.tbuy > span { display: inline-flex; align-items: center; gap: 3px; }
+.btn.tbuy .gi { display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08); }
+.btn.tbuy .gi svg { width: 13px; height: 13px; }
+.btn.tbuy:disabled { opacity: 1; background: rgba(120, 110, 180, 0.16); color: var(--text); }
+.btn.tbuy:disabled .short { color: #b05a00; }
+.night .btn.tbuy:disabled .short { color: #ffc070; }
 /* First-launch hint */
 #hint { position: fixed; z-index: 6; left: 50%; bottom: calc(var(--dock-gap) + var(--dock-h) + 12px); transform: translateX(-50%); padding: 9px 16px; border-radius: 18px; font-size: 14px; font-weight: 650; white-space: nowrap; pointer-events: none; animation: toastIn 0.4s ease-out; }
 body.ambient #hint, body.sheet-open #hint { opacity: 0; }

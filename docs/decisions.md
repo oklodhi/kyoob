@@ -31,3 +31,8 @@ The owner's changes (spec M7 and later rounds) moved the game to an idle, collec
 - Face vibe follows intact blocks in strict proportion, with no floor.
 - Smoke stops on the first broken block of its structure.
 - Decisions that cannot be undone (for example, publishing to a new place) still go to the owner.
+
+## Round 7 economy decisions
+
+- E2.2: the tool ladder is ramp × (B0 + 0.003·G), where B0 is the block wallet at world start. Product's first formula, ramp × (0.9·B0 + 0.01·G), removed all waits and pushed hours out of band. Product approved the change.
+- E2.3 (tool gem price by the tool's share of the planet) is deferred. No variant brought all 5 seeds within 2.5× for neighbor worlds: the remaining spike is a companion unlock just before a tough two-tool world. Worst case today: 3.25× on one seed, inside the 3.7× cap and better than the 3.6× before economy v2. Revisit with a decision on companion unlock prices.

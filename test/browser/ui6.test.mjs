@@ -146,7 +146,7 @@ for (const [dname, dev, gap] of [['phone', PHONE, 6], ['desktop', DESKTOP, 12]])
       const k = window.__kyoob, s = k.state;
       s.world = 10; s.persist.gems = 0; k.ui.update(s);
       const dot0 = !!document.querySelector('#dTools .dockdot');
-      const cost = k.S.toolCost(s, 0); s.persist.gems = cost; k.ui.update(s);
+      const cost = k.S.toolCost(s, 0); s.persist.gems = cost.gems; const mb = s.persist.stats.matBlocks; mb.dirt = (mb.dirt || 0) + cost.blocks; k.ui.update(s); // economy v2: gems and soft blocks
       return { dot0, dot1: !!document.querySelector('#dTools .dockdot'), cost };
     });
     assert(!r.dot0 && r.dot1, `dot ${JSON.stringify(r)}`);
@@ -154,13 +154,13 @@ for (const [dname, dev, gap] of [['phone', PHONE, 6], ['desktop', DESKTOP, 12]])
     await page.waitForTimeout(300);
     assert(await page.locator('#sheetTitle').innerText() === 'Tools', 'tools sheet');
     const row = await page.locator('#sheetBody .row.tool').first().innerText();
-    assert(/Yours/.test(row) && /Next:/.test(row) && /Upgrade/.test(row), row);
+    assert(/Yours/.test(row) && /Next:/.test(row) && /upgrade/i.test(row), row);
     assert(await page.locator('#sheetBody [data-act="tool"][data-c="0"]').isEnabled(), 'buy enabled at the real price');
     await page.screenshot({ path: `${OUT}/${dname}-tools.png` });
     const before = await page.evaluate(() => window.__kyoob.state.persist.gems);
     await clickSel(page, '#sheetBody [data-act="tool"][data-c="0"]');
     const after = await page.evaluate(() => window.__kyoob.state.persist.gems);
-    assert(before - after === r.cost, `paid ${before - after}, shown ${r.cost}`);
+    assert(before - after === r.cost.gems, `paid ${before - after}, shown ${r.cost.gems}`);
     await clickSel(page, '#sheetClose'); // the open sheet sits over the dock
     await clickSel(page, '#dCrew');
     await page.waitForTimeout(300);

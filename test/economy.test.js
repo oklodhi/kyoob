@@ -229,3 +229,4 @@ test('gem lumps: old save without pendingGems loads as 0; validate() keeps it', 
   b.level.pendingGems = 'x';
   assert.equal(S.deserialize(rewrap(b)).state.level.pendingGems, 0);
 });
+
