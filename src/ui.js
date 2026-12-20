@@ -647,10 +647,10 @@ export class UI {
     const taken = !!L.rewardTaken;
     const card = (r, i) => {
       let icon, title, sub;
-      if (r.kind === 'convert') { icon = badge('gem', '#2bb866', 40); title = `Shards to gems: ${S.convertGems(s)}`; sub = `Trades half your shards (${fmt(s.persist.shards / 2)})`; }
+      if (r.kind === 'convert') { icon = badge('gem', '#2bb866', 40); title = `Shards to gems: ${S.convertGems(s)}`; sub = `Trades half your shards (${fmt(s.persist.shards / 2)}) · +${S.convertGems(s)} gems over the next world`; }
       else if (r.kind === 'keepsake') { icon = badge('trophy', '#e8a03a', 40); title = KEEPSAKES[r.biome]; sub = 'A keepsake for your collection'; }
       else if (r.kind === 'quirk') { icon = crewIcon(r.type, 40); title = CREW_QUIRKS[r.type][r.quirk]; sub = `A new habit for ${CREW.types[r.type].name}`; }
-      else { icon = badge('gem', '#2bb866', 40); title = `${r.gems} gems`; sub = 'A small gift'; }
+      else { icon = badge('gem', '#2bb866', 40); title = `${r.gems} gems`; sub = `A small gift · +${r.gems} gems over the next world`; }
       return `<button class="reward ${this.pick === i ? 'on' : ''}" data-act="pick" data-k="${i}" ${taken ? 'disabled' : ''}>${icon}<div><b>${esc(title)}</b><span>${esc(sub)}</span></div></button>`;
     };
     this.$('modalBox').innerHTML = `<h2>World ${s.world} complete</h2><p>${taken ? 'Reward taken. Ready when you are.' : 'Pick one reward.'} The rest of this planet stays behind.</p>

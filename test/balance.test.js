@@ -36,15 +36,26 @@ for (const seed of SEEDS) {
   });
 }
 
-// TODO(E2 review, Product): known gap. Neighbor worlds ≤ 2.5× in time and block waiting ≤ 10% of each
-// world. Measured 2026-12-19 (scaleQ 2.20): neighbor max 2.98–4.13, worst block wait 11–18% of a world
-// (soil-heavy Greenlands/Wildwoods worlds, where rock comes late). Cause: lumpy gem income (the
-// convert reward on every third world funds companions next world) and the rock-under-soil delay.
-test('balance: neighbor worlds ≤ 2.5×, block waiting ≤ 10% of each world (known gap, Product decision)', { todo: 'Product decision on E2 review items A/B' }, () => {
+// E2.1 gem lumps: reward gems are paid over the next world. Product's E2.1 decision: neighbor
+// worlds differ by 2.5× at most on at least 4 of 5 seeds, and 3.7× in the worst case (s5 w14→w15
+// is a separate gem shortage on a tough world, no worse than production's 3.6×).
+// TODO(E2.3): tool gem price by the tool's share of the planet, then all 5 seeds ≤ 2.5×.
+test('balance: neighbor worlds differ by 2.5× in time (4 of 5 seeds), 3.7× at worst', () => {
+  let ok = 0;
   for (const seed of SEEDS) {
-    const r = runs[seed];
-    assert.ok(r, `seed ${seed} ran`);
-    assert.ok(neighborMax(r) <= 2.5, `seed ${seed}: neighbor ${neighborMax(r).toFixed(2)}×`);
-    for (const x of r.rows) assert.ok(5 * x.blockWaits <= 0.1 * x.sec, `seed ${seed} w${x.world}: waits ${(500 * x.blockWaits / x.sec).toFixed(0)}%`);
+    assert.ok(runs[seed], `seed ${seed} ran`);
+    const q = neighborMax(runs[seed]);
+    assert.ok(q <= 3.7, `seed ${seed}: neighbor ${q.toFixed(2)}× (worst case 3.7×)`);
+    if (q <= 2.5) ok++;
+  }
+  assert.ok(ok >= 4, `${ok} of 5 seeds within 2.5×`);
+});
+
+// TODO(E2.2, Product): known gap. Block waiting ≤ 10% of each world. Measured 2026-12-19: worst
+// 11–18% of a world on soil-heavy Greenlands/Wildwoods worlds, where rock comes late.
+test('balance: block waiting ≤ 10% of each world (known gap until E2.2)', { todo: 'E2.2' }, () => {
+  for (const seed of SEEDS) {
+    assert.ok(runs[seed], `seed ${seed} ran`);
+    for (const x of runs[seed].rows) assert.ok(5 * x.blockWaits <= 0.1 * x.sec, `seed ${seed} w${x.world}: waits ${(500 * x.blockWaits / x.sec).toFixed(0)}%`);
   }
 });

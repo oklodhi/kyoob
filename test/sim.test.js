@@ -218,7 +218,8 @@ test('convert reward turns shards into gems at the world rate', () => {
   const expect = S.convertGems(s);
   const g0 = s.persist.gems;
   assert.ok(S.chooseReward(s, 0).ok);
-  assert.equal(s.persist.gems - g0, expect);
+  assert.equal(s.persist.gems - g0, 0, 'E2.1: paid over the next world, not at once');
+  assert.equal(S.pendingGems(s), expect);
   assert.equal(s.persist.shards, 100000 - expect * ECONOMY.shardsPerGem(1));
   assert.equal(S.chooseReward(s, 1).reason, 'not-ready', 'one reward per world');
 });

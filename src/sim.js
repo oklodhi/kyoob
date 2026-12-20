@@ -87,6 +87,9 @@ function startLevel(state, worldObj = null) {
     lastTap: -1e9,
     cavesOpened: {},      // real cave id -> true once it opened (one notice per cave)
     blockStart: null,     // tool group -> wallet balance at world start (E2 block prices); set below
+    pendingGems: 0,       // E2.1: last world's reward gems not paid yet (10% per 10% of this world's dig)
+    pendingTotal: 0,      // the reward gems this world started with
+    rewardPending: 0,     // reward taken at this world's end, moved to the next world's pendingGems
     broken: null, damaged: null, chestsOpened: null, chestsFound: null, // only used by saves
     rng: makeRng(`${state.seed}:level:${state.world}`).state(),
   };
@@ -897,8 +900,10 @@ function healDamage(state) {
 
 function checkGate(state) {
   const L = state.level;
+  releasePending(state);
   if (L.endOffered || progress(state) < GAME.gate) return;
   L.endOffered = true;
+  releasePending(state, true); // the world ended early: nothing is lost
   L.offer = buildOffer(state);
   state.events.push({ kind: 'worldEnd' });
 }
@@ -921,6 +926,24 @@ function buildOffer(state) {
   return offer;
 }
 
+// E2.1 gem lumps: the world-end reward is paid over the next world, 10% of it for each 10% of
+// that world's dig progress; the rest at that world's end. Deterministic: depends only on progress.
+function releasePending(state, all = false) {
+  const L = state.level;
+  if (!(L.pendingGems > 0)) return;
+  const steps = all ? 10 : Math.min(10, Math.floor(progress(state) * 10 + 1e-9));
+  const due = Math.floor(L.pendingTotal * steps / 10);
+  const pay = Math.min(L.pendingGems, Math.max(0, due - (L.pendingTotal - L.pendingGems)));
+  if (all ? L.pendingGems > 0 : pay > 0) {
+    const n = all ? L.pendingGems : pay;
+    L.pendingGems -= n;
+    addGems(state, n);
+    state.events.push({ kind: 'pendingGems', gems: n, left: L.pendingGems });
+  }
+}
+// Reward gems waiting to be paid: the ones of this world plus a reward taken at its end.
+export function pendingGems(state) { return state.level.pendingGems + (state.level.rewardPending || 0); }
+
 export function convertGems(state) {
   return Math.floor((state.persist.shards * ECONOMY.convertShare) / ECONOMY.shardsPerGem(state.world));
 }
@@ -933,10 +956,10 @@ export function chooseReward(state, index) {
   if (r.kind === 'convert') {
     const gems = convertGems(state); // value at the time of the choice
     P.shards -= gems * ECONOMY.shardsPerGem(state.world);
-    addGems(state, gems);
+    L.rewardPending = (L.rewardPending || 0) + gems; // paid over the next world (E2.1)
   } else if (r.kind === 'keepsake') P.keepsakes[r.biome] = true;
   else if (r.kind === 'quirk') P.quirks[r.type] = (P.quirks[r.type] || 0) | (1 << r.quirk);
-  else if (r.kind === 'gems') addGems(state, r.gems);
+  else if (r.kind === 'gems') L.rewardPending = (L.rewardPending || 0) + r.gems;
   L.rewardTaken = r;
   return { ok: true, reward: r };
 }
@@ -948,8 +971,11 @@ export function nextWorld(state) {
   st.worlds++;
   if (progress(state) >= 0.999) st.fullClears++;
   addGems(state, ECONOMY.worldClearGems(state.world));
+  // Anything still pending (the gate pays the rest, so normally 0) plus the reward just taken.
+  const carry = (L.pendingGems || 0) + (L.rewardPending || 0);
   state.world++;
   startLevel(state); // crew, tools and potions reset. Shards and gems carry over.
+  state.level.pendingGems = state.level.pendingTotal = carry;
   state.events.push({ kind: 'newWorld', world: state.world });
   checkAchievements(state, 0);
   return { ok: true };
@@ -1277,11 +1303,16 @@ function validate(d) {
   // A save with no planet snapshot (older builds) cannot be rebuilt: the world generator changed,
   // so its broken-cell bits would land on a different planet. Keep every counter (persist), and
   // start the current world again, cleanly. The caller shows a one-line note.
-  if (!snapWorld) { state.restoredFrom = 'restart'; return state; }
+  if (!snapWorld) {
+    state.restoredFrom = 'restart';
+    // Reward gems still pending carry into the restarted world (E2.1: nothing is lost).
+    state.level.pendingGems = state.level.pendingTotal = Math.floor(num(L.pendingGems)) + Math.floor(num(L.rewardPending));
+    return state;
+  }
   state.restoredFrom = 'snapshot';
   const w = state._w;
   // Level: unknown fields pass through (for example knockedHere); known ones keep their type.
-  const SAVE_ONLY = new Set(['broken', 'damaged', 'chestsOpened', 'chestsFound', 'structDamaged', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart']);
+  const SAVE_ONLY = new Set(['broken', 'damaged', 'chestsOpened', 'chestsFound', 'structDamaged', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart', 'pendingGems', 'pendingTotal', 'rewardPending']);
   const lv = state.level;
   for (const k of Object.keys(L)) {
     if (SAVE_ONLY.has(k) || L[k] === undefined) continue;
@@ -1300,6 +1331,9 @@ function validate(d) {
   if (!offerOk) { lv.offer = null; lv.endOffered = false; } // the gate offers the rewards again
   lv.rewardTaken = L.rewardTaken && typeof L.rewardTaken === 'object' ? L.rewardTaken : null;
   if (Array.isArray(L.bought) && L.bought.length === CREW.types.length) lv.bought = L.bought.map((x) => num(x));
+  lv.pendingGems = Math.floor(num(L.pendingGems));
+  lv.pendingTotal = Math.max(lv.pendingGems, Math.floor(num(L.pendingTotal)));
+  lv.rewardPending = Math.floor(num(L.rewardPending));
   const bs = obj(L.blockStart);
   if (TOOLS.classes.every((g) => Number.isFinite(bs[g]) && bs[g] >= 0)) lv.blockStart = Object.fromEntries(TOOLS.classes.map((g) => [g, bs[g]]));
   if (Array.isArray(L.tools) && L.tools.length === 3) lv.tools = L.tools.map((t) => Math.min(8, Math.floor(num(t))));

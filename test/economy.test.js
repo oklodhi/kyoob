@@ -166,3 +166,66 @@ test('economy: old save without blockStart loads; blockStart = the balance now; 
   const r3 = S.deserialize(rewrap(b3));
   assert.deepEqual(r3.state.level.blockStart, S.groupBalances(r3.state), 'a bad value falls back to the balance');
 });
+
+// E2.1 gem lumps: the world-end reward is paid over the next world, 10% per 10% of dig progress.
+const toNext = (s, shards = 400000) => {
+  S.devDigTo(s, GAME.gate);
+  s.persist.shards = shards;
+  const want = S.convertGems(s);
+  S.chooseReward(s, 0);
+  const g0 = s.persist.gems;
+  S.nextWorld(s);
+  return { want, clear: s.persist.gems - g0 };
+};
+
+test('gem lumps: reward gems arrive 10% per 10% of the next world, the rest at its end', () => {
+  const s = S.newRun('e21-a');
+  const { want } = toNext(s);
+  assert.ok(want >= 20, `reward ${want}`);
+  assert.equal(s.level.pendingGems, want);
+  assert.equal(s.level.pendingTotal, want);
+  let last = s.persist.gems;
+  for (const p of [0.05, 0.1, 0.25, 0.5, 0.8]) {
+    S.devDigTo(s, p);
+    const paid = want - s.level.pendingGems;
+    assert.equal(paid, Math.floor(want * Math.floor(S.progress(s) * 10 + 1e-9) / 10), `at ${p}`);
+    assert.ok(s.persist.gems >= last);
+    last = s.persist.gems;
+  }
+  const before = s.persist.gems + s.level.pendingGems;
+  S.devDigTo(s, GAME.gate);
+  assert.equal(s.level.pendingGems, 0, 'all paid at the world end');
+  assert.equal(s.persist.gems, before, 'nothing lost, nothing doubled');
+});
+
+test('gem lumps: catch-up releases the same gems as online play; deterministic', () => {
+  const mk = () => { const s = S.newRun('e21-b'); toNext(s); s.persist.shards = 1e9; for (let i = 0; i < 8; i++) S.placeCrew(s, 2, (() => { const w = s._w; for (const f of w.frontier) for (const d of [1, -1, w.G, -w.G, w.G * w.G, -w.G * w.G]) { const j = f + d; if (j >= 0 && j < w.N && w.type[j] === 0 && w.reach[j]) return j; } return -1; })()); return s; };
+  const a = mk(), b = mk();
+  for (let t = 0; t < 4000; t++) S.step(a, 1, { online: false });
+  S.catchUp(b, 4000);
+  const relA = a.level.pendingTotal - a.level.pendingGems, relB = b.level.pendingTotal - b.level.pendingGems;
+  assert.ok(S.progress(b) >= 0.1, `catch-up dug ${S.progress(b).toFixed(2)}`);
+  assert.equal(relB, Math.floor(b.level.pendingTotal * Math.floor(S.progress(b) * 10 + 1e-9) / 10), 'catch-up pays by progress');
+  assert.ok(Math.abs(relA - relB) <= Math.ceil(a.level.pendingTotal / 10), `online ${relA}, catch-up ${relB}`);
+  const c = mk();
+  S.catchUp(c, 4000);
+  assert.equal(c.level.pendingGems, b.level.pendingGems, 'deterministic');
+});
+
+test('gem lumps: old save without pendingGems loads as 0; validate() keeps it', () => {
+  const s = S.newRun('e21-c');
+  toNext(s);
+  S.devDigTo(s, 0.35);
+  const left = s.level.pendingGems;
+  assert.ok(left > 0);
+  const r = S.deserialize(S.serialize(s));
+  assert.equal(r.state.level.pendingGems, left);
+  assert.equal(r.state.level.pendingTotal, s.level.pendingTotal);
+  const b = bodyOf(S.serialize(s));
+  delete b.level.pendingGems; delete b.level.pendingTotal; delete b.level.rewardPending;
+  const r2 = S.deserialize(rewrap(b));
+  assert.ok(r2.ok);
+  assert.equal(r2.state.level.pendingGems, 0);
+  b.level.pendingGems = 'x';
+  assert.equal(S.deserialize(rewrap(b)).state.level.pendingGems, 0);
+});
