@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.15](docs/releases/v0.6.15.md) | 2026-12-20 | Tool upgrades on soil-heavy worlds no longer stall for rock; worst block wait under 9% of a world. |
 | [v0.6.14](docs/releases/v0.6.14.md) | 2026-12-19 | End-of-world gems arrive gradually over the next world, so worlds feel evenly paced. |
 | [v0.6.13](docs/releases/v0.6.13.md) | 2026-12-19 | Tool upgrades cost gems plus blocks from your wallet; prices re-balanced across 66 planets (100-109 h). |
 | [v0.6.12](docs/releases/v0.6.12.md) | 2026-12-19 | Test-only: the balance bot claims achievements and saves gems like a real player; no gameplay change. |

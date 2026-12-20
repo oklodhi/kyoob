@@ -51,9 +51,9 @@ test('balance: neighbor worlds differ by 2.5× in time (4 of 5 seeds), 3.7× at 
   assert.ok(ok >= 4, `${ok} of 5 seeds within 2.5×`);
 });
 
-// TODO(E2.2, Product): known gap. Block waiting ≤ 10% of each world. Measured 2026-12-19: worst
-// 11–18% of a world on soil-heavy Greenlands/Wildwoods worlds, where rock comes late.
-test('balance: block waiting ≤ 10% of each world (known gap until E2.2)', { todo: 'E2.2' }, () => {
+// E2.2: block waiting is at most 10% of each world (the dig part of the ladder is small, so the
+// crew only waits for the first rock of a soil-heavy world).
+test('balance: block waiting ≤ 10% of each world', () => {
   for (const seed of SEEDS) {
     assert.ok(runs[seed], `seed ${seed} ran`);
     for (const x of runs[seed].rows) assert.ok(5 * x.blockWaits <= 0.1 * x.sec, `seed ${seed} w${x.world}: waits ${(500 * x.blockWaits / x.sec).toFixed(0)}%`);

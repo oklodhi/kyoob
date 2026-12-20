@@ -61,7 +61,9 @@ export const TOOLS = {
   // ladder never exceeds B0 + 0.85 G, and the 90% gate digs about 0.9 G, so it is always affordable
   // before the gate. The first worlds ramp up: world w pays min(1, (w / rampWorlds)²).
   carryKeep: 1,
-  digShare: 0.01,
+  // E2.2: Product's 0.9·B0 + 0.01·G never made the bot wait (0% of worlds) and ran 117–126 h; with the
+  // whole carry and a smaller dig part the wait is only for the first few rock of the world (≤ 9%).
+  digShare: 0.003,
   rampWorlds: 6,
   blockMin: 10,
   blocks: (t, groupCount, maxTier, world = 1, b0 = 0) => Math.max(TOOLS.blockMin, Math.ceil(t / (maxTier * (maxTier + 1) / 2)
