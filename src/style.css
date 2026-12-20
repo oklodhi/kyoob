@@ -295,6 +295,10 @@ body.ambient #reward { opacity: 0; pointer-events: none; }
 .card .buff { font-size: 12px; font-weight: 700; color: #1f9a52; }
 .night .card .buff { color: #6ff0a8; }
 .card .buff.max { color: var(--text-2); }
+/* B2: buff text in its ring's color (content.js BUFFS.colors); darker shades on the day card. */
+.card .buff.bt-hitSpeed { color: #0a8fb8; } .night .card .buff.bt-hitSpeed { color: #36d6ff; }
+.card .buff.bt-hitPower { color: #d0620a; } .night .card .buff.bt-hitPower { color: #ff9330; }
+.card .buff.bt-shards { color: #8648e0; } .night .card .buff.bt-shards { color: #b77bff; }
 .btn small { font-size: 11px; font-weight: 700; opacity: 0.85; margin-left: 4px; }
 
 /* Day sky: the HUD glass is a bit denser and the digits darker, so they read on a bright sky. */

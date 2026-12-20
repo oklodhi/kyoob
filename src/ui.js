@@ -485,7 +485,7 @@ export class UI {
     if (P.special.pair) {
       const pairBtn = L.pair && !L.pair.homeless ? '<button class="btn soft" disabled>On planet</button>'
         : `<button class="btn" data-act="pair" ${P.gems < ECONOMY.pairDeploy ? 'disabled' : ''}>Bring${ECONOMY.pairDeploy ? ` ${GEM_SVG}${ECONOMY.pairDeploy}` : ''}</button>`;
-      h += `<div class="card special${this.isFresh('pair') ? ' new' : ''}">${this.isFresh('pair') ? '<i class="newdot" aria-label="New"></i>' : ''}<div class="model big pair">${this.model(() => this.h.icons.crew(0), '', 52)}${this.model(() => this.h.icons.crew(0, true), '', 52)}</div><b>Kuchu Puchu</b><span class="rar">One pair per planet</span>${C.BUFFS && C.BUFFS.pair ? `<span class="buff">${buffText({ type: C.BUFFS.pair[0], pct: C.BUFFS.pair[1] })}${reach(PAIR_R)}</span><span class="buff">${WALK}</span>` : ''}${pairBtn}</div>`;
+      h += `<div class="card special${this.isFresh('pair') ? ' new' : ''}">${this.isFresh('pair') ? '<i class="newdot" aria-label="New"></i>' : ''}<div class="model big pair">${this.model(() => this.h.icons.crew(0), '', 52)}${this.model(() => this.h.icons.crew(0, true), '', 52)}</div><b>Kuchu Puchu</b><span class="rar">One pair per planet</span>${C.BUFFS && C.BUFFS.pair ? `<span class="buff bt-${C.BUFFS.pair[0]}">${buffText({ type: C.BUFFS.pair[0], pct: C.BUFFS.pair[1] })}${reach(PAIR_R)}</span><span class="buff">${WALK}</span>` : ''}${pairBtn}</div>`;
     }
     for (const i of known) {
       const c = COMPANIONS[i], mask = P.discovered[i];
@@ -497,7 +497,7 @@ export class UI {
         return `<span class="look ${got ? '' : 'off'}${this.isFresh(`${i}:${k}`) ? ' new' : ''}" title="${got ? v : '?'}">${this.model(() => this.h.icons.companion(i, got ? k : first), '', 26)}</span>`;
       }).join('');
       const bf = buffOf(c), capped = bf && tot.capped[bf.type] && !L.deployed[i];
-      const bline = bf ? `<span class="buff ${capped ? 'max' : ''}">${buffText(bf)}${capped ? ' · max reached' : reach(BUFF_R)}</span><span class="buff">${WALK}</span>` : '';
+      const bline = bf ? `<span class="buff ${capped ? 'max' : `bt-${bf.type}`}">${buffText(bf)}${capped ? ' · max reached' : reach(BUFF_R)}</span><span class="buff">${WALK}</span>` : '';
       const bsmall = bf ? `<small>${esc(buffText(bf).split(' ')[0])}</small>` : '';
       let btn;
       if (!P.unlocked[i]) btn = `<button class="btn gem" data-act="unlock" data-k="${i}" ${P.gems < S.companionUnlockCost(i) ? 'disabled' : ''}>Unlock ${GEM_SVG}${S.companionUnlockCost(i)}</button>`;

@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { ModelPool, CREW_LOOKS, PUCHU_LOOK, guardLook, speciesModel, speciesPalette, baseMatrix } from './models.js';
 import { cubeDist, CEIL_H } from './render.js';
-import { CREW, RARITY, VARIANTS, VARIANT_WEIGHTS, GAME } from './content.js';
+import { CREW, RARITY, VARIANTS, VARIANT_WEIGHTS, GAME, BUFFS } from './content.js';
 import { COMPANIONS, COMPANION_COLORS, VARIANT_TINTS, FAMILIES, MATERIALS } from './data.js';
 import { isDiggable, NEIGHBORS6 } from './world.js';
 import * as S from './sim.js';
@@ -23,6 +23,31 @@ const MARK_S = 30, MARK_NEAR = 3, MARK_PX = 60; // place marker: seconds, tap ra
 // screen (BADGE_PX CSS px at any zoom), lifted BADGE_LIFT px above the chest in screen space, so its
 // tail always points down at it. All badges are one Points draw call. Nothing else uses this icon.
 const BADGE_PX = 44, BADGE_LIFT = 28, BADGE_MAX = 32;
+// Buff rings (B2): a thin ring on the face plane around each buff source (deployed companions
+// and the pair) at its buff radius, in its buff type's color. All rings are one mesh (1 draw
+// call), rebuilt only when the sources change (checked every RING_CHECK s) or the world changes.
+const RING_SEG = 72, RING_W = 0.22, RING_LIFT = 0.06, RING_CHECK = 0.25;
+const RING_ALPHA = 0.42, RING_AMBIENT = 0.35; // base alpha; ambient mode keeps it very faint (x0.35)
+
+const RING_VS = `
+attribute vec3 aColor; attribute vec3 aUp; attribute float aEdge;
+varying vec3 vColor; varying vec3 vLocal; varying vec3 vUp; varying float vEdge; varying float vFace;
+void main() {
+  vColor = aColor; vLocal = position; vUp = aUp; vEdge = aEdge;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vec3 n = normalize(mat3(modelMatrix) * aUp);
+  vFace = smoothstep(0.02, 0.25, dot(n, normalize(cameraPosition - wp.xyz)));
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}`;
+const RING_FS = `
+uniform float uAlpha; uniform float uHalf;
+varying vec3 vColor; varying vec3 vLocal; varying vec3 vUp; varying float vEdge; varying float vFace;
+void main() {
+  vec3 a = abs(vLocal) * (1.0 - abs(vUp));            // stay on this face: no ring in the air past its edge
+  if (max(a.x, max(a.y, a.z)) > uHalf) discard;
+  float soft = 1.0 - vEdge * vEdge;
+  gl_FragColor = vec4(vColor, uAlpha * soft * vFace);
+}`;
 
 // The badge picture (deep golds: the ACES output pass washes bright yellow out): white disc, gold rim, gold chest, a small tail at the bottom.
 function chestBadgeTexture() {
@@ -79,6 +104,7 @@ export class Life {
       scatter: 0, seed: i,
     }));
     this.fam = this.w.family;
+    this._ringKey = null; this._ringT = 0;
     this.marker = null;
     if (this.markSprite) this.markSprite.visible = false;
   }
@@ -360,8 +386,8 @@ export class Life {
       const sp = Number(key);
       if (w.type[d.cell] !== 0) continue;
       const c = COMPANIONS[sp];
-      let cell = d.cell;
-      if (L.pair && !L.pair.homeless) { const home = L.pair.structure >= 0 ? w.structures[L.pair.structure] : null; cell = home && home.room.length ? home.room[(sp * 3) % home.room.length] : L.pair.cell; }
+      // Drawn at its sim cell (B2): the buff and its ring come from where the player sees it.
+      const cell = d.cell;
       const upv = this.upFor(cell);
       pos.copy(this.feet(cell, upv));
       pos.addScaledVector(V().set(Math.sin(this.time * 0.3 + sp), 0, Math.cos(this.time * 0.3 + sp)).projectOnPlane(upv), 0.25);
@@ -376,6 +402,7 @@ export class Life {
       baseMatrix(tmpM, pos, upv, V().set(Math.cos(this.time * 0.3 + sp), 0, -Math.sin(this.time * 0.3 + sp)));
       pose.walk = 0.3; pose.swing = -1; pose.seed = sp * 0.13;
       this._drawCompanion(c, sp, d.variant, tmpM, pose);
+      (this.compAt || (this.compAt = {}))[sp] = (this.compAt[sp] || V()).copy(pos); // drawn spot (tests)
       // A golden halo marks a companion that the player brought here.
       const hp = pos.clone().addScaledVector(upv, 1.25 + Math.sin(this.time * 2 + sp) * 0.06);
       baseMatrix(tmpM, hp, upv, V().set(1, 0, 0).applyAxisAngle(upv, this.time * 0.8));
@@ -508,6 +535,80 @@ export class Life {
 
     this.pool.end();
     this._drawMark(dt);
+    this._drawRings(dt);
+  }
+
+  // ---------- Buff rings (B2, presentation only) ----------
+  // The ring shows where a source's buff reaches (sim.js buffSources: straight-line distance
+  // between cells). It lies flat on the face plane through the source's feet, so it may pass
+  // through small terrain steps: depthTest is off and the face test in the shader hides rings
+  // on faces turned away. Gentle pulse; still with reduce motion; very faint in ambient mode.
+  _drawRings(dt) {
+    if (typeof document === 'undefined' || !this.state) return;
+    this._ringT -= dt;
+    if (this._ringT <= 0) {
+      this._ringT = RING_CHECK;
+      const src = S.buffSources(this.state);
+      let key = '';
+      const G = this.w.G, f = V();
+      // Ground height under each source too: digging under a companion lowers its ring.
+      for (const q of src) { const c = q.x + G * (q.y + G * q.z); key += `${c},${q.r2},${q.type},${this.feet(c, this.upFor(c)).sub(this.r.cellPos(c, f)).lengthSq()};`; }
+      key += this.w.N;
+      if (key !== this._ringKey) { this._ringKey = key; this._buildRings(src); }
+    }
+    const m = this.ringMesh;
+    if (!m || !m.visible) return;
+    const body = document.body.classList;
+    const pulse = body.contains('reduce-motion') ? 1 : 0.8 + 0.2 * Math.sin(this.time * 2.4);
+    m.material.uniforms.uAlpha.value = RING_ALPHA * pulse * (body.contains('ambient') ? RING_AMBIENT : 1);
+  }
+
+  _buildRings(src) {
+    const w = this.w, G = w.G, colors = BUFFS.colors || {};
+    if (!this.ringMesh) {
+      const mat = new THREE.ShaderMaterial({
+        vertexShader: RING_VS, fragmentShader: RING_FS, transparent: true, depthTest: false, depthWrite: false,
+        side: THREE.DoubleSide, uniforms: { uAlpha: { value: RING_ALPHA }, uHalf: { value: G / 2 } },
+      });
+      this.ringMesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
+      this.ringMesh.frustumCulled = false;
+      this.ringMesh.renderOrder = 4;
+      this.ringMesh.name = 'buffRings';
+      this.r.planet.add(this.ringMesh);
+    }
+    this.ringMesh.material.uniforms.uHalf.value = G / 2;
+    this.rings = [];
+    const nv = src.length * RING_SEG * 2;
+    const P = new Float32Array(nv * 3), C = new Float32Array(nv * 3), U = new Float32Array(nv * 3), E = new Float32Array(nv);
+    const idx = [], col = new THREE.Color(), a = V(), b = V(), p = V();
+    let v = 0;
+    for (const q of src) {
+      const cell = q.x + G * (q.y + G * q.z), up = this.upFor(cell), r = Math.sqrt(q.r2);
+      const center = this.feet(cell, up).addScaledVector(up, RING_LIFT);
+      a.set(up.y, up.z, up.x); b.crossVectors(up, a);
+      col.set(colors[q.type] || '#ffffff');
+      this.rings.push({ cell, type: q.type, radius: r, color: '#' + col.getHexString(), center: center.clone(), up: up.clone() });
+      const v0 = v;
+      for (let k = 0; k < RING_SEG; k++) {
+        const t = (k / RING_SEG) * Math.PI * 2, c = Math.cos(t), sn = Math.sin(t);
+        for (const e of [-1, 1]) {
+          p.copy(center).addScaledVector(a, c * (r + e * RING_W / 2)).addScaledVector(b, sn * (r + e * RING_W / 2));
+          P.set([p.x, p.y, p.z], v * 3); C.set([col.r, col.g, col.b], v * 3); U.set([up.x, up.y, up.z], v * 3); E[v] = e;
+          v++;
+        }
+        const i0 = v0 + k * 2, i1 = v0 + ((k + 1) % RING_SEG) * 2;
+        idx.push(i0, i0 + 1, i1, i1, i0 + 1, i1 + 1);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(C, 3));
+    geo.setAttribute('aUp', new THREE.BufferAttribute(U, 3));
+    geo.setAttribute('aEdge', new THREE.BufferAttribute(E, 1));
+    geo.setIndex(idx);
+    this.ringMesh.geometry.dispose();
+    this.ringMesh.geometry = geo;
+    this.ringMesh.visible = src.length > 0;
   }
 
   // Crew habits (world-end rewards): a unit whose type has unlocked habits plays one now and
@@ -620,6 +721,7 @@ export class Life {
     if (w.type[door] !== 0) return;
     const up = this.upFor(door);
     const p = this.feet(door, up);
+    this.pairAt = (this.pairAt || V()).copy(p); // drawn spot (tests)
     const side = V().set(up.y, up.z, up.x).normalize();
     const out = V().crossVectors(side, up);
     const pose = { t: this.time, walk: 0, swing: -1, seed: 0.2 };
