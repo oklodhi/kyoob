@@ -150,10 +150,11 @@ test('tools: one shared set, gem and block cost, max tier per family, reset each
   const s = S.newRun('tl');
   assert.equal(S.buyTool(s, 1).reason, 'gems');
   s.persist.gems = 1e6;
+  assert.ok(S.buyTool(s, 1).ok, 'B1: tier 1 costs at most half the wallet at world start (here empty: free)');
   assert.equal(S.buyTool(s, 1).reason, 'blocks', 'E2: tools also cost blocks from the wallet');
   s.persist.stats.matBlocks.stone = 1e6;
   const max = TOOLS.maxTier(s._w.family);
-  for (let t = 1; t <= max; t++) assert.ok(S.buyTool(s, 1).ok);
+  for (let t = 2; t <= max; t++) assert.ok(S.buyTool(s, 1).ok);
   assert.equal(S.buyTool(s, 1).reason, 'max');
   assert.equal(S.toolMult(s, 'p', MAT.stone), TOOLS.mult[max]);
   assert.equal(S.toolMult(s, 3, MAT.stone), TOOLS.mult[max], 'crew uses the same tools');
@@ -707,20 +708,20 @@ test('buffs: every companion has one buff, inside its rarity band, unique per ty
   assert.ok(!BUFFS.types.includes('moveSpeed'), 'no move speed buff');
 });
 
-test('buffs: deployed companions add up per type, capped at +50%, multiply with potions', () => {
+test('buffs: deployed companions add up per type, capped per type, multiply with potions', () => {
   const s = S.newRun('bf');
   s.persist.gems = 1e6;
   const spot = airNextTo(s, s._w.frontier.values().next().value);
   assert.deepEqual([S.companionBuffs(s).hitSpeed, S.companionBuffs(s).hitPower, S.companionBuffs(s).shards], [0, 0, 0]);
   const deploy = (name) => { const i = COMPANIONS.findIndex((c) => c.name === name); s.persist.discovered[i] = 1; s.persist.unlocked[i] = true; assert.ok(S.deployCompanion(s, i, spot).ok); };
   deploy('Cowz'); deploy('Hors');
-  assert.ok(Math.abs(S.companionBuffs(s).hitPower - 0.19) < 1e-9);
-  assert.ok(Math.abs(S.effects(s).crewDamage - 1.19) < 1e-9);
+  assert.ok(Math.abs(S.companionBuffs(s).hitPower - 0.38) < 1e-9);
+  assert.ok(Math.abs(S.effects(s).crewDamage - 1.38) < 1e-9);
   S.applyPotion(s, 'might', 10);
-  assert.ok(Math.abs(S.effects(s).crewDamage - 1.19 * 1.5) < 1e-9, 'potions multiply');
+  assert.ok(Math.abs(S.effects(s).crewDamage - 1.38 * 1.5) < 1e-9, 'potions multiply');
   deploy('Snifr');
   const b = S.companionBuffs(s);
-  assert.equal(b.hitPower, BUFFS.capPerType, 'capped at +50%');
+  assert.equal(b.hitPower, BUFFS.capPerType, 'capped');
   assert.equal(b.capped.hitPower, true);
   assert.equal(b.capped.shards, false);
   // Shard gain counts on crew hits only.
@@ -731,7 +732,7 @@ test('buffs: deployed companions add up per type, capped at +50%, multiply with 
   const tapGain = s.persist.shards - before;
   const tapHits = Math.min(GAME.playerHitsPerTap, MATERIALS[MAT.dirt].hp * s._w.scale); // E2: world-1 blocks scale with the family's tool ceiling
   assert.ok(Math.abs(tapGain - tapHits * MATERIALS[MAT.dirt].value) < 1e-6, 'player taps get no shard buff');
-  assert.ok(Math.abs(S.effects(s).crewShards - 1.4) < 1e-9);
+  assert.ok(Math.abs(S.effects(s).crewShards - 1.8) < 1e-9);
 });
 
 test('buffs: the Kuchu Puchu pair gives +15% hit speed while they live here', () => {

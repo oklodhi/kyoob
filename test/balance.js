@@ -30,7 +30,7 @@ export function runBot(seed, opts = {}) {
     let t = 0, lastDealt = 0, stall = 0, caveEvents = 0;
     const present = rng() < 0.5;
     const P = state.persist;
-    const ctx = { group: pristineGroups(w()), spent: { tools: 0, companions: 0, blocks: [0, 0, 0] }, claimedLive: 0, blockWaits: 0, waitCls: [0, 0, 0], buys: [], t: 0, firstTier, world: state.world };
+    const ctx = { group: pristineGroups(w()), spent: { tools: 0, companions: 0, blocks: [0, 0, 0] }, claimedLive: 0, blockWaits: 0, waitCls: [0, 0, 0], buys: [], t: 0, firstTier, world: state.world, companions: opts.companions || 'crew' };
     const gems0 = P.gems, life0 = P.lifetimeGems;
     while (!L().endOffered) {
       // Taps on a frontier cell near the planet's top face.
@@ -139,7 +139,9 @@ function ladderReserve(state, ctx) {
   return reserve;
 }
 
+// opts.companions: 'crew' (default: where the most crew stand), 'random' (a random stand spot), 'none'.
 function buyCompanions(state, rng, ctx) {
+  if (ctx.companions === 'none') return;
   const P = state.persist, L = state.level, w = state._w;
   // Gems kept for the rest of the pick and shovel ladder; only gems above it unlock new companions.
   // Deploying an owned companion is cheap and never waits for the reserve.
@@ -160,10 +162,27 @@ function buyCompanions(state, rng, ctx) {
     }
     if (best < 0) break;
     if (unlock) { if (!S.unlockCompanion(state, best).ok) break; ctx.spent.companions += S.companionUnlockCost(best); }
-    const spot = randomStand(state, rng);
+    const spot = ctx.companions === 'random' ? randomStand(state, rng) : crewStand(state, rng);
     if (spot < 0 || !S.deployCompanion(state, best, spot).ok) break;
     ctx.spent.companions += S.companionDeployCost(best);
   }
+}
+
+// Design-r7 item 6: the bot deploys a companion where the most crew stand within BUFFS.radius
+// (a player puts the pet by the crew). Candidates: the cells the crew stand on.
+function crewStand(state, rng) {
+  const w = state._w, units = state.level.units, r2 = BUFFS.radius * BUFFS.radius;
+  const pts = units.map((u) => coords(w, u.pos));
+  let best = -1, bn = 0;
+  for (let i = 0; i < units.length; i++) {
+    const c = units[i].pos;
+    if (w.type[c] !== 0 || !w.reach[c]) continue;
+    const [x, y, z] = pts[i];
+    let n = 0;
+    for (const [a, b, d] of pts) if ((a - x) ** 2 + (b - y) ** 2 + (d - z) ** 2 <= r2) n++;
+    if (n > bn) { bn = n; best = c; }
+  }
+  return best >= 0 ? best : randomStand(state, rng);
 }
 
 function randomStand(state, rng) {

@@ -91,22 +91,22 @@ export const COMPANIONS = [
   C('Shulkr', 3, [7], 'float'), C('Endermite', 1, [7, 8]), C('Void Wisp', 4, [8], 'float'),
 ];
 
-// Companion buffs (round 6, Product table): [type, whole percent]. Types and bands in content.js BUFFS.
+// Companion buffs (round 6, Product table; doubled in B1): [type, whole percent]. Types and bands in content.js BUFFS.
 // Unique amount per type; each amount inside its rarity band (test: sim.test.js).
 export const COMPANION_BUFFS = {
-  'Bunee': ['hitSpeed', 7], 'Chikn': ['hitSpeed', 6], 'Bea': ['hitSpeed', 5], 'Batt': ['hitSpeed', 4],
-  'Cowz': ['hitPower', 7], 'Pug': ['hitPower', 6], 'Shep': ['hitPower', 5],
-  'Samon': ['shards', 6], 'Codd': ['shards', 5], 'Skwid': ['shards', 4],
-  'Kat': ['hitSpeed', 12], 'Foks': ['hitSpeed', 11], 'Frogg': ['hitSpeed', 10], 'Endermite': ['hitSpeed', 9],
-  'Hors': ['hitPower', 12], 'Goate': ['hitPower', 11], 'Donkee': ['hitPower', 10], 'Wulf': ['hitPower', 9], 'Magmuh Cube': ['hitPower', 8],
-  'Tropi Fish': ['shards', 12], 'Puffr': ['shards', 11], 'Turtl': ['shards', 10], 'Lama': ['shards', 9],
-  'Ozelot': ['hitSpeed', 18], 'Parrit': ['hitSpeed', 16],
-  'Polr Bair': ['hitPower', 18], 'Hogglin': ['hitPower', 17], 'Panduh': ['hitPower', 16], 'Kamel': ['hitPower', 15], 'Mewl': ['hitPower', 14],
-  'Dolfin': ['shards', 18], 'Armadilo': ['shards', 16], 'Stryder': ['shards', 14],
-  'Alai': ['hitSpeed', 25], 'Gast': ['hitSpeed', 20],
-  'Snoa Golem': ['hitPower', 24], 'Mushmoo': ['hitPower', 21],
-  'Glo Skwid': ['shards', 26], 'Axolotel': ['shards', 23], 'Shulkr': ['shards', 21],
-  'Snifr': ['hitPower', 35], 'Void Wisp': ['shards', 40],
+  'Bunee': ['hitSpeed', 14], 'Chikn': ['hitSpeed', 12], 'Bea': ['hitSpeed', 10], 'Batt': ['hitSpeed', 8],
+  'Cowz': ['hitPower', 14], 'Pug': ['hitPower', 12], 'Shep': ['hitPower', 10],
+  'Samon': ['shards', 12], 'Codd': ['shards', 10], 'Skwid': ['shards', 8],
+  'Kat': ['hitSpeed', 24], 'Foks': ['hitSpeed', 22], 'Frogg': ['hitSpeed', 20], 'Endermite': ['hitSpeed', 18],
+  'Hors': ['hitPower', 24], 'Goate': ['hitPower', 22], 'Donkee': ['hitPower', 20], 'Wulf': ['hitPower', 18], 'Magmuh Cube': ['hitPower', 16],
+  'Tropi Fish': ['shards', 24], 'Puffr': ['shards', 22], 'Turtl': ['shards', 20], 'Lama': ['shards', 18],
+  'Ozelot': ['hitSpeed', 36], 'Parrit': ['hitSpeed', 32],
+  'Polr Bair': ['hitPower', 36], 'Hogglin': ['hitPower', 34], 'Panduh': ['hitPower', 32], 'Kamel': ['hitPower', 30], 'Mewl': ['hitPower', 28],
+  'Dolfin': ['shards', 36], 'Armadilo': ['shards', 32], 'Stryder': ['shards', 28],
+  'Alai': ['hitSpeed', 50], 'Gast': ['hitSpeed', 40],
+  'Snoa Golem': ['hitPower', 48], 'Mushmoo': ['hitPower', 42],
+  'Glo Skwid': ['shards', 52], 'Axolotel': ['shards', 46], 'Shulkr': ['shards', 42],
+  'Snifr': ['hitPower', 70], 'Void Wisp': ['shards', 80],
 };
 for (const c of COMPANIONS) c.buff = COMPANION_BUFFS[c.name] || null;
 

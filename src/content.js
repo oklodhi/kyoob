@@ -16,7 +16,7 @@ export const GAME = {
   // Block strength (world.js blockScale, design-r7 item 10): (1 + (w-1)/scaleC)^scaleQ × min(1, refHp / meanBaseHp)^(1-hardKeep)
   //   × (TOOLS.mult[maxTier(family)] / TOOLS.mult[toolRefTier])^toolKeep.
   scaleC: 3.5,
-  scaleQ: 2.20,
+  scaleQ: 2.04,           // B1: buffs within a radius, free deploys, unlock ÷4 (Product: retune within 2.00–2.08)
   refHp: 11,             // mean base hit points of a typical planet
   hardKeep: 0.25,        // share of a family's extra hardness that stays
   toolRefTier: 5,        // blocks × (best tool mult of the family / mult[toolRefTier])^toolKeep
@@ -39,9 +39,9 @@ export const ECONOMY = {
   convertShare: 0.5,                         // share of banked shards that the convert reward uses
   shardsPerGem: (w) => Math.round(400 * Math.pow(1.13, w - 1)),
   levelGems: (n) => Math.round(25 * Math.pow(n, 1.6)), // lifetime gems needed for level n
-  companionUnlock: [12, 30, 70, 160, 400],   // gems by rarity rank
-  companionDeploy: [2, 4, 8, 16, 32],        // gems by rarity rank
-  pairDeploy: 12,                            // gems to bring the Kuchu Puchu pair to a planet
+  companionUnlock: [3, 8, 18, 40, 100],       // gems by rarity rank (B1, Product: ÷4 so companions pay back their price)
+  companionDeploy: [0, 0, 0, 0, 0],          // B1 (Product): bringing an owned companion is free; unlocking is the price
+  pairDeploy: 0,                             // free like any owned companion (B1)
 };
 
 // Tools. Each hitter (the player and each crew type) owns one tool per class.
@@ -66,8 +66,13 @@ export const TOOLS = {
   digShare: 0.003,
   rampWorlds: 6,
   blockMin: 10,
-  blocks: (t, groupCount, maxTier, world = 1, b0 = 0) => Math.max(TOOLS.blockMin, Math.ceil(t / (maxTier * (maxTier + 1) / 2)
-    * Math.min(1, (world / TOOLS.rampWorlds) ** 2) * (TOOLS.carryKeep * b0 + TOOLS.digShare * groupCount))),
+  // B1 (Product): tier 1 costs at most tier1Cap × B0, so the first upgrade of each world is instant.
+  blocks: (t, groupCount, maxTier, world = 1, b0 = 0) => {
+    const p = Math.max(TOOLS.blockMin, Math.ceil(t / (maxTier * (maxTier + 1) / 2)
+      * Math.min(1, (world / TOOLS.rampWorlds) ** 2) * (TOOLS.carryKeep * b0 + TOOLS.digShare * groupCount)));
+    return t === 1 ? Math.min(p, Math.floor(TOOLS.tier1Cap * b0)) : p;
+  },
+  tier1Cap: 0.5,
   maxTier: (family) => Math.min(8, family + 2),
 };
 
@@ -140,9 +145,12 @@ export const RARE_EVENTS = [
 export const BUFFS = {
   types: ['hitSpeed', 'hitPower', 'shards'],      // crew hit speed, crew hit power, shards from crew hits
   names: { hitSpeed: 'Hit speed', hitPower: 'Hit power', shards: 'Shard gain' },
-  bands: [[4, 7], [8, 12], [13, 18], [19, 26], [30, 40]], // whole percents by rarity rank
-  capPerType: 0.5,                                 // sum per type from all companions on the planet
-  pair: ['hitSpeed', 15],                          // the Kuchu Puchu pair while they live on the planet
+  bands: [[8, 14], [16, 24], [26, 36], [38, 52], [60, 80]], // whole percents by rarity rank (×2 in B1)
+  capPerType: 1.0,                                 // sum per type for one crew unit (the companions near it)
+  pair: ['hitSpeed', 30],                          // the Kuchu Puchu pair while they live on the planet
+  radius: 8,                                       // a companion's buff reaches crew within 8 blocks (straight line, center to center)
+  walkMult: 1.5,                                   // crew within any companion's radius walk ×1.5 (flat, no stacking)
+  pairRadius: 10,                                  // the pair's buff reaches crew within 10 blocks of their home
 };
 
 export const RARITY = {

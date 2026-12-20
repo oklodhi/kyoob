@@ -206,14 +206,21 @@ export function playerLevel(lifetimeGems) {
   return n;
 }
 
-export function effects(state) {
+// Potions only: they apply to all crew.
+function potionEffects(state) {
   const e = { crewRate: 1, crewDamage: 1, shards: 1, runSpeed: 1, crewShards: 1 };
   for (const p of state.level.potions) {
     const k = POTIONS.kinds.find((x) => x.id === p.kind);
     e[k.stat] *= k.mult;
   }
-  // Companion buffs: additive per type (capped), then multiplied with potions.
-  const b = companionBuffs(state);
+  return e;
+}
+
+// Effects for one crew unit: potions times the companion buffs within reach of the unit
+// (design-r7 item 6). Without a unit: potions times the planet-wide sum (the most any unit can get).
+export function effects(state, unit) {
+  const e = potionEffects(state);
+  const b = unit ? buffsAt(state, unit.pos) : companionBuffs(state);
   e.crewRate *= 1 + b.hitSpeed;
   e.crewDamage *= 1 + b.hitPower;
   e.crewShards *= 1 + b.shards; // shards from crew hits only
@@ -229,18 +236,66 @@ export function companionBuff(species) {
 // Sum of buffs from the companions (and the Kuchu Puchu pair) on this planet, per type,
 // as fractions (0.12 = +12%), each capped at BUFFS.capPerType. raw: the sums before the cap.
 export function companionBuffs(state) {
-  const L = state.level;
-  const raw = { hitSpeed: 0, hitPower: 0, shards: 0 };
-  for (const key of Object.keys(L.deployed || {})) {
+  return capBuffs(sumBuffs(buffSources(state), null));
+}
+
+// Buff sources on this planet: { x, y, z, r2, type, frac } per deployed companion and the pair.
+// A companion without a cell (old save) has none here; validate gives it one.
+export function buffSources(state) {
+  const L = state.level, w = state._w, out = [];
+  const add = (cell, r, type, pct) => {
+    if (!Number.isInteger(cell) || cell < 0 || cell >= w.N) return;
+    const [x, y, z] = coords(w, cell);
+    out.push({ x, y, z, r2: r * r, type, frac: pct / 100 });
+  };
+  for (const key of Object.keys(L.deployed || {}).sort((a, b) => a - b)) {
     const b = companionBuff(Number(key));
-    if (b) raw[b.type] += b.pct / 100;
+    if (b) add(L.deployed[key].cell, BUFFS.radius, b.type, b.pct);
   }
-  if (L.pair && !L.pair.homeless) raw[BUFFS.pair[0]] += BUFFS.pair[1] / 100;
+  if (L.pair && !L.pair.homeless) add(L.pair.cell, BUFFS.pairRadius, BUFFS.pair[0], BUFFS.pair[1]);
+  return out;
+}
+
+// Raw sums per type from the sources that reach `cell` (all of them when cell is null).
+function sumBuffs(src, w, cell) {
+  const raw = { hitSpeed: 0, hitPower: 0, shards: 0 };
+  let x = 0, y = 0, z = 0;
+  if (cell != null) [x, y, z] = coords(w, cell);
+  for (const s of src) {
+    if (cell != null && (s.x - x) ** 2 + (s.y - y) ** 2 + (s.z - z) ** 2 > s.r2 + 1e-9) continue;
+    raw[s.type] += s.frac;
+  }
+  return raw;
+}
+
+function capBuffs(raw) {
   const cap = BUFFS.capPerType;
   const out = { hitSpeed: Math.min(cap, raw.hitSpeed), hitPower: Math.min(cap, raw.hitPower), shards: Math.min(cap, raw.shards) };
   out.capped = { hitSpeed: raw.hitSpeed >= cap - 1e-9, hitPower: raw.hitPower >= cap - 1e-9, shards: raw.shards >= cap - 1e-9 };
   out.raw = raw;
   return out;
+}
+
+// Buffs a crew unit standing at `cell` gets: the sum of the companions within reach, capped per type.
+export function buffsAt(state, cell, src = buffSources(state)) {
+  return capBuffs(sumBuffs(src, state._w, cell));
+}
+
+// Crew effects for unit u from potion effects pe and the step's buff sources.
+function crewEffects(state, u, pe, src) {
+  const b = buffsAt(state, u.pos, src);
+  return { crewRate: pe.crewRate * (1 + b.hitSpeed), crewDamage: pe.crewDamage * (1 + b.hitPower), crewShards: pe.crewShards * (1 + b.shards) };
+}
+
+// A deterministic stand cell for a companion with no cell (old saves): a reachable air cell
+// next to the frontier, picked from the sorted frontier by the species number.
+function fallbackCompanionCell(w, species) {
+  const fr = [...w.frontier].sort((a, b) => a - b);
+  for (let k = 0; k < fr.length; k++) {
+    const f = fr[(species * 7919 + k) % fr.length];
+    for (const n of neighbors(w, f)) if (w.type[n] === 0 && w.reach[n]) return n;
+  }
+  return -1;
 }
 
 // One tool set for everyone. The hitter argument stays for callers; it does not change the result.
@@ -259,7 +314,7 @@ export function crewUnlocked() { return true; }
 
 // ---------- Damage ----------
 
-function applyDamage(state, cell, amount, source) {
+function applyDamage(state, cell, amount, source, crewShards = 1) {
   const w = state._w, L = state.level;
   const before = w.hp[cell];
   const dealt = Math.min(amount, before);
@@ -277,8 +332,7 @@ function applyDamage(state, cell, amount, source) {
   const st = state.persist.stats;
   st.dealt += dealt;
   const mat = MATERIALS[w.type[cell]];
-  const e = effects(state);
-  const shards = dealt * mat.value * e.shards * (source === 'crew' ? e.crewShards : 1);
+  const shards = dealt * mat.value * potionEffects(state).shards * (source === 'crew' ? crewShards : 1);
   state.persist.shards += shards;
   st.shardsLife += shards;
   if (w.hp[cell] <= 1e-6) {
@@ -728,8 +782,65 @@ function protectedCell(state, i) {
   return p && !p.homeless && p.structure >= 0 && state._w.struct[i] === p.structure;
 }
 
+// B1 (Product): crew gather around companions. Candidates: frontier cells inside any companion's
+// buff radius (cached, rebuilt every GATHER_SEC of sim time or when companions change). A unit takes
+// the nearest candidate within 1.5× its normal search range (straight-line, like the planet-wide
+// search), ties by cell index. No randomness.
+const GATHER_SEC = 5;
+const sphereCache = new Map();
+function sphereOffsets(r) {
+  let o = sphereCache.get(r);
+  if (!o) {
+    o = [];
+    const R = Math.floor(r);
+    for (let dz = -R; dz <= R; dz++) for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) if (dx * dx + dy * dy + dz * dz <= r * r + 1e-9) o.push([dx, dy, dz]);
+    sphereCache.set(r, o);
+  }
+  return o;
+}
+function gatherCells(state, src) {
+  const w = state._w, L = state.level;
+  const sig = src.map((s) => `${s.x},${s.y},${s.z},${s.r2}`).join(';');
+  const c = w._gather;
+  if (c && c.sig === sig && L.time - c.t < GATHER_SEC && L.time >= c.t) return c.list;
+  const set = new Set();
+  for (const s of src) for (const [dx, dy, dz] of sphereOffsets(Math.sqrt(s.r2))) {
+    const x = s.x + dx, y = s.y + dy, z = s.z + dz;
+    if (x < 0 || y < 0 || z < 0 || x >= w.G || y >= w.G || z >= w.G) continue;
+    const i = x + w.G * (y + w.G * z);
+    if (w.frontier.has(i)) set.add(i);
+  }
+  const list = [...set].sort((a, b) => a - b).map((i) => { const [x, y, z] = coords(w, i); return { i, x, y, z }; });
+  w._gather = { sig, t: L.time, list }; // never saved
+  return list;
+}
+function gatherTarget(state, u, allowProtected, src) {
+  if (!src.length) return false;
+  const w = state._w, list = gatherCells(state, src);
+  if (!list.length) return false;
+  const range = 1.5 * GAME.localSearch, r2 = range * range;
+  const [ux, uy, uz] = coords(w, u.pos);
+  let best = -1, bd = Infinity;
+  for (const c of list) {
+    const d = (c.x - ux) ** 2 + (c.y - uy) ** 2 + (c.z - uz) ** 2;
+    if (d > r2 || d >= bd) continue; // list is sorted by index: the first at a distance wins ties
+    if (!isDiggable(w.type[c.i]) || !w.frontier.has(c.i) || (!allowProtected && protectedCell(state, c.i))) continue;
+    best = c.i; bd = d;
+  }
+  if (best < 0) return false;
+  if (d1(w, best, u.pos)) { u.target = best; return true; } // next to the unit: no walk
+  const stand = neighbors(w, best).find((n) => w.type[n] === 0 && w.reach[n]);
+  if (stand === undefined) return false;
+  walkTo(state, u, stand, Math.sqrt(bd));
+  u.target = best;
+  return true;
+}
+function d1(w, a, b) { for (const n of neighbors(w, b)) if (n === a) return true; return false; }
+
 function chooseTarget(state, u, allowProtected) {
   const w = state._w, rng = state._rng;
+  // 0. Gather around companions (B1).
+  if (gatherTarget(state, u, allowProtected, w._buffSrc || buffSources(state))) return true;
   // 1. The 6 cells around the unit.
   const local = neighbors(w, u.pos).filter((n) => isDiggable(w.type[n]) && (allowProtected || !protectedCell(state, n)));
   if (local.length) {
@@ -783,15 +894,28 @@ function surfaceDepth(w, i) {
   return Math.min(x - lo, hi - x, y - lo, hi - y, z - lo, hi - z);
 }
 
+// B1 (Product): a unit that starts a walk within any companion's radius walks BUFFS.walkMult
+// faster (flat aura: no stacking, no type cap).
 function walkTo(state, u, cell, dist) {
+  const aura = inAura(state, u.pos) ? BUFFS.walkMult : 1;
   u.pos = cell;
-  u.travel += dist / (GAME.crewRunSpeed * effects(state).runSpeed);
+  u.travel += dist / (GAME.crewRunSpeed * potionEffects(state).runSpeed * aura);
+}
+export function inAura(state, cell) {
+  const w = state._w, src = w._buffSrc || buffSources(state);
+  if (!src.length) return false;
+  const [x, y, z] = coords(w, cell);
+  for (const s of src) if ((s.x - x) ** 2 + (s.y - y) ** 2 + (s.z - z) ** 2 <= s.r2 + 1e-9) return true;
+  return false;
 }
 
 function stepCrew(state, dt) {
   const L = state.level, w = state._w;
-  const e = effects(state);
+  // Buffs per unit by distance, once a step and again when the unit moves (not per hit).
+  const pe = potionEffects(state), src = buffSources(state);
+  w._buffSrc = src; // companion cells for this step (crew targets); never saved
   for (const u of L.units) {
+    let e = crewEffects(state, u, pe, src), at = u.pos;
     let t = dt;
     if (u.travel > 0) {
       const used = Math.min(u.travel, t);
@@ -809,11 +933,12 @@ function stepCrew(state, dt) {
         if (u.travel > 0) break;
       }
       const cell = u.target;
+      if (u.pos !== at) { e = crewEffects(state, u, pe, src); at = u.pos; }
       const dmg = toolMult(state, u.type, w.type[cell]) * e.crewDamage;
       const need = Math.max(1, Math.ceil(w.hp[cell] / dmg - 1e-9));
       const use = Math.min(Math.floor(u.budget), need);
       u.budget -= use;
-      if (applyDamage(state, cell, use * dmg, 'crew')) {
+      if (applyDamage(state, cell, use * dmg, 'crew', e.crewShards)) {
         // Step into the hole. The next block is one of its 6 neighbors.
         walkTo(state, u, cell, 1);
         u.target = -1;
@@ -1085,11 +1210,13 @@ export function catchUp(state, seconds, env = {}, opts = {}) {
 // stepCrew, in continuous time. Stops digging at the world-end gate.
 function stepCrewCoarse(state, dt) {
   const L = state.level, w = state._w;
-  const e = effects(state);
+  const pe = potionEffects(state), src = buffSources(state);
+  w._buffSrc = src;
   const stopAt = GAME.gate * w.totalHp;
   for (const u of L.units) {
     let t = dt, guard = 0;
-    const rate = CREW.types[u.type].hitsPerSec * GAME.crewHitsPerSec * e.crewRate;
+    let e = crewEffects(state, u, pe, src), at = u.pos;
+    let rate = CREW.types[u.type].hitsPerSec * GAME.crewHitsPerSec * e.crewRate;
     while (t > 1e-9 && guard++ < 100000) {
       if (L.dealt >= stopAt) return;
       if (u.travel > 0) { const used = Math.min(u.travel, t); u.travel -= used; t -= used; continue; }
@@ -1100,6 +1227,7 @@ function stepCrewCoarse(state, dt) {
         if (u.travel > 0) continue;
       }
       const cell = u.target;
+      if (u.pos !== at) { e = crewEffects(state, u, pe, src); at = u.pos; rate = CREW.types[u.type].hitsPerSec * GAME.crewHitsPerSec * e.crewRate; }
       const dmg = toolMult(state, u.type, w.type[cell]) * e.crewDamage;
       const need = Math.max(1, Math.ceil(w.hp[cell] / dmg - 1e-9));
       const can = Math.floor(u.budget + rate * t + 1e-9);
@@ -1108,7 +1236,7 @@ function stepCrewCoarse(state, dt) {
       const tUsed = Math.min(t, Math.max(0, (use - u.budget) / rate));
       u.budget = Math.max(0, u.budget + rate * tUsed - use);
       t -= tUsed;
-      if (applyDamage(state, cell, use * dmg, 'crew')) { walkTo(state, u, cell, 1); u.target = -1; }
+      if (applyDamage(state, cell, use * dmg, 'crew', e.crewShards)) { walkTo(state, u, cell, 1); u.target = -1; }
     }
     u.budget = Math.min(u.budget, Math.max(2, rate * 2));
   }
@@ -1330,7 +1458,12 @@ function validate(d) {
   lv.pair = L.pair && typeof L.pair === 'object' && Number.isInteger(L.pair.structure) && Number.isInteger(L.pair.cell) && L.pair.cell >= 0 && L.pair.cell < w.N && Number.isInteger(L.pair.scene) ? L.pair : null;
   lv.potions = (Array.isArray(L.potions) ? L.potions : []).filter((p) => p && POTIONS.kinds.some((k) => k.id === p.kind) && Number.isFinite(p.left) && p.left > 0);
   lv.deployed = {};
-  for (const [k, v] of Object.entries(obj(L.deployed))) if (COMPANIONS[Number(k)] && v && Number.isInteger(v.variant) && Number.isInteger(v.cell)) lv.deployed[k] = v;
+  // Old saves: a companion without a valid cell gets a deterministic one (its buff needs a place).
+  for (const [k, v] of Object.entries(obj(L.deployed))) {
+    if (!COMPANIONS[Number(k)] || !v || !Number.isInteger(v.variant)) continue;
+    if (!Number.isInteger(v.cell) || v.cell < 0 || v.cell >= w.N) v.cell = -1; // placed below, once reach is rebuilt
+    lv.deployed[k] = v;
+  }
   lv.eventsDone = obj(L.eventsDone);
   lv.endOffered = L.endOffered === true;
   const offerOk = Array.isArray(L.offer) && L.offer.length > 0 && L.offer.every((r) => r && typeof r.kind === 'string');
@@ -1382,6 +1515,12 @@ function validate(d) {
     u && Number.isInteger(u.type) && u.type >= 0 && u.type < CREW.types.length &&
     Number.isInteger(u.pos) && u.pos >= 0 && u.pos < w.N && w.type[u.pos] === 0)
     .map((u) => ({ id: u.id, type: u.type, gender: u.gender, pos: u.pos, target: -1, travel: num(u.travel), budget: 0 }));
+  // Old saves: companions without a cell get a deterministic stand cell (reach and frontier are ready).
+  for (const k of Object.keys(lv.deployed).sort((a, b) => a - b)) {
+    if (lv.deployed[k].cell >= 0) continue;
+    const c = fallbackCompanionCell(w, Number(k));
+    if (c < 0) delete lv.deployed[k]; else lv.deployed[k].cell = c;
+  }
   // dealt must match the world. Recount it from hp.
   let left = 0;
   for (let i = 0; i < w.N; i++) left += w.hp[i];

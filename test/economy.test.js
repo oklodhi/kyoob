@@ -19,7 +19,7 @@ test('economy: toolCost gives gems, blocks and the group; blocks follow the plan
     assert.equal(c.group, g);
     assert.equal(c.gems, TOOLS.cost(1, 1));
     assert.equal(c.blocks, TOOLS.blocks(1, gc[g], m, 1, s.level.blockStart[g]));
-    assert.ok(c.blocks >= TOOLS.blockMin);
+    assert.ok(c.blocks <= Math.floor(TOOLS.tier1Cap * s.level.blockStart[g]), 'B1: tier 1 costs at most half the wallet at world start');
   });
   s.level.blockStart.pick = 60000;
   assert.ok(S.toolCost(s, 1).blocks > 100, 'a carried rock wallet makes the pick cost real rock');
@@ -28,7 +28,9 @@ test('economy: toolCost gives gems, blocks and the group; blocks follow the plan
     let sum = 0;
     for (let t = 1; t <= mt; t++) sum += TOOLS.blocks(t, 20000, mt, 40, b0);
     const want = TOOLS.carryKeep * b0 + TOOLS.digShare * 20000;
-    assert.ok(sum >= want && sum <= want + mt * TOOLS.blockMin, `max tier ${mt}, B0 ${b0}: ${sum}`);
+    // B1: tier 1 is capped at tier1Cap × B0, so the ladder may cost up to one tier-1 share less.
+    const t1 = want / (mt * (mt + 1) / 2) + TOOLS.blockMin;
+    assert.ok(sum >= want - t1 && sum <= want + mt * TOOLS.blockMin, `max tier ${mt}, B0 ${b0}: ${sum}`);
     if (b0) assert.ok(TOOLS.blocks(1, 20000, mt, 1, b0) < TOOLS.blocks(1, 20000, mt, 40, b0), 'world 1 pays less');
   }
 });

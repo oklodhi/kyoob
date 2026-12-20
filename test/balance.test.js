@@ -59,3 +59,16 @@ test('balance: block waiting ≤ 10% of each world', () => {
     for (const x of runs[seed].rows) assert.ok(5 * x.blockWaits <= 0.1 * x.sec, `seed ${seed} w${x.world}: waits ${(500 * x.blockWaits / x.sec).toFixed(0)}%`);
   }
 });
+
+// B1 guard (Product): on s1, companions at random spots stay ≤ 125 h, and companions never slow
+// the run: no companions takes at least as long as the normal run (Product's B1 fallback; the
+// target was ≥ 1.25×).
+// Product (B1): unlock prices ÷4; even free companions give only 1.08×, so the check is ≥ 1.04×.
+// TODO(companion value release): walk aura ×1.5 → ×2, target no companions ≥ 1.15× normal hours.
+test('balance: B1 guard on s1: random companion spots ≤ 125 h; no companions ≥ 1.04× hours', () => {
+  const base = runs.s1 || runBot('s1');
+  const rnd = runBot('s1', { companions: 'random' });
+  const none = runBot('s1', { companions: 'none' });
+  assert.ok(rnd.hours <= 125, `random spots: ${rnd.hours.toFixed(1)} h`);
+  assert.ok(none.hours >= base.hours * 1.04, `no companions ${none.hours.toFixed(1)} h vs normal ${base.hours.toFixed(1)} h (need ≥ 1.04×)`);
+});
