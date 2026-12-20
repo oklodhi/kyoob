@@ -28,6 +28,10 @@ const BADGE_PX = 44, BADGE_LIFT = 28, BADGE_MAX = 32;
 // call), rebuilt only when the sources change (checked every RING_CHECK s) or the world changes.
 const RING_SEG = 72, RING_W = 0.22, RING_LIFT = 0.06, RING_CHECK = 0.25;
 const RING_ALPHA = 0.42, RING_AMBIENT = 0.35; // base alpha; ambient mode keeps it very faint (x0.35)
+// Landing ring (P1): a flat glowing square ring, 1.5 blocks wide, at the cell where a crew unit or
+// companion lands (gold) or where a placement failed (red). One pooled mesh (1 draw call), alive
+// LAND_DUR s: grows and fades; with reduce motion it stays still at full size, then goes.
+const LAND_DUR = 0.6, LAND_HALF = 0.75, LAND_W = 0.16, LAND_LIFT = 0.07, CREW_DROP = 3, CREW_DROP_T = 0.3;
 
 const RING_VS = `
 attribute vec3 aColor; attribute vec3 aUp; attribute float aEdge;
@@ -87,6 +91,8 @@ export class Life {
     this.fx = [];             // rare event visuals: { kind, t, dur, ... }
     this.pickables = [];
     this.chestVis = new Map();
+    this.landings = [];       // P1: { pos, up, cell, crew } figures that just landed (main.js plays the cue)
+    this.land = null;         // P1: the live landing ring { cell, ok, t, still }
     this.time = 0;
     this.spawnTimer = 3;
   }
@@ -98,6 +104,7 @@ export class Life {
     this.wild = [];
     this.hearts = [];
     this.fx = [];
+    this.landings = []; this.land = null; if (this.landMesh) this.landMesh.visible = false;
     this.chestVis = new Map();
     this.birds = Array.from({ length: 7 }, (_, i) => ({
       dir: V().randomDirection(), axis: V().randomDirection(), speed: 0.12 + Math.random() * 0.1, h: CEIL_H - 3 - Math.random() * 2,
@@ -266,6 +273,46 @@ export class Life {
     if (ev.kind === 'rare') this.startRare(ev);
     if (ev.kind === 'deploy') { this.drops = this.drops || {}; this.drops[ev.species] = { t: 0, landed: false }; }
     if (ev.kind === 'crewLost') this.units.delete(ev.unit);
+    if (ev.kind === 'crewPlaced') (this._dropIn || (this._dropIn = new Set())).add(ev.unit);
+  }
+
+  // ---------- Landing ring (P1, presentation only) ----------
+  // Shows the ring at an air cell (its feet) or, with solid = true, on top of a solid cell.
+  landRing(cell, ok = true, solid = false) {
+    if (typeof document === 'undefined' || !this.w || cell < 0) return;
+    if (!this.landMesh) {
+      // Square ring in the unit XZ plane: outer half-size LAND_HALF, band LAND_W.
+      const o = LAND_HALF, i = LAND_HALF - LAND_W, P = [], idx = [];
+      const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+      for (const [x, z] of corners) P.push(x * o, 0, z * o, x * i, 0, z * i);
+      for (let k = 0; k < 4; k++) { const a = k * 2, b = ((k + 1) % 4) * 2; idx.push(a, a + 1, b, b, a + 1, b + 1); }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); geo.setIndex(idx);
+      const mat = new THREE.MeshBasicMaterial({ color: '#ffd45a', transparent: true, opacity: 0, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      this.landMesh = new THREE.Mesh(geo, mat);
+      this.landMesh.name = 'landRing'; this.landMesh.renderOrder = 5; this.landMesh.visible = false; this.landMesh.frustumCulled = false;
+      this.r.planet.add(this.landMesh);
+    }
+    const up = this.upFor(cell);
+    const at = solid ? this.r.cellPos(cell).addScaledVector(up, 0.5) : this.feet(cell, up);
+    const m = this.landMesh;
+    m.position.copy(at).addScaledVector(up, LAND_LIFT);
+    m.quaternion.setFromUnitVectors(V().set(0, 1, 0), up);
+    m.material.color.set(ok ? '#ffd45a' : '#ff3b30');
+    m.visible = true;
+    // Wall-clock time, not the capped frame step: the ring lasts LAND_DUR s even on a slow frame.
+    this.land = { cell, ok, t0: performance.now(), t: 0, still: document.body.classList.contains('reduce-motion') };
+    this._landStep();
+  }
+
+  _landStep() {
+    const L = this.land, m = this.landMesh;
+    if (!L || !m) return;
+    L.t = (performance.now() - L.t0) / 1000;
+    const k = Math.min(1, L.t / LAND_DUR);
+    if (k >= 1) { m.visible = false; m.material.opacity = 0; this.land = null; return; }
+    if (L.still) { m.scale.setScalar(1); m.material.opacity = 0.85; }
+    else { m.scale.setScalar(0.45 + 0.55 * easeOut(k)); m.material.opacity = 0.95 * (1 - k * k); }
   }
 
   startRare(ev) {
@@ -348,6 +395,8 @@ export class Life {
       if (!vis) {
         const upv = this.upFor(u.pos);
         vis = { cell: u.pos, from: this.feet(u.pos, upv), to: this.feet(u.pos, upv), t: 1, dur: 0.01, up: upv, seed: Math.random(), spawn: 0 };
+        // Just placed by the player: drops in from CREW_DROP cells up (P1).
+        if (this._dropIn && this._dropIn.delete(u.id)) vis.drop = 0;
         this.units.set(u.id, vis);
       }
       if (vis.cell !== u.pos) {
@@ -364,6 +413,13 @@ export class Life {
       const k = Math.min(1, vis.t / vis.dur);
       pos.copy(vis.from).lerp(vis.to, k);
       up.copy(vis.up);
+      if (vis.drop !== undefined) {
+        const still = document.body.classList.contains('reduce-motion');
+        vis.drop = still ? CREW_DROP_T : vis.drop + dt;
+        const d = Math.min(1, vis.drop / CREW_DROP_T);
+        pos.addScaledVector(up, CREW_DROP * (1 - d * d));
+        if (d >= 1) { vis.drop = undefined; this.landings.push({ pos: pos.clone(), up: up.clone(), cell: u.pos, crew: true }); }
+      }
       if (u.target >= 0 && k >= 1) fw.copy(this.r.cellPos(u.target)).sub(cellP);
       else fw.copy(vis.to).sub(vis.from);
       if (fw.lengthSq() < 1e-6) fw.set(up.y, up.z, up.x);
@@ -397,7 +453,7 @@ export class Life {
         drop.t += dt;
         const k = Math.min(1, drop.t / 0.7);
         pos.addScaledVector(upv, 7 * (1 - k * k));
-        if (k >= 1 && !drop.landed) { drop.landed = true; this.landed = { pos: pos.clone(), up: upv.clone() }; }
+        if (k >= 1 && !drop.landed) { drop.landed = true; this.landings.push({ pos: pos.clone(), up: upv.clone(), cell, crew: false }); }
       }
       baseMatrix(tmpM, pos, upv, V().set(Math.cos(this.time * 0.3 + sp), 0, -Math.sin(this.time * 0.3 + sp)));
       pose.walk = 0.3; pose.swing = -1; pose.seed = sp * 0.13;
@@ -536,6 +592,7 @@ export class Life {
     this.pool.end();
     this._drawMark(dt);
     this._drawRings(dt);
+    this._landStep();
   }
 
   // ---------- Buff rings (B2, presentation only) ----------

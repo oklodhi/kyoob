@@ -237,7 +237,7 @@ function drain() {
         break;
       }
       case 'deployPair': audio.ui('reward'); break;
-      case 'crewPlaced': { audio.ui('place'); const u = state.level.units.find((x) => x.id === ev.unit); if (u) { const up = life.upFor(u.pos); ambientFx.chips(life.feet(u.pos, up), up, '#e8dcc8', 10, 1.4, 0.12); } break; }
+      case 'crewPlaced': audio.ui('place'); break; // the dust puff and ring come when it lands (life.landings)
       case 'blockFound': ui.toast(`New block: ${cap(ev.mat)}`, 'Added to your block collection', badge('block', '#c79b63', 32)); audio.ui('found'); break;
       case 'heal': renderer.markCell(ev.cell); break;
       case 'knock': {
@@ -304,16 +304,19 @@ function onTap(x, y, hold) {
       return;
     }
   }
-  if (!p) return;
+  if (!p) { if (placing) placeFail(-1, false); return; }
   if (!placing) life.tapNear(p.cell);
   if (placing) {
     const spot = p.air;
     const r = placing.kind === 'crew' ? S.placeCrew(state, placing.id, spot) : placing.kind === 'pair' ? S.deployPair(state, spot) : S.deployCompanion(state, placing.id, spot);
     if (!r.ok) {
-      audio.ui('deny');
-      const why = { shards: 'Not enough shards', gems: 'Not enough gems', limit: 'This crew is full', 'bad-spot': 'Tap on open ground', active: 'Already on the planet', locked: 'Not open yet' }[r.reason] || 'Not here';
-      ui.toast(why);
-      if (r.reason !== 'bad-spot') { placing = null; ui.setPlacing(null); }
+      if (r.reason === 'bad-spot') placeFail(p.cell, true);
+      else {
+        audio.ui('deny');
+        const why = { shards: 'Not enough shards', gems: 'Not enough gems', limit: 'This crew is full', active: 'Already on the planet', locked: 'Not open yet' }[r.reason] || 'Not here';
+        ui.toast(why);
+        placing = null; ui.setPlacing(null);
+      }
     } else if (placing.kind !== 'crew') { placing = null; ui.setPlacing(null); }
     else if (!S.crewUnlocked(state, placing.id) || state.level.bought[placing.id] >= S.crewLimit(state, placing.id) || state.persist.shards < S.crewCost(state, placing.id)) { placing = null; ui.setPlacing(null); }
     drain();
@@ -354,6 +357,13 @@ function flyFrom(cell, n, crew) {
   fly.spawn(p.x, p.y, n, crew);
 }
 
+// P1: a placement tap on a spot that can't take it (sky, solid rock, a sealed cave): a short red
+// ring on the tapped block when there is one, and a plain message. Placing stays open.
+function placeFail(cell, solid) {
+  audio.ui('deny');
+  if (cell >= 0) life.landRing(cell, false, solid);
+  ui.toast("Can't place here");
+}
 function haptic(ms) { if (settings.haptics && navigator.vibrate) try { navigator.vibrate(ms); } catch { /* not allowed */ } }
 
 const input = new Input(canvas, {
@@ -552,7 +562,13 @@ function loop(t) {
   if (lastTapCell >= 0 && w.type[lastTapCell] && w.hp[lastTapCell] < w.orig.hp[lastTapCell]) cr.push({ cell: lastTapCell, stage: 1 - w.hp[lastTapCell] / w.orig.hp[lastTapCell] });
   renderer.setCracks(cr);
 
-  if (life.landed) { const l = life.landed; life.landed = null; ambientFx.chips(l.pos, l.up, '#ffd45a', 18, 2.4, 0.14); audio.ui('land'); haptic(20); }
+  // P1: a crew unit or companion lands: landing ring + dust puff, a soft thud, a light buzz.
+  for (const l of life.landings) {
+    life.landRing(l.cell, true);
+    if (l.crew) { ambientFx.chips(l.pos, l.up, '#e8dcc8', 10, 1.4, 0.12); audio.ui('landSoft'); haptic(8); }
+    else { ambientFx.chips(l.pos, l.up, '#ffd45a', 18, 2.4, 0.14); audio.ui('land'); haptic(20); }
+  }
+  life.landings.length = 0;
   renderer.setQuality(ambient ? 'mid' : settings.gfx);
   if (!renderPaused) { life.update(dt, { night: renderer.night }); renderer.frame(dt); }
   if (ambient) {
