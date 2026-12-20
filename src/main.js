@@ -309,6 +309,9 @@ function onTap(x, y, hold) {
   if (placing) {
     const spot = p.air;
     const r = placing.kind === 'crew' ? S.placeCrew(state, placing.id, spot) : placing.kind === 'pair' ? S.deployPair(state, spot) : S.deployCompanion(state, placing.id, spot);
+    // P2: ease toward the landing spot, hold while placements keep coming, then back. Not with
+    // reduce motion (ring only) and never in ambient mode.
+    if (r.ok && !ambient && !settings.reduceMotion) renderer.placeZoom(renderer.cellPos(spot));
     if (!r.ok) {
       if (r.reason === 'bad-spot') placeFail(p.cell, true);
       else {
@@ -388,7 +391,7 @@ function setAmbient(on) {
   ambient = on;
   renderer.ambientMode = on; // caps shadow redraws in ambient mode
   ui.setAmbient(on);
-  if (on) { placing = null; ui.setPlacing(null); renderer.saveView(); renderer.resetView({ level: false }); } // ambient turns on from the player's own orientation
+  if (on) { placing = null; ui.setPlacing(null); renderer.placeZoomEnd(0); renderer.saveView(); renderer.resetView({ level: false }); } // ambient turns on from the player's own orientation
   else renderer.restoreView(); // the player's zoom comes back after ambient mode
 }
 

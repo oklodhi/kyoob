@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.21](docs/releases/v0.6.21.md) | 2026-12-20 | Placing crew eases the camera toward your tap so you see them land, then back to your view. |
 | [v0.6.20](docs/releases/v0.6.20.md) | 2026-12-20 | Crew drop in with a landing ring, dust, sound and haptic; bad spots say 'Can't place here'. |
 | [v0.6.19](docs/releases/v0.6.19.md) | 2026-12-20 | A faint colored ring on the ground shows each companion's buff radius (cyan speed, orange power, violet shards). |
 | [v0.6.18](docs/releases/v0.6.18.md) | 2026-12-20 | Companion buffs reach crew within 8 blocks, crew gather and walk faster near companions; deploys free, unlocks ÷4. |

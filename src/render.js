@@ -521,7 +521,7 @@ export class Renderer {
   // - The planet keeps the orientation the player gives it. Nothing rolls it back by itself
   //   (owner request, round 7). Only the reset-view key levels it on purpose.
   // - The camera only moves out by itself when it would clip into terrain.
-  _userCam() { this._camAt = performance.now(); this._focus = null; }
+  _userCam() { this._camAt = this._userAt = performance.now(); this._focus = null; }
   _height() { return Math.max(0.05, (this.dist || this.fitDistance()) - GAME.planet / 2); }
   rotateBy(dx, dy, user = true) {
     if (user) {
@@ -607,7 +607,7 @@ export class Renderer {
     const far = this.fitDistance();
     // Never closer than the zoom limit, so the next wheel or pinch does not jump.
     const d1 = THREE.MathUtils.clamp(r + (this.vh || 800) / (2 * tv * px), Math.min(Math.max(r + 2.5, this.nearDistance()), far), far);
-    this._zoomGoal = 0;
+    this._zoomGoal = 0; this._place = null; // a focus (chest, notice) takes over the placing zoom
     this._focus = { q0: this.rot.clone(), q1, d0: this.dist || far, d1, p0: this.pan.clone(), p1: new THREE.Vector2(p1.x, p1.y), t0: performance.now(), dur: 800 };
     if (opts.instant) this._stepFocus(Infinity);
   }
@@ -642,13 +642,51 @@ export class Renderer {
   _stepFocus(t) {
     const f = this._focus;
     const k = Math.min(1, (t - f.t0) / f.dur), e = k * k * (3 - 2 * k);
-    this.rot.slerpQuaternions(f.q0, f.q1, e);
-    this.planet.quaternion.copy(this.rot);
+    if (!f.keepRot) { this.rot.slerpQuaternions(f.q0, f.q1, e); this.planet.quaternion.copy(this.rot); }
     this.dist = f.d0 + (f.d1 - f.d0) * e;
     this.pan.lerpVectors(f.p0, f.p1, e);
     this._camAt = performance.now(); // no auto-level fight while it moves
     this._placeCamera();
     if (k >= 1) this._focus = null;
+  }
+  // P2: placing zoom. A successful placement eases pan and zoom toward the landing point (the
+  // planet's rotation is the player's and is never touched), holds while placements keep coming
+  // (each one pushes the hold to `hold` ms after it), then eases back to the player's zoom and pan.
+  // Only zooms in when the view is farther than the placing zoom (px: pixels per block). Camera
+  // input by the player ends it: their camera wins and nothing eases back.
+  placeZoom(point, opts = {}) {
+    const now = performance.now(), hold = opts.hold ?? 2500;
+    let z = this._place;
+    if (z && this._userAt > z.at) z = this._place = null;
+    if (z && !z.back) { z.until = now + hold; return true; }
+    this.planet.updateMatrixWorld();
+    const p1 = point.clone().applyQuaternion(this.rot), r = p1.z;
+    if (r <= 0) return false; // far side: nothing to zoom to
+    const tv = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const far = this.fitDistance(), d0 = this.dist || far;
+    const d1 = THREE.MathUtils.clamp(r + (this.vh || 800) / (2 * tv * (opts.px || 30)), Math.min(Math.max(r + 2.5, this.nearDistance()), far), far);
+    if (!z && d0 <= d1 * 1.1) return false; // already close: keep the player's view
+    const view = z ? z.view : { dist: d0, pan: this.pan.clone() };
+    this._place = z = { view, at: now, until: now + hold, back: false };
+    this._zoomGoal = 0;
+    this._focus = { keepRot: true, d0, d1, p0: this.pan.clone(), p1: new THREE.Vector2(p1.x, p1.y), t0: now, dur: opts.dur || 800 };
+    return true;
+  }
+  // Ease back (dur ms), or jump back at once (0). Called by the hold timer, and by ambient mode.
+  placeZoomEnd(dur = 600) {
+    const z = this._place;
+    if (!z) return;
+    if (this._userAt > z.at) { this._place = null; return; }
+    z.back = true;
+    this._focus = { keepRot: true, d0: this.dist, d1: z.view.dist, p0: this.pan.clone(), p1: z.view.pan.clone(), t0: performance.now(), dur: Math.max(1, dur) };
+    if (!dur) this._stepFocus(Infinity);
+  }
+  _stepPlace(t) {
+    const z = this._place;
+    if (!z) return;
+    if (this._userAt > z.at) { this._place = null; return; }
+    if (!z.back && t >= z.until) this.placeZoomEnd();
+    else if (z.back && !this._focus) this._place = null;
   }
   // Keep and give back the player's zoom and pan (ambient mode uses its own view).
   saveView() { if (!this._saved) this._saved = { dist: this.dist, pan: this.pan.clone() }; }
@@ -664,6 +702,7 @@ export class Renderer {
     const t = performance.now(), dt = Math.min(0.25, (t - (this._camT || t)) / 1000);
     this._camT = t;
     if (this._focus) this._stepFocus(t);
+    this._stepPlace(t);
     if (this._zoomGoal) {
       let part = this._zoomGoal * Math.min(1, dt * 14);
       if (Math.abs(this._zoomGoal - part) < 1e-3) part = this._zoomGoal;
