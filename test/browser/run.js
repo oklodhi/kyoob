@@ -273,22 +273,47 @@ await t('offline: time away digs with the same rules, stops at the world end', a
   await K(page, () => { const k = window.__kyoob; k.ui.hideModal(); k.S.nextWorld(k.state); k.drain(); k.ui.hideModal(); });
 });
 await t('clouds: tap tap poof', async () => {
-  const r = await K(page, () => {
-    const k = window.__kyoob, amb = k.renderer.ambient; amb.update(0.01, k.renderer.night);
-    const c = amb.cloudPickables().map((p) => ({ p, sc: k.renderer.toScreen(k.renderer.toWorld(p.pos)) }))
-      .filter((o) => !o.sc.behind && o.sc.x > 20 && o.sc.x < innerWidth - 20 && o.sc.y > 120 && o.sc.y < innerHeight - 140)
-      .sort((a, b) => k.renderer.toWorld(b.p.pos).z - k.renderer.toWorld(a.p.pos).z)[0]; // the cloud nearest the camera
+  // Earlier tests leave the planet turned and dug, with crew, birds and doors about: the cloud
+  // nearest the camera can sit behind the planet's rim or a hill, fade out at a face edge, or have
+  // a bird or another cloud in front of it. Tap a fully shown cloud that the game's own tap rule
+  // (tapTarget) gives to that cloud at the tap point and all around it.
+  const at = () => K(page, () => {
+    const k = window.__kyoob, rd = k.renderer, amb = rd.ambient;
+    if (!k.__cloud) {
+      amb.update(0.01, rd.night);
+      const cam = rd.camera.getWorldPosition(rd.camera.position.clone());
+      k.__cloud = amb.cloudPickables().map((p) => ({ p, sc: rd.toScreen(rd.toWorld(p.pos)) }))
+        .filter((o) => !o.sc.behind && o.sc.x > 20 && o.sc.x < innerWidth - 20 && o.sc.y > 120 && o.sc.y < innerHeight - 140)
+        .filter((o) => o.p.cloud.mesh.material.opacity > 0.93) // fully shown: not fading out at a face edge
+        // No bird, companion or other target in front of it within 80 px: one could walk or fly onto the tap point.
+        .filter((o) => { const cd = rd.toWorld(o.p.pos).distanceTo(cam); return !k.life.pickables.some((q) => { const w = rd.toWorld(q.pos), sq = rd.toScreen(w); return !sq.behind && w.distanceTo(cam) < cd && Math.hypot(sq.x - o.sc.x, sq.y - o.sc.y) < 80; }); })
+        // Clear of the planet's rim and hills by a margin: the ground under and around it is well behind it.
+        .filter((o) => { const cd = rd.toWorld(o.p.pos).distanceTo(cam) - o.p.radius * 0.5; return Array.from({ length: 9 }, (_, i) => i ? [40 * Math.cos(i * Math.PI / 4), 40 * Math.sin(i * Math.PI / 4)] : [0, 0]).every(([dx, dy]) => { const g = rd.pick(o.sc.x + dx, o.sc.y + dy); return !g || g.cell < 0 || rd.toWorld(rd.cellPos(g.cell)).distanceTo(cam) > cd + 4; }); })
+        // The tap point and a ring 20 px around it (well inside the cloud) all go to this cloud.
+        .filter((o) => [[0, 0], ...Array.from({ length: 8 }, (_, i) => [20 * Math.cos(i * Math.PI / 4), 20 * Math.sin(i * Math.PI / 4)])]
+          .every(([dx, dy]) => { const h = k.tapTarget(o.sc.x + dx, o.sc.y + dy, false); return h && h.cloud === o.p.cloud; }))
+        .sort((a, b) => rd.toWorld(b.p.pos).z - rd.toWorld(a.p.pos).z).map((o) => o.p.cloud)[0] || null; // the nearest such cloud
+    }
+    const c = k.__cloud;
     if (!c) return null;
-    return { x: c.sc.x, y: c.sc.y, n: amb.cloudPickables().length };
+    const sc = rd.toScreen(rd.toWorld(c.mesh.position.clone())); // where it is now: the wind moves it
+    return { x: sc.x, y: sc.y };
   });
-  assert(r, 'a cloud is on screen');
+  await K(page, () => { window.__kyoob.__cloud = null; });
+  // None may qualify at this moment (birds pass, clouds drift and wrap): look again for up to 20 s.
+  let r = null;
+  for (let i = 0; i < 80 && !(r = await at()); i++) await page.waitForTimeout(250);
+  const seen = r ? '' : await K(page, () => { const k = window.__kyoob, rd = k.renderer, amb = rd.ambient, why = amb.cloudPickables().map((p) => { const sc = rd.toScreen(rd.toWorld(p.pos)); if (sc.behind || sc.x < 20 || sc.x > innerWidth - 20 || sc.y < 120 || sc.y > innerHeight - 140) return 'off'; const h = k.tapTarget(sc.x, sc.y, false); return h ? (h.cloud === p.cloud ? 'ring' : h.kind) : 'planet'; }); return `${why.length} visible of ${amb.clouds.length}: ${why.join(' ')}`; });
+  assert(r, `a tappable cloud is on screen (clouds: ${seen})`);
   const n0 = await K(page, () => window.__kyoob.state.persist.stats.cloudsPoofed || 0);
   await K(page, ([x, y]) => { window.__kyoob.onTap(x, y, false); }, [r.x, r.y]);
   await page.waitForTimeout(200);
-  await K(page, ([x, y]) => { window.__kyoob.onTap(x, y, false); }, [r.x, r.y]);
+  const r2 = await at();
+  await K(page, ([x, y]) => { window.__kyoob.onTap(x, y, false); }, [r2.x, r2.y]);
   const n1 = await K(page, () => window.__kyoob.state.persist.stats.cloudsPoofed || 0);
-  // On failure, say what the tap point hits now (diagnostic for the full-suite flake, task #34).
-  const hit = n1 === n0 + 1 ? null : await K(page, ([x, y]) => { const k = window.__kyoob, h = k.life.pickRay(k.renderer.ray(x, y).world); return h ? `${h.kind}${h.badge ? ' (badge)' : ''}${h.exact === false ? ' (enlarged)' : ''}` : 'nothing'; }, [r.x, r.y]);
+  // On failure, say what the tap point hits now.
+  const hit = n1 === n0 + 1 ? null : await K(page, ([x, y]) => { const k = window.__kyoob, h = k.tapTarget(x, y, false); return h ? `${h.kind}${h.cloud === k.__cloud ? ' (this cloud)' : ''}${h.badge ? ' (badge)' : ''}` : 'the planet / nothing'; }, [r2.x, r2.y]);
+  await K(page, () => { window.__kyoob.__cloud = null; });
   assert(n1 === n0 + 1, `poofs ${n0} -> ${n1}; the tap point now hits: ${hit}`);
 });
 await t('zoom: out to the planet and clouds, in to 2 blocks across the screen', async () => {

@@ -275,26 +275,32 @@ function drain() {
 
 // ---------- Input ----------
 let lastTapReal = -1e9;
+// What a tap at screen point (x, y) would take: a creature, chest, door or cloud (pickable), or
+// null when the tap goes to the planet. One rule for onTap and for the browser tests.
+function tapTarget(x, y, hold, p = renderer.pick(x, y)) {
+  const ray = renderer.ray(x, y).world;
+  const overPlanet = p && p.cell >= 0;
+  let hit = life.pickRay(ray, (c) =>
+    // A hold is for digging: only a guard can take it.
+    (!hold || c.kind === 'guard') &&
+    // Birds are background life: they only take a tap that misses the planet.
+    !(c.kind === 'bird' && overPlanet));
+  // A creature behind the planet cannot be tapped through it. Small targets (chest, door,
+  // figures) are tested along their OWN line of sight, not the finger's: the generous tap
+  // radius can put the finger on the rim of the pit a chest sits in, which used to hide it.
+  if (hit && p && p.cell >= 0) {
+    if (hit.kind === 'cloud') {
+      const blockD = renderer.toWorld(renderer.cellPos(p.cell)).distanceTo(ray.origin);
+      if (renderer.toWorld(hit.pos).distanceTo(ray.origin) - hit.radius * 0.5 > blockD + 0.8) hit = null; // measure to its near side
+    } else if (!hit.badge && !targetVisible(hit)) hit = null; // a chest badge draws over everything: always tappable
+  }
+  return hit;
+}
 function onTap(x, y, hold) {
   audio.unlock();
-  const ray = renderer.ray(x, y).world;
   const p = renderer.pick(x, y);
   if (!placing) {
-    const overPlanet = p && p.cell >= 0;
-    let hit = life.pickRay(ray, (c) =>
-      // A hold is for digging: only a guard can take it.
-      (!hold || c.kind === 'guard') &&
-      // Birds are background life: they only take a tap that misses the planet.
-      !(c.kind === 'bird' && overPlanet));
-    // A creature behind the planet cannot be tapped through it. Small targets (chest, door,
-    // figures) are tested along their OWN line of sight, not the finger's: the generous tap
-    // radius can put the finger on the rim of the pit a chest sits in, which used to hide it.
-    if (hit && p && p.cell >= 0) {
-      if (hit.kind === 'cloud') {
-        const blockD = renderer.toWorld(renderer.cellPos(p.cell)).distanceTo(ray.origin);
-        if (renderer.toWorld(hit.pos).distanceTo(ray.origin) - hit.radius * 0.5 > blockD + 0.8) hit = null; // measure to its near side
-      } else if (!hit.badge && !targetVisible(hit)) hit = null; // a chest badge draws over everything: always tappable
-    }
+    const hit = tapTarget(x, y, hold, p);
     if (hit) {
       if (hit.kind === 'chest') { const r = S.openChestAt(state, hit.idx); if (r.ok) haptic(20); }
       else if (hit.kind === 'door') { const r = S.knockDoor(state, hit.structure); if (r.ok) haptic(10); }
@@ -714,7 +720,7 @@ function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 // Hooks for the developer build and the browser tests.
 window.__kyoob = {
   get state() { return state; }, S, renderer, life, ui, audio, drain, saveState: () => saveState(state), startWorld,
-  setAmbient, onTap, KEY, saves,
+  setAmbient, onTap, tapTarget, KEY, saves,
   // Advance the game by sec seconds of time away, through the same path as a real return.
   async catchUp(sec) { window.__lastAway = null; catchUp(sec); while (catching) { stepCatchUp(50); await new Promise((ok) => setTimeout(ok, 0)); } return window.__lastAway || null; }, tabs, build: __BUILD__, get catching() { return catching; }, showFps(on) { if (on && !fpsEl) { fpsEl = document.createElement('div'); fpsEl.id = 'fps'; document.body.appendChild(fpsEl); } else if (!on && fpsEl) { fpsEl.remove(); fpsEl = null; } },
   setLastInput(v) { lastInput = v; },
