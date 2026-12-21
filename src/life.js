@@ -1,7 +1,7 @@
 // Kyoob: the living layer. Crew, companions, guards, birds, rare events.
 // Reads sim state. Changes sim state only through sim actions (discover).
 import * as THREE from 'three';
-import { ModelPool, CREW_LOOKS, PUCHU_LOOK, guardLook, speciesModel, speciesPalette, baseMatrix } from './models.js';
+import { ModelPool, CREW_LOOKS, PUCHU_LOOK, guardLook, speciesModel, speciesPalette, baseMatrix, resolveModel } from './models.js';
 import { cubeDist, CEIL_H } from './render.js';
 import { CREW, RARITY, VARIANTS, VARIANT_WEIGHTS, GAME, BUFFS } from './content.js';
 import { COMPANIONS, COMPANION_COLORS, VARIANT_TINTS, FAMILIES, MATERIALS } from './data.js';
@@ -33,6 +33,16 @@ const RING_ALPHA = 0.42, RING_AMBIENT = 0.35; // base alpha; ambient mode keeps 
 // LAND_DUR s: grows and fades; with reduce motion it stays still at full size, then goes.
 const SPLASH_DUR = 0.7;
 const LAND_DUR = 0.6, LAND_HALF = 0.75, LAND_W = 0.16, LAND_LIFT = 0.07, CREW_DROP = 3, CREW_DROP_T = 0.3;
+// Crew work look (A1, design-r7 item 2). pose.work eases to 1 while a unit hits (WORK_EASE per s);
+// pose.spin turns at SPIN_IDLE..SPIN_WORK rad/s with it (Minecrate drill). A model whose arms swing
+// in turn (models.js hands > 1, the Goalem) lands one fist per sim hit, left and right in turn, at
+// the unit's real sim hit rate (crew type × potions × companion buffs, read every RATE_EVERY s),
+// capped at SWING_MAX landings a second like every swing; each landing makes a dust puff. A model
+// with a workAt point (the drill) sprays sparks there every SPARK_EVERY s while it works. Effects go
+// to the ambient fx ring (capped there; none with reduce motion). FIST_SIDE: fist offset from center.
+const WORK_EASE = 6, SPIN_IDLE = 1.5, SPIN_WORK = 26, SPARK_EVERY = 0.25, FIST_SIDE = 0.2, TAU = Math.PI * 2;
+const SWING_MAX = 3, RATE_EVERY = 1;
+const _wp = new THREE.Vector3(), _wd = new THREE.Vector3();
 
 const RING_VS = `
 attribute vec3 aColor; attribute vec3 aUp; attribute float aEdge;
@@ -417,8 +427,9 @@ export class Life {
     const st = this.state, L = st.level, w = this.w;
     this.pickables.length = 0;
     this.pool.begin();
-    const pose = { t: this.time, walk: 0, swing: -1, seed: 0 };
+    const pose = { t: this.time, walk: 0, swing: -1, seed: 0, work: 0, spin: undefined };
     const up = V(), fw = V(), pos = V();
+    const still = typeof document !== 'undefined' && document.body.classList.contains('reduce-motion');
 
     // --- Crew ---
     const seen = new Set();
@@ -428,7 +439,8 @@ export class Life {
       const cellP = this.r.cellPos(u.pos);
       if (!vis) {
         const upv = this.upFor(u.pos);
-        vis = { cell: u.pos, from: this.feet(u.pos, upv), to: this.feet(u.pos, upv), t: 1, dur: 0.01, up: upv, seed: Math.random(), spawn: 0 };
+        vis = { cell: u.pos, from: this.feet(u.pos, upv), to: this.feet(u.pos, upv), t: 1, dur: 0.01, up: upv, seed: Math.random(), spawn: 0,
+          swing: -1, work: 0, spin: Math.random() * TAU, ph: Math.random(), land: 0, rate: 0, rateT: 0, rateCell: -1, fxT: 0 };
         // Just placed by the player: drops in from CREW_DROP cells up (P1).
         if (this._dropIn && this._dropIn.delete(u.id)) vis.drop = 0;
         this.units.set(u.id, vis);
@@ -459,13 +471,35 @@ export class Life {
       if (fw.lengthSq() < 1e-6) fw.set(up.y, up.z, up.x);
       const hitRate = CREW.types[u.type].hitsPerSec;
       pose.walk = k < 1 ? 1 : 0;
-      pose.swing = k >= 1 && u.target >= 0 ? (this.time * Math.min(3, hitRate) + vis.seed) % 1 : -1;
+      pose.swing = k >= 1 && u.target >= 0 ? (this.time * Math.min(SWING_MAX, hitRate) + vis.seed) % 1 : -1;
       pose.seed = vis.seed;
       const look = u.type === 0 && u.gender === 'f' ? PUCHU_LOOK : CREW_LOOKS[u.type];
+      const model = resolveModel(look.arch);
+      vis.land = 0;
+      if (model.hands > 1 && pose.swing >= 0) {
+        // Arms in turn: the swing phase runs at (hits a second) / hands, so one fist lands per sim
+        // hit: the right one (phase 0) as the phase passes 0.5, the left (phase 0.5) as it wraps.
+        if ((vis.rateT -= dt) <= 0 || vis.rateCell !== u.pos) {
+          vis.rate = hitRate * GAME.crewHitsPerSec * S.effects(st, u).crewRate; // as sim stepCrew
+          vis.rateT = RATE_EVERY; vis.rateCell = u.pos;
+        }
+        const prev = vis.ph;
+        vis.ph = (prev + dt * Math.min(SWING_MAX, vis.rate) / model.hands) % 1;
+        vis.land = vis.ph < prev ? -1 : prev < 0.5 && vis.ph >= 0.5 ? 1 : 0; // -1 left, 1 right
+        pose.swing = vis.ph;
+      }
       const sc = this._habit(u, vis, k, dt, pos, up, fw, pose, look);
+      const working = pose.swing >= 0; // after habits: a habit pauses the work
+      vis.work += ((working ? 1 : 0) - vis.work) * Math.min(1, dt * WORK_EASE);
+      vis.spin = (vis.spin + dt * (SPIN_IDLE + (SPIN_WORK - SPIN_IDLE) * vis.work)) % TAU;
+      vis.swing = pose.swing;
+      pose.work = vis.work; pose.spin = vis.spin;
       baseMatrix(tmpM, pos, up, fw);
-      this.pool.push(look.arch, tmpM, look, pose, (0.6 + 0.4 * easeOut(vis.spawn)) * sc);
+      const scale = (0.6 + 0.4 * easeOut(vis.spawn)) * sc;
+      if (working) this._workFx(u, vis, model, pos, up, tmpM, scale, dt, still);
+      this.pool.push(model, tmpM, look, pose, scale);
     }
+    pose.work = 0; pose.spin = undefined; // the figures below do not work
     for (const id of this.units.keys()) if (!seen.has(id)) this.units.delete(id);
 
     // --- Pair at home ---
@@ -701,6 +735,37 @@ export class Life {
     this.ringMesh.geometry.dispose();
     this.ringMesh.geometry = geo;
     this.ringMesh.visible = src.length > 0;
+  }
+
+  // Work effects of one hitting unit (A1). Arms in turn (vis.land set by the crew loop): a dust puff
+  // on the target's face toward the unit, on the landing fist's side. A workAt point (drill tip): a
+  // spark spray every SPARK_EVERY s once it has spun up. m: resolved model; base: the unit's base
+  // matrix (column 0 = its right); scale: its draw scale. Nothing allocated; nothing with reduce motion.
+  _workFx(u, vis, m, pos, up, base, scale, dt, still) {
+    const A = this.r.ambient;
+    if (!A || still || u.target < 0) return;
+    if (vis.land) {
+      this._faceToward(u.target, pos);
+      const e = base.elements, side = vis.land * FIST_SIDE;
+      _wp.x += e[0] * side; _wp.y += e[1] * side; _wp.z += e[2] * side;
+      A.workFx('dust', _wp, up, MATERIALS[this.w.type[u.target]]?.name);
+    }
+    if (m.workAt) {
+      vis.fxT += dt;
+      if (vis.fxT < SPARK_EVERY) return;
+      vis.fxT %= SPARK_EVERY;
+      if (vis.work < 0.5) return;
+      _wp.fromArray(m.workAt).multiplyScalar(m.scale * scale).applyMatrix4(base);
+      A.workFx('spark', _wp, up);
+    }
+  }
+  // _wp = the face of block cell toward point p (planet space).
+  _faceToward(cell, p) {
+    this.r.cellPos(cell, _wp);
+    _wd.copy(p).sub(_wp);
+    const d = _wd.length();
+    if (d > 1e-6) _wp.addScaledVector(_wd, 0.5 / d);
+    return _wp;
   }
 
   // Crew habits (world-end rewards): a unit whose type has unlocked habits plays one now and

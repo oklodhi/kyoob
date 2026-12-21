@@ -11,12 +11,13 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
-// Part: { name, size [w,h,d], pos [x,y,z] (center), color, anim, pivot, rot [x,y,z] (static), round }
+// Part: { name, size [w,h,d], pos [x,y,z] (center), color, anim, pivot, rot [x,y,z] (static), round,
+//         phase (0..1, 'swing' only: this part runs that much later in the swing and walk cycle) }
 // Color: a palette slot or a hex. Slots: p primary, s secondary, k dark (eyes, never tinted),
 // w white, t tool head, h handle, hair, bow, glow (unlit, drawn in its own color).
 // A hex that starts with '!' is unlit too (a glowing part with a fixed color).
 // Model space: +y up, +z forward, feet at y = 0. One block = 1 unit.
-const P = (name, size, pos, color, anim = null, pivot = null, o = {}) => ({ name, size, pos, color, anim, pivot: pivot || pos, rot: o.rot || null, round: o.round ?? 0.28 });
+const P = (name, size, pos, color, anim = null, pivot = null, o = {}) => ({ name, size, pos, color, anim, pivot: pivot || pos, rot: o.rot || null, round: o.round ?? 0.28, phase: o.phase || 0 });
 // A mirrored pair: the left part at -x, the right at +x. anim may be [left, right].
 const PAIR = (name, size, [x, y, z], color, anim = null, pivot = null, o = {}) => {
   const [aL, aR] = Array.isArray(anim) ? anim : [anim, anim];
@@ -751,14 +752,16 @@ const FIGURES = {
     P('vine', [0.58, 0.06, 0.32], [0, 0.52, 0], '#5cb85a', 'body'),
     P('vine2', [0.06, 0.16, 0.32], [-0.16, 0.42, 0], '#5cb85a', 'body'),
     P('flower', [0.07, 0.07, 0.03], [-0.16, 0.56, 0.165], '#ff4a4a', 'body'),
-    P('armL', [0.14, 0.52, 0.14], [-0.35, 0.4, 0], 'p', 'armL', [-0.35, 0.62, 0]),
+    // No tool: both fists smash down in turn (the left arm half a swing behind the right).
+    P('armL', [0.14, 0.52, 0.14], [-0.35, 0.4, 0], 'p', 'swing', [-0.35, 0.62, 0], { phase: 0.5 }),
     P('armR', [0.14, 0.52, 0.14], [0.35, 0.4, 0], 'p', 'swing', [0.35, 0.62, 0]),
     P('head', [0.3, 0.28, 0.26], [0, 0.8, 0.02], 'p', 'head', [0, 0.66, 0]),
     P('brow', [0.3, 0.05, 0.04], [0, 0.88, 0.15], 's', 'head', [0, 0.66, 0]),
     P('nose', [0.06, 0.12, 0.06], [0, 0.76, 0.17], 's', 'head', [0, 0.66, 0]),
     ...eyesFront({ pos: [0, 0.8, 0.02], size: [0.3, 0.28, 0.26] }, { pivot: [0, 0.66, 0], y: 0.12, gap: 0.08, s: 0.05, tall: 1 }),
   ] },
-  cart: { scale: 1.25, parts: [
+  // workAt: where its work effects start (model units, before scale): the drill tip.
+  cart: { scale: 1.25, workAt: [0, 0.25, 0.49], parts: [
     ...PAIR('wheelF', [0.08, 0.16, 0.16], [0.24, 0.08, 0.16], 'k', 'wheel'), ...PAIR('wheelB', [0.08, 0.16, 0.16], [0.24, 0.08, -0.16], 'k', 'wheel'),
     ...PAIR('hubF', [0.02, 0.06, 0.06], [0.285, 0.08, 0.16], 's', 'wheel'), ...PAIR('hubB', [0.02, 0.06, 0.06], [0.285, 0.08, -0.16], 's', 'wheel'),
     P('body', [0.44, 0.24, 0.5], [0, 0.25, 0], 'p', 'body'),
@@ -766,9 +769,10 @@ const FIGURES = {
     P('load', [0.38, 0.06, 0.44], [0, 0.4, 0], '#8a6440', 'body'),
     P('ore', [0.1, 0.08, 0.1], [-0.08, 0.45, -0.06], '#6ff0e6', 'body'),
     P('ore2', [0.09, 0.07, 0.09], [0.1, 0.45, 0.08], '#f5cf4a', 'body'),
-    P('drillA', [0.22, 0.22, 0.08], [0, 0.25, 0.29], 't', 'drill', [0, 0.25, 0.25]),
-    P('drillB', [0.15, 0.15, 0.09], [0, 0.25, 0.37], 't', 'drill', [0, 0.25, 0.25]),
-    P('drillC', [0.08, 0.08, 0.09], [0, 0.25, 0.44], 'tip', 'drill', [0, 0.25, 0.25]),
+    // Spins fast only while working, slowly at rest (pose.spin, see animAngle).
+    P('drillA', [0.22, 0.22, 0.08], [0, 0.25, 0.29], 't', 'drillWork', [0, 0.25, 0.25]),
+    P('drillB', [0.15, 0.15, 0.09], [0, 0.25, 0.37], 't', 'drillWork', [0, 0.25, 0.25]),
+    P('drillC', [0.08, 0.08, 0.09], [0, 0.25, 0.44], 'tip', 'drillWork', [0, 0.25, 0.25]),
     P('lamp', [0.1, 0.08, 0.04], [0.14, 0.39, 0.3], '!#fff2a8', 'body'),
   ] },
   tnt: { scale: 1.2, parts: [
@@ -934,20 +938,28 @@ const tmpM = new THREE.Matrix4(), tmpA = new THREE.Matrix4(), tmpB = new THREE.M
 const tmpV = new THREE.Vector3(), tmpS = new THREE.Vector3(), tmpE = new THREE.Euler();
 const tmpColor = new THREE.Color();
 
-// Joint angles for one part. pose: { t, walk (0..1), swing (0..1 phase), seed }
-function animAngle(anim, pose) {
+// Joint angles for one part. pose: { t, walk (0..1), swing (0..1 phase, -1 = not hitting), seed,
+//   work (0..1, optional): how hard the figure works now, eased by the caller (0 at rest),
+//   spin (radians, optional): a work-driven rotation the caller integrates over time from work, so
+//   the speed can change without a jump. Parts with 'drillWork' use it; without it they spin as 'drill'. }
+// A static pose (icons: swing -1, walk 0, no work) is the rest pose for every part.
+function animAngle(anim, pose, part) {
   const t = pose.t + pose.seed * 7.3;
   const w = pose.walk || 0;
   switch (anim) {
     case 'legL': return [Math.sin(t * 9) * 0.6 * w, 0, 0];
     case 'legR': return [-Math.sin(t * 9) * 0.6 * w, 0, 0];
     case 'armL': return [-Math.sin(t * 9) * 0.5 * w, 0, 0];
-    case 'swing': return pose.swing >= 0 ? [-2.2 + Math.abs(Math.sin(pose.swing * Math.PI)) * 2.0, 0, 0] : [Math.sin(t * 9) * 0.5 * w, 0, 0];
+    case 'swing': {
+      const ph = part.phase || 0; // 0.5: the other arm of a pair, so the two hit in turn and swing apart in a walk
+      return pose.swing >= 0 ? [-2.2 + Math.abs(Math.sin((pose.swing + ph) * Math.PI)) * 2.0, 0, 0] : [Math.sin(t * 9 + ph * 2 * Math.PI) * 0.5 * w, 0, 0];
+    }
     case 'head': return [Math.sin(t * 0.9) * 0.08, Math.sin(t * 0.6) * 0.25, 0];
     case 'tail': return [0, Math.sin(t * 5) * 0.5, 0];
     case 'wingL': return [0, 0, Math.sin(t * 8) * 0.7];
     case 'wingR': return [0, 0, -Math.sin(t * 8) * 0.7];
     case 'drill': return [0, 0, t * 18];
+    case 'drillWork': return [0, 0, pose.spin !== undefined ? pose.spin : t * 18];
     case 'wheel': return [t * 4 * w, 0, 0];
     case 'spin': return [0, t * 0.8, 0];
     case 'orbit': return [t * 1.5, t * 1.1, 0];
@@ -989,7 +1001,10 @@ export function resolveModel(name) {
   if (r) return r;
   const m = ARCHETYPES[name];
   if (!m) throw new Error(`unknown model ${name}`);
-  r = { name, scale: m.scale, float: !!m.float, iconYaw: m.iconYaw || 0, parts: m.parts.map((p) => {
+  // hands: how many arms swing in turn (distinct 'swing' phases): 2 for the Goalem's fists, so each
+  // one lands once per two hits. 0 for a model that does not swing.
+  const hands = new Set(m.parts.filter((p) => p.anim === 'swing').map((p) => p.phase || 0)).size;
+  r = { name, scale: m.scale, float: !!m.float, iconYaw: m.iconYaw || 0, workAt: m.workAt || null, hands, parts: m.parts.map((p) => {
     const mat = new THREE.Matrix4().makeTranslation(p.pos[0], p.pos[1], p.pos[2]);
     if (p.rot) mat.multiply(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(p.rot[0], p.rot[1], p.rot[2])));
     const fixed = p.color.startsWith('#') || p.color.startsWith('!');
@@ -1059,7 +1074,7 @@ export class ModelPool {
       const g = part.glow ? 1 : 0;
       const k = this.n[g]++, mesh = this.meshes[g];
       if (k >= this.cap[g]) continue; // grows at end(): drawn from the next frame on
-      const ang = part.anim ? animAngle(part.anim, pose) : null;
+      const ang = part.anim ? animAngle(part.anim, pose, part) : null;
       const off = (part.anim ? animOffset(part.anim, pose) : 0) + hop;
       tmpM.copy(part.mat);
       if (off) tmpM.elements[13] += off;

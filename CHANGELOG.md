@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.28](docs/releases/v0.6.28.md) | 2026-12-20 | Iron Goalems now smash blocks with their fists, and Minecrate Drills spin their drill while they work. |
 | [v0.6.27](docs/releases/v0.6.27.md) | 2026-12-20 | Leaves, glass and snow now break with their own effect. |
 | [v0.6.26](docs/releases/v0.6.26.md) | 2026-12-20 | Block prices grow a little more slowly, so the crew waits less for blocks. |
 | [v0.6.25](docs/releases/v0.6.25.md) | 2026-12-20 | Sand and gravel now fall when you dig out the block under them. |

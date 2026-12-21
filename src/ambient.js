@@ -22,7 +22,19 @@ export const SOFT_FX = {
   glass: { id: 2, n: 14, speed: 3.4, grav: 9.8, drag: 0.2, life: [0.45, 0.75], size: [0.06, 0.1], flutter: 0, grow: 0, alpha: 0.95, glow: 1.35 },
   snow: { id: 3, n: 10, speed: 0.9, grav: 0.25, drag: 2.6, life: [0.8, 1.15], size: [0.18, 0.26], flutter: 0.25, grow: 0.9, alpha: 0.85 },
 };
-const FX_BY_ID = [null, SOFT_FX.leaves, SOFT_FX.glass, SOFT_FX.snow];
+// A1 crew work effects (design-r7 item 2), in the same fx ring: a dust puff for each Goalem fist
+// hit, sparks from a working Minecrate Drill. Own per-second cap (shared by all crew), skipped off
+// screen; the caller skips them with reduce motion. A2-A4 add their kinds here (ids 6+).
+// L4 soft bursts come first: a work effect only takes free slots (never a live one), and none starts
+// while WORK_FX_MAX_LIVE or more of the ring is in use.
+const WORK_FX_PER_SEC = 16;                 // more puffs/sprays than this in a second: the rest show nothing
+const WORK_FX_MAX_LIVE = 0.5;               // share of the fx ring in use above which work effects skip
+export const WORK_FX = {
+  dust: { id: 4, n: 5, speed: 0.9, grav: 0.5, drag: 2.4, life: [0.45, 0.7], size: [0.12, 0.18], flutter: 0, grow: 1.1, alpha: 0.8 },
+  spark: { id: 5, n: 4, speed: 2.6, grav: 5.5, drag: 0.6, life: [0.22, 0.38], size: [0.07, 0.11], flutter: 0, grow: 0, alpha: 1, glow: 1.6 },
+};
+const SPARK_COLORS = ['#ffd27a', '#fff2c0', '#ff9a3a'];
+const FX_BY_ID = [null, SOFT_FX.leaves, SOFT_FX.glass, SOFT_FX.snow, WORK_FX.dust, WORK_FX.spark];
 export const softFxOf = (matName) => SOFT_FX[matName] || null;
 
 // Face frame in planet space: normal n, tangents t1 and t2 (match world.js FACES order).
@@ -381,6 +393,9 @@ export class Ambient {
     this.fxHead = 0; this.fxLive = 0; this.fxDirty = false;
     this.fxWin = 0; this.fxWinN = 0;              // bursts started in the current 1 s window
     this.softFx = { leaves: 0, glass: 0, snow: 0, skipped: 0 }; // counters for the tests
+    this.workWin = 0; this.workWinN = 0;          // crew work effects started in the current 1 s window
+    this.workHead = 0;                            // where work effects look for free slots
+    this.workCount = { dust: 0, spark: 0, skipped: 0, full: 0 }; // counters for the tests (full: skipped for a busy ring)
   }
 
   // A burst for a broken soft block. p: block center (planet space; its largest axis gives the
@@ -392,25 +407,42 @@ export class Ambient {
     if (this.time - this.fxWin >= 1) { this.fxWin = this.time; this.fxWinN = 0; }
     if (this.fxWinN >= FX_BURSTS_PER_SEC || !this._onScreen(p)) { this.softFx.skipped++; return false; }
     this.fxWinN++;
-    const F = this.fx, n = this.r.quality === 'low' ? L.n >> 1 : L.n;
-    const col = MAT_COLORS[matName] || ['#ffffff'];
-    // A tangent to the face: up is an axis unit, so swap two components.
+    const n = this.r.quality === 'low' ? L.n >> 1 : L.n;
+    // The face's up: an axis unit along the largest axis of p.
     const ax = Math.abs(p.x), ay = Math.abs(p.y), az = Math.abs(p.z);
     const ux = ax >= ay && ax >= az ? Math.sign(p.x) || 1 : 0, uy = !ux && ay >= az ? Math.sign(p.y) || 1 : 0, uz = !ux && !uy ? Math.sign(p.z) || 1 : 0;
+    // Start inside the top half of the block.
+    this._spawnFx(L, n, p.x + ux * 0.3, p.y + uy * 0.3, p.z + uz * 0.3, ux, uy, uz, 0.3, MAT_COLORS[matName] || WHITE);
+    this.softFx[matName]++;
+    return true;
+  }
+
+  // n points of look L from (x, y, z): random directions within r, flying out biased along the axis
+  // unit up (ux, uy, uz), which is also the direction gravity pulls against. col: hex list; 70% take
+  // the first color. Slots: the next ring slots (the oldest are overwritten when full), or with
+  // freeOnly only free slots, searched from workHead (fewer points if the ring has no more). No allocation.
+  _spawnFx(L, n, x, y, z, ux, uy, uz, r, col, freeOnly = false) {
+    const F = this.fx;
+    // A tangent to the face: up is an axis unit, so swap two components.
     const tx = Math.abs(ux) > 0.5 ? 0 : 1, ty = Math.abs(ux) > 0.5 ? 1 : 0, tz = 0;
     for (let k = 0; k < n; k++) {
-      const i = this.fxHead; this.fxHead = (i + 1) % FX_N;
+      let i;
+      if (freeOnly) {
+        let h = this.workHead, m = 0;
+        while (F.kind[h] && m++ < FX_N) h = (h + 1) % FX_N;
+        if (F.kind[h]) break;
+        i = h; this.workHead = (h + 1) % FX_N;
+      } else { i = this.fxHead; this.fxHead = (i + 1) % FX_N; }
       if (!F.kind[i]) this.fxLive++;
       F.kind[i] = L.id; F.t[i] = 0;
       F.life[i] = L.life[0] + Math.random() * (L.life[1] - L.life[0]);
       F.size[i] = L.size[0] + Math.random() * (L.size[1] - L.size[0]);
       F.seed[i] = Math.random() * 10;
-      // Start inside the top half of the block, fly out in a random direction biased up the face.
       let dx = Math.random() * 2 - 1, dy = Math.random() * 2 - 1, dz = Math.random() * 2 - 1;
       const dl = Math.hypot(dx, dy, dz) || 1; dx /= dl; dy /= dl; dz /= dl;
       const sp = L.speed * (0.5 + Math.random() * 0.5);
       const j = i * 3;
-      F.p[j] = p.x + dx * 0.3 + ux * 0.3; F.p[j + 1] = p.y + dy * 0.3 + uy * 0.3; F.p[j + 2] = p.z + dz * 0.3 + uz * 0.3;
+      F.p[j] = x + dx * r; F.p[j + 1] = y + dy * r; F.p[j + 2] = z + dz * r;
       F.v[j] = dx * sp + ux * sp * 0.8; F.v[j + 1] = dy * sp + uy * sp * 0.8; F.v[j + 2] = dz * sp + uz * sp * 0.8;
       F.up[j] = ux; F.up[j + 1] = uy; F.up[j + 2] = uz;
       F.tan[j] = tx; F.tan[j + 1] = ty; F.tan[j + 2] = tz;
@@ -418,8 +450,28 @@ export class Ambient {
       const g = (L.glow || 1) * (0.92 + Math.random() * 0.16);
       F.c[j] = _fxC.r * g; F.c[j + 1] = _fxC.g * g; F.c[j + 2] = _fxC.b * g;
     }
-    this.softFx[matName]++;
     this.fxDirty = true;
+  }
+
+  // A1: one crew work effect at p (planet space: the hit face of the target block). kind: 'dust'
+  // (Goalem fist hit, colored like the block matName) or 'spark' (drill). up: the unit's up (any
+  // vector; its largest axis is used). Returns true if it started. Skips: the per-second cap, p off
+  // screen / behind the camera, or a busy ring (L4 bursts keep their slots). The caller skips it with
+  // reduce motion.
+  workFx(kind, p, up, matName) {
+    const L = WORK_FX[kind];
+    if (!L) return false;
+    if (this.time - this.workWin >= 1) { this.workWin = this.time; this.workWinN = 0; }
+    if (this.workWinN >= WORK_FX_PER_SEC || !this._onScreen(p)) { this.workCount.skipped++; return false; }
+    const n = this.r.quality === 'low' ? Math.max(2, L.n >> 1) : L.n;
+    if (this.fxLive + n > FX_N * WORK_FX_MAX_LIVE) { this.workCount.skipped++; this.workCount.full++; return false; }
+    this.workWinN++;
+    const ax = Math.abs(up.x), ay = Math.abs(up.y), az = Math.abs(up.z);
+    const ux = ax >= ay && ax >= az ? Math.sign(up.x) || 1 : 0, uy = !ux && ay >= az ? Math.sign(up.y) || 1 : 0, uz = !ux && !uy ? Math.sign(up.z) || 1 : 0;
+    // Dust: mostly light dust (reads on any block), some in the block's own color.
+    if (kind === 'dust') DUST_COLORS[1] = (MAT_COLORS[matName] || DUST_COLORS)[0];
+    this._spawnFx(L, n, p.x, p.y, p.z, ux, uy, uz, 0.12, kind === 'spark' ? SPARK_COLORS : DUST_COLORS, true);
+    this.workCount[kind]++;
     return true;
   }
 
@@ -550,4 +602,5 @@ export class Ambient {
   }
 }
 const _fxC = new THREE.Color(), _fxV = new THREE.Vector3();
+const WHITE = ['#ffffff'], DUST_COLORS = ['#e8dcc8', '#e8dcc8']; // [1]: the hit block's color, set per puff
 const _up = new THREE.Vector3(0, 1, 0), _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _e = new THREE.Euler();
