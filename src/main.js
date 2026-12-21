@@ -3,7 +3,7 @@ import * as S from './sim.js';
 import * as THREE from 'three';
 import { Renderer } from './render.js';
 import { Life } from './life.js';
-import { Ambient, FRAMES } from './ambient.js';
+import { Ambient, FRAMES, softFxOf } from './ambient.js';
 import { IconStudio } from './icons3d.js';
 import { Audio } from './audio.js';
 import { UI, fmt } from './ui.js';
@@ -170,21 +170,37 @@ function updateSky(force) {
   document.body.classList.toggle('night', n || state._w.family >= 5);
 }
 
+// L4: a soft block broke. Points only (the ambient fx ring, capped); none with reduce motion, like
+// the other action particles. Returns true if a burst started; the player's tap shows its usual box
+// chips when it did not (reduce motion, rate cap, off screen). Glass adds a quiet clink on the
+// player's own break or when its shards show, so off-screen crew work stays silent.
+const _softP = new THREE.Vector3();
+let softShownCell = -1; // the last cell whose break started a burst (read by onTap after drain)
+function softBreak(ev) {
+  const shown = !settings.reduceMotion && ambientFx.softBurst(renderer.cellPos(ev.cell, _softP), ev.mat);
+  if (shown) softShownCell = ev.cell;
+  if (ev.mat === 'glass' && (shown || ev.source === 'player')) audio.ui('clink');
+  return shown;
+}
+
 // ---------- Events from the sim ----------
 const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deployPair', 'chest', 'chestFound', 'rare', 'tool', 'levelUp', 'special', 'blockFound', 'discover']);
 function drain() {
   const evs = state.events.splice(0);
   if (evs.some((e) => SAVE_ON.has(e.kind))) requestSave();
-  let puffs = 0;
+  let puffs = 0, softN = 0;
   for (const ev of evs) {
     life.onEvent(ev);
     switch (ev.kind) {
-      case 'break':
+      case 'break': {
         renderer.markCell(ev.cell);
+        const soft = softFxOf(ev.mat); // L4: leaves, glass and snow break with their own look
         if (ev.source === 'player') audio.hit(ev.mat, { brk: true });
-        else if (ev.source === 'crew') { audio.hit(ev.mat, { brk: true, crew: true }); if (Math.random() < 0.5) ambientFx.blockChips(ev.cell, life.upFor(ev.cell), ev.mat, false); }
+        else if (ev.source === 'crew') { audio.hit(ev.mat, { brk: true, crew: true }); if (!soft && Math.random() < 0.5) ambientFx.blockChips(ev.cell, life.upFor(ev.cell), ev.mat, false); }
+        if (soft && softN < 4 && softBreak(ev)) softN++; // a crumbling canopy: at most 4 bursts per drain
         ui.blocksThisWorld = state.level.blocks || 0;
         break;
+      }
       case 'splash': {
         // L1: a ripple ring on the liquid's surface, a few droplets (≤ 20 points) and a splash sound.
         const up = life.upFor(ev.cell), col = (MAT_COLORS[ev.mat] || ['#5ab0ff'])[0];
@@ -360,9 +376,18 @@ function onTap(x, y, hold) {
     flyFrom(p.cell, Math.max(1, Math.min(6, Math.round(r.dealt || GAME.playerHitsPerTap))), false);
     // Cue: chips fly from the face that was hit. The break sound comes with the break event.
     const n = p.air >= 0 ? renderer.cellPos(p.air).sub(renderer.cellPos(p.cell)).normalize() : life.upFor(p.cell);
-    ambientFx.blockChips(p.cell, n, matName, r.broke);
+    // A soft break (L4) gets its burst from the break event in drain; box chips only if none started.
+    const soft = r.broke && softFxOf(matName);
+    if (!soft) ambientFx.blockChips(p.cell, n, matName, r.broke);
     if (!r.broke) audio.hit(matName, {});
     haptic(r.broke ? 16 : 8);
+    if (soft) {
+      softShownCell = -1;
+      drain();
+      if (softShownCell !== p.cell) ambientFx.blockChips(p.cell, n, matName, true);
+      softShownCell = -1;
+      return;
+    }
   }
   drain();
 }
@@ -729,7 +754,7 @@ function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 // Hooks for the developer build and the browser tests.
 window.__kyoob = {
   get state() { return state; }, S, renderer, life, ui, audio, drain, saveState: () => saveState(state), startWorld,
-  setAmbient, onTap, tapTarget, KEY, saves,
+  setAmbient, onTap, tapTarget, KEY, saves, MATERIALS,
   // Advance the game by sec seconds of time away, through the same path as a real return.
   async catchUp(sec) { window.__lastAway = null; catchUp(sec); while (catching) { stepCatchUp(50); await new Promise((ok) => setTimeout(ok, 0)); } return window.__lastAway || null; }, tabs, build: __BUILD__, get catching() { return catching; }, showFps(on) { if (on && !fpsEl) { fpsEl = document.createElement('div'); fpsEl.id = 'fps'; document.body.appendChild(fpsEl); } else if (!on && fpsEl) { fpsEl.remove(); fpsEl = null; } },
   setLastInput(v) { lastInput = v; },

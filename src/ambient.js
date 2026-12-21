@@ -10,6 +10,20 @@ const HALF = GAME.planet / 2;
 export const CEIL_H = GAME.margin + 3;      // highest point for clouds, weather and flyers
 const PER_FACE_WEATHER = 150;
 const PER_FACE_LIFE = 36;                   // small life per face: kept low on purpose
+// L4 soft-block effects: a fixed ring of point slots at the end of the one Points buffer. A burst
+// takes the next slots and overwrites the oldest when full, so many breaks at once never cost more
+// than FX_N points and nothing is allocated per break or per frame.
+const FX_N = 144;
+const FX_BURSTS_PER_SEC = 12;               // more breaks than this in a second: the rest show no burst
+// Which materials break with their own look. Visual only: keyed by material name (data.js MATERIALS),
+// never by block id. n: points per burst (≤ 20, design-r7 item 4 budget); low quality halves it.
+export const SOFT_FX = {
+  leaves: { id: 1, n: 12, speed: 1.3, grav: 1.4, drag: 1.6, life: [1.3, 2.0], size: [0.11, 0.17], flutter: 1.1, grow: 0, alpha: 1 },
+  glass: { id: 2, n: 14, speed: 3.4, grav: 9.8, drag: 0.2, life: [0.45, 0.75], size: [0.06, 0.1], flutter: 0, grow: 0, alpha: 0.95, glow: 1.35 },
+  snow: { id: 3, n: 10, speed: 0.9, grav: 0.25, drag: 2.6, life: [0.8, 1.15], size: [0.18, 0.26], flutter: 0.25, grow: 0.9, alpha: 0.85 },
+};
+const FX_BY_ID = [null, SOFT_FX.leaves, SOFT_FX.glass, SOFT_FX.snow];
+export const softFxOf = (matName) => SOFT_FX[matName] || null;
 
 // Face frame in planet space: normal n, tangents t1 and t2 (match world.js FACES order).
 export const FRAMES = FACES.map((F) => {
@@ -58,7 +72,8 @@ export class Ambient {
     renderer.planet.add(this.group);
     this.time = 0;
     // Points: weather + life in one draw call.
-    this.N = PER_FACE_WEATHER * 6 + PER_FACE_LIFE * 6;
+    this.FX0 = PER_FACE_WEATHER * 6 + PER_FACE_LIFE * 6; // first soft-block fx slot
+    this.N = this.FX0 + FX_N;
     const geo = new THREE.BufferGeometry();
     this.pos = new Float32Array(this.N * 3);
     this.size = new Float32Array(this.N);
@@ -77,6 +92,7 @@ export class Ambient {
     this.faceTimer = Array.from({ length: 6 }, (_, f) => 5 + f * 40); // staggered so faces change at different times
     this.night = false;
     this._setupDebris();
+    this._setupSoftFx();
     this.clouds = [];
     // Face vibe (0.1..1): main sets vibeSource; read once a second, never per particle.
     this.vibeSource = null;
@@ -89,6 +105,7 @@ export class Ambient {
   setWorld(w) {
     this.w = w;
     this.fam = w.family;
+    this.clearSoftFx(); // a new world: no bursts from the old one
     for (const p of this.wp) { this._discSpot(p); p.h = Math.random() * CEIL_H; }
     for (let f = 0; f < 6; f++) this.rollFace(f);
     this._vibeT = 0; this._readVibe();
@@ -354,6 +371,96 @@ export class Ambient {
     if (this.debris.instanceColor) this.debris.instanceColor.needsUpdate = true;
   }
 
+  // ---------- L4 soft-block bursts (points only) ----------
+  _setupSoftFx() {
+    const n = FX_N;
+    this.fx = {
+      kind: new Uint8Array(n), t: new Float32Array(n), life: new Float32Array(n), size: new Float32Array(n), seed: new Float32Array(n),
+      p: new Float32Array(n * 3), v: new Float32Array(n * 3), up: new Float32Array(n * 3), tan: new Float32Array(n * 3), c: new Float32Array(n * 3),
+    };
+    this.fxHead = 0; this.fxLive = 0; this.fxDirty = false;
+    this.fxWin = 0; this.fxWinN = 0;              // bursts started in the current 1 s window
+    this.softFx = { leaves: 0, glass: 0, snow: 0, skipped: 0 }; // counters for the tests
+  }
+
+  // A burst for a broken soft block. p: block center (planet space; its largest axis gives the
+  // face's up, as life.upFor does), matName: material name. Returns true if a burst started. Skips: not a soft material, the rate
+  // cap, or the block is off screen / behind the camera (no work for what nobody sees).
+  softBurst(p, matName) {
+    const L = SOFT_FX[matName];
+    if (!L) return false;
+    if (this.time - this.fxWin >= 1) { this.fxWin = this.time; this.fxWinN = 0; }
+    if (this.fxWinN >= FX_BURSTS_PER_SEC || !this._onScreen(p)) { this.softFx.skipped++; return false; }
+    this.fxWinN++;
+    const F = this.fx, n = this.r.quality === 'low' ? L.n >> 1 : L.n;
+    const col = MAT_COLORS[matName] || ['#ffffff'];
+    // A tangent to the face: up is an axis unit, so swap two components.
+    const ax = Math.abs(p.x), ay = Math.abs(p.y), az = Math.abs(p.z);
+    const ux = ax >= ay && ax >= az ? Math.sign(p.x) || 1 : 0, uy = !ux && ay >= az ? Math.sign(p.y) || 1 : 0, uz = !ux && !uy ? Math.sign(p.z) || 1 : 0;
+    const tx = Math.abs(ux) > 0.5 ? 0 : 1, ty = Math.abs(ux) > 0.5 ? 1 : 0, tz = 0;
+    for (let k = 0; k < n; k++) {
+      const i = this.fxHead; this.fxHead = (i + 1) % FX_N;
+      if (!F.kind[i]) this.fxLive++;
+      F.kind[i] = L.id; F.t[i] = 0;
+      F.life[i] = L.life[0] + Math.random() * (L.life[1] - L.life[0]);
+      F.size[i] = L.size[0] + Math.random() * (L.size[1] - L.size[0]);
+      F.seed[i] = Math.random() * 10;
+      // Start inside the top half of the block, fly out in a random direction biased up the face.
+      let dx = Math.random() * 2 - 1, dy = Math.random() * 2 - 1, dz = Math.random() * 2 - 1;
+      const dl = Math.hypot(dx, dy, dz) || 1; dx /= dl; dy /= dl; dz /= dl;
+      const sp = L.speed * (0.5 + Math.random() * 0.5);
+      const j = i * 3;
+      F.p[j] = p.x + dx * 0.3 + ux * 0.3; F.p[j + 1] = p.y + dy * 0.3 + uy * 0.3; F.p[j + 2] = p.z + dz * 0.3 + uz * 0.3;
+      F.v[j] = dx * sp + ux * sp * 0.8; F.v[j + 1] = dy * sp + uy * sp * 0.8; F.v[j + 2] = dz * sp + uz * sp * 0.8;
+      F.up[j] = ux; F.up[j + 1] = uy; F.up[j + 2] = uz;
+      F.tan[j] = tx; F.tan[j + 1] = ty; F.tan[j + 2] = tz;
+      _fxC.set(col[Math.random() < 0.7 ? 0 : col.length - 1]);
+      const g = (L.glow || 1) * (0.92 + Math.random() * 0.16);
+      F.c[j] = _fxC.r * g; F.c[j + 1] = _fxC.g * g; F.c[j + 2] = _fxC.b * g;
+    }
+    this.softFx[matName]++;
+    this.fxDirty = true;
+    return true;
+  }
+
+  _onScreen(p) {
+    if (!this.r.camera || !this.r.planet) return true;
+    _fxV.copy(p).applyMatrix4(this.r.planet.matrixWorld).project(this.r.camera);
+    return _fxV.z < 1 && Math.abs(_fxV.x) < 1.1 && Math.abs(_fxV.y) < 1.1;
+  }
+
+  // Moves live bursts and writes their slots. Nothing to do when no burst is alive.
+  _stepSoftFx(dt) {
+    if (!this.fxLive && !this.fxDirty) return;
+    const F = this.fx, pos = this.pos, size = this.size, col = this.col, o = this.FX0;
+    let live = 0;
+    for (let i = 0; i < FX_N; i++) {
+      const k = o + i;
+      const id = F.kind[i];
+      if (!id) { size[k] = 0; col[k * 4 + 3] = 0; continue; }
+      const t = (F.t[i] += dt), life = F.life[i];
+      if (t >= life) { F.kind[i] = 0; size[k] = 0; col[k * 4 + 3] = 0; continue; }
+      live++;
+      const L = FX_BY_ID[id], j = i * 3, damp = Math.max(0, 1 - L.drag * dt);
+      for (let a = 0; a < 3; a++) {
+        F.v[j + a] = F.v[j + a] * damp - F.up[j + a] * L.grav * dt; // gravity into the face
+        F.p[j + a] += F.v[j + a] * dt;
+      }
+      const u = t / life;
+      // Leaves flutter side to side as they fall; snow drifts a little.
+      const fl = L.flutter ? Math.sin(t * 4.2 + F.seed[i]) * L.flutter * 0.25 : 0;
+      pos[k * 3] = F.p[j] + F.tan[j] * fl; pos[k * 3 + 1] = F.p[j + 1] + F.tan[j + 1] * fl; pos[k * 3 + 2] = F.p[j + 2] + F.tan[j + 2] * fl;
+      // Glass glints as it tumbles; all fade out over their life.
+      const glint = id === 2 ? 0.75 + 0.25 * Math.sin(t * 30 + F.seed[i] * 7) : 1;
+      col[k * 4] = F.c[j] * glint; col[k * 4 + 1] = F.c[j + 1] * glint; col[k * 4 + 2] = F.c[j + 2] * glint;
+      col[k * 4 + 3] = L.alpha * (1 - u) * (u < 0.08 ? u / 0.08 : 1);
+      size[k] = F.size[i] * (1 + L.grow * u);
+    }
+    this.fxLive = live;
+    this.fxDirty = live > 0; // one more pass after the last burst ends clears its slots
+  }
+  clearSoftFx() { if (this.fx) { this.fx.kind.fill(0); this.fxLive = 0; this.fxDirty = true; } }
+
   // ---------- per frame ----------
   update(dt, night) {
     if (!this.w) return;
@@ -427,6 +534,7 @@ export class Ambient {
       col.set([c.r, c.g, c.b, a], i * 4);
       size[i] = sz;
     });
+    this._stepSoftFx(dt);
     const g = this.points.geometry;
     g.getAttribute('position').needsUpdate = true;
     g.getAttribute('aSize').needsUpdate = true;
@@ -441,4 +549,5 @@ export class Ambient {
     return this.clouds.filter((c) => c.gone <= 0 && c.mesh.visible).map((c) => ({ kind: 'cloud', cloud: c, pos: c.mesh.position.clone(), radius: c.r }));
   }
 }
+const _fxC = new THREE.Color(), _fxV = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0), _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _e = new THREE.Euler();

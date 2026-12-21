@@ -124,7 +124,7 @@ await t('tap: each tap is a hit, as fast as the finger', async () => {
   await tc.tap(cx, cy); await page.waitForTimeout(120); await tc.tap(cx, cy);
   await page.waitForTimeout(400);
   const b = await tapsAt(page);
-  assert(b - a === 2, `taps went from ${a} to ${b}`);
+  assert(b - a === 2, `taps went from ${a} to ${b}. log: ${(await K(page, () => window.__kyoob.inputLog)).slice(-8).join(' | ')}`);
   await page.waitForTimeout(500);
 });
 // Gesture tests: wait for the icon warm-up, then pause drawing, so input timing is not

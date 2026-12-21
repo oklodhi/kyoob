@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.27](docs/releases/v0.6.27.md) | 2026-12-20 | Leaves, glass and snow now break with their own effect. |
 | [v0.6.26](docs/releases/v0.6.26.md) | 2026-12-20 | Block prices grow a little more slowly, so the crew waits less for blocks. |
 | [v0.6.25](docs/releases/v0.6.25.md) | 2026-12-20 | Sand and gravel now fall when you dig out the block under them. |
 | [v0.6.24](docs/releases/v0.6.24.md) | 2026-12-20 | Test-only: the cloud tap test picks a visible cloud; it was tapping hidden ones. No gameplay change. |
