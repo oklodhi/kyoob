@@ -175,6 +175,7 @@ const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deploy
 function drain() {
   const evs = state.events.splice(0);
   if (evs.some((e) => SAVE_ON.has(e.kind))) requestSave();
+  let puffs = 0;
   for (const ev of evs) {
     life.onEvent(ev);
     switch (ev.kind) {
@@ -195,6 +196,14 @@ function drain() {
       case 'caveAir': for (const c of ev.cells) renderer.markCell(c); break;
       case 'flow': renderer.markCell(ev.from); renderer.markCell(ev.to); break; // L2: a liquid moved one cell
       case 'obsidian': renderer.markCell(ev.cell); break;                       // L2: lava met water
+      case 'fall':                                                                // L3: sand or gravel fell one cell
+        renderer.markCell(ev.from); renderer.markCell(ev.to);
+        // A small dust puff where it lands (pooled debris chips, at most 4 puffs per frame).
+        if (ev.land && puffs++ < 4 && !settings.reduceMotion) {
+          const up = life.upFor(ev.to);
+          ambientFx.chips(renderer.cellPos(ev.to).addScaledVector(up, -0.45), up, (MAT_COLORS[ev.mat] || ['#cbb98a'])[0], 6, 1.1, 0.13);
+        }
+        break;
       case 'cave': if (ui.caveFound) ui.caveFound(ev); else ui.toast('A hidden cave opens', '', badge('cave', '#6a6a7a', 32)); break;
       case 'chestFound':
         chestOrder.push(ev.idx);

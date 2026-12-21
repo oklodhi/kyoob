@@ -6,7 +6,7 @@ const M = (name, hp, tool, value = 1, extra = {}) => ({ name, hp, tool, value, .
 
 export const MATERIALS = [
   M('air', 0, null, 0, { air: true }),
-  M('grass', 5, 'shovel'), M('dirt', 5, 'shovel'), M('sand', 4, 'shovel'), M('gravel', 7, 'shovel'),
+  M('grass', 5, 'shovel'), M('dirt', 5, 'shovel'), M('sand', 4, 'shovel', 1, { falls: true }), M('gravel', 7, 'shovel', 1, { falls: true }),
   M('snow', 4, 'shovel'), M('mud', 6, 'shovel'), M('clay', 8, 'shovel'), M('moss', 5, 'shovel'),
   M('stone', 15, 'pick'), M('sandstone', 12, 'pick'), M('terracotta', 14, 'pick'),
   M('ice', 12, 'pick'), M('packed ice', 18, 'pick'), M('deepslate', 30, 'pick'), M('sculk', 26, 'pick'),

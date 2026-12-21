@@ -337,3 +337,16 @@ test('save: old save without level.moved / flowQ / flowSide loads; flow state = 
   assert.deepEqual(again.level.flowQ, [], 'kept on the next save');
   assert.deepEqual(Array.from(again._w.type), Array.from(s._w.type), 'same cells');
 });
+
+test('save: old save without level.fallQ / fallWait / fallAcc loads; fall state = empty (L3)', () => {
+  const body = bodyOf(BASE);
+  delete body.level.fallQ; delete body.level.fallWait; delete body.level.fallAcc;
+  const s = load(rewrap(body));
+  assert.ok(s && s.restoredFrom === 'snapshot');
+  assert.deepEqual(s.level.fallQ, []);
+  assert.deepEqual(s.level.fallWait, []);
+  assert.equal(s.level.fallAcc, 0);
+  const again = load(S.serialize(s));
+  assert.deepEqual(again.level.fallQ, [], 'kept on the next save');
+  assert.deepEqual(Array.from(again._w.type), Array.from(s._w.type), 'same cells');
+});

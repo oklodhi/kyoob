@@ -94,6 +94,9 @@ function startLevel(state, worldObj = null) {
     flowQ: [],            // L2: liquid cells to check for flow, in order (saved, so a load continues mid-flow)
     flowSide: {},         // L2: cell -> sideways moves this liquid made since it last fell (≤ FLOW.side)
     obsFormed: { n: 0, hp: 0 }, // L2: obsidian formed in this world (blocks, hit points): part of the totals, saved
+    fallQ: [],            // L3: sand/gravel cells to check for a fall, in order (saved: a load continues mid-fall)
+    fallWait: [],         // L3: falling blocks held above crew, chests or companions (re-checked each second)
+    fallAcc: 0,           // L3: time toward the next fall tick (FALL.tick)
     peakProgress: 0,      // L2: shown progress before obsidian raised the totals (the bar never goes down)
     rng: makeRng(`${state.seed}:level:${state.world}`).state(),
   };
@@ -372,6 +375,7 @@ function breakBlock(state, cell, source) {
   openAir(state, cell);
   // L2: liquid next to the new air may flow into it (checked by stepFlow, in queue order).
   for (const n of neighbors(w, cell)) if (isLiquid(w.type[n])) flowPush(state, n);
+  pushAbove(state, cell); // L3: sand or gravel resting on this cell falls
 
   if (w.vibeLeft && w.vibeCell[cell] >= 0) w.vibeLeft[w.vibeCell[cell]]--;
 
@@ -382,12 +386,21 @@ function breakBlock(state, cell, source) {
   // Loose blocks: a piece that lost its last link to the planet crumbles (see settle).
   if (source !== 'crumble' && source !== 'spill') settle(state, cell);
 
-  // Structures: a pair leaves when its home has no blocks left.
+  structCheck(state, cell);
+}
+
+// Structures: a pair leaves when its home has no blocks left. Counted once per structure
+// (s.cleared, saved): sand that falls into a cleared structure's cell and is dug again does not
+// clear it twice. moved: a block only fell out of the cell (L3): the home is not damaged by that.
+function structCheck(state, cell, moved = false) {
+  const w = state._w, L = state.level, st = state.persist.stats;
   const sid = w.struct[cell];
   if (sid >= 0) {
     const s = w.structures[sid];
-    s.damaged = true;
+    if (!moved) s.damaged = true;
+    if (s.cleared) return;
     if (s.cells.every((c) => w.type[c] === 0 || isLiquid(w.type[c]))) { // L2: liquid that flowed in is not a block
+      s.cleared = true;
       st.structuresCleared++;
       state.events.push({ kind: 'structureGone', structure: sid });
       if (L.pair && L.pair.structure === sid) { state.events.push({ kind: 'pairLeaves' }); L.pair.homeless = true; }
@@ -478,12 +491,7 @@ export function stepFlow(state) {
   const L = state.level, w = state._w, q = L.flowQ;
   if (!q.length) return 0;
   if (!w.flowIn) flowPush(state, q[0]); // builds the in-queue marks
-  const busy = new Set();               // liquid never flows onto crew, companions or a closed chest
-  for (const u of L.units) busy.add(u.pos);
-  for (const v of Object.values(L.deployed)) if (v && v.cell >= 0) busy.add(v.cell);
-  for (const c of w.chests) if (!c.opened) busy.add(c.cell);
-  if (L.pair && L.pair.cell >= 0) busy.add(L.pair.cell);
-  if (L.guard && L.guard.cell >= 0) busy.add(L.guard.cell);
+  const busy = busyCells(state);        // liquid never flows onto crew, companions or a closed chest
   const n = q.length;
   let moves = 0, k = 0;
   while (k < n && k < FLOW.checks && moves < FLOW.moves) {
@@ -494,6 +502,17 @@ export function stepFlow(state) {
   L.flowQ = q.slice(k);
   if (moves) state.persist.stats.flowMoves = (state.persist.stats.flowMoves || 0) + moves;
   return moves;
+}
+
+// Cells nothing may move into: crew, companions, closed chests, the pair and the guard.
+function busyCells(state) {
+  const L = state.level, w = state._w, busy = new Set();
+  for (const u of L.units) busy.add(u.pos);
+  for (const v of Object.values(L.deployed)) if (v && v.cell >= 0) busy.add(v.cell);
+  for (const c of w.chests) if (!c.opened) busy.add(c.cell);
+  if (L.pair && L.pair.cell >= 0) busy.add(L.pair.cell);
+  if (L.guard && L.guard.cell >= 0) busy.add(L.guard.cell);
+  return busy;
 }
 
 function flowCell(state, c, busy) {
@@ -520,7 +539,138 @@ function flowCell(state, c, busy) {
   openAir(state, c);
   flowPush(state, to);
   for (const nb of neighbors(w, c)) if (isLiquid(w.type[nb])) flowPush(state, nb);
+  pushAbove(state, c); // L3: sand that rested on the liquid's old cell falls
   return moves + 1 + solidify(state, to);
+}
+
+// ---------- L3: sand and gravel fall (design-r7 item 4) ----------
+// A block whose material has `falls` (sand, gravel) falls when the cell under it (face gravity,
+// downOf) is air or liquid: one cell per FALL.tick, then it rests on the first solid cell.
+// It is the same block: its hit points and damage move with it; totals, progress and block
+// counts do not change. Falling into liquid swaps them: the liquid takes the block's old cell
+// (volume kept) and flows on from there. A falling block never enters a busy cell (crew,
+// companion, closed chest, pair, guard): it waits above it (L.fallWait, re-checked each second)
+// and falls when the cell is free. A block that holds a hidden chest stays put.
+// Queue order and the per-tick budget are deterministic, like the flow queue. No grid scans.
+export const FALL = { tick: 0.5, moves: 32, checks: 256, sealMax: 512 };
+export function isFalling(t) { return t > 0 && t < MATERIALS.length && !!MATERIALS[t].falls; }
+const openBelow = (w, d) => d >= 0 && (w.type[d] === 0 || isLiquid(w.type[d]));
+
+function fallPush(state, c) {
+  const w = state._w, L = state.level;
+  if (!w.fallIn) { w.fallIn = new Uint8Array(w.N); for (const q of L.fallQ) w.fallIn[q] = 1; }
+  if (w.fallIn[c]) return;
+  w.fallIn[c] = 1;
+  L.fallQ.push(c);
+}
+// Every falling block that rests on cell c (its down is c) is queued.
+function pushAbove(state, c) {
+  const w = state._w;
+  for (const n of neighbors(w, c)) if (isFalling(w.type[n]) && downOf(w, n) === c) fallPush(state, n);
+}
+function fallWait(state, c) {
+  const L = state.level;
+  if (!L.fallWait.includes(c)) L.fallWait.push(c);
+}
+
+// One fall tick: only cells queued before this tick move now. Returns the moves made.
+export function stepFall(state) {
+  const L = state.level, w = state._w, q = L.fallQ;
+  if (!q.length) return 0;
+  if (!w.fallIn) fallPush(state, q[0]); // builds the in-queue marks
+  const busy = busyCells(state);
+  const n = q.length;
+  let moves = 0, k = 0;
+  while (k < n && k < FALL.checks && moves < FALL.moves) {
+    const c = q[k++];
+    w.fallIn[c] = 0;
+    moves += fallCell(state, c, busy);
+  }
+  L.fallQ = q.slice(k);
+  if (moves) state.persist.stats.fallMoves = (state.persist.stats.fallMoves || 0) + moves;
+  return moves;
+}
+
+// Held blocks whose cell below is free again join the queue (once a second).
+function wakeFalls(state) {
+  const L = state.level, w = state._w;
+  if (!L.fallWait.length) return;
+  const busy = busyCells(state), keep = [];
+  for (const c of L.fallWait) {
+    if (!isFalling(w.type[c])) continue;
+    const d = downOf(w, c);
+    if (!openBelow(w, d)) continue;
+    if (busy.has(d)) keep.push(c); else fallPush(state, c);
+  }
+  L.fallWait = keep;
+}
+
+function fallCell(state, c, busy) {
+  const w = state._w, L = state.level, t = w.type[c];
+  if (!isFalling(t)) return 0;
+  const d = downOf(w, c);
+  if (!openBelow(w, d)) return 0;                  // rests on a solid block
+  if (busy.has(d)) { fallWait(state, c); return 0; } // never onto crew or a chest
+  if (w.chests.some((ch) => ch.cell === c && !ch.opened)) return 0; // a hidden chest holds its block
+  const lt = w.type[d];                            // air or the liquid it falls into
+  w.type[d] = t; w.hp[d] = w.hp[c]; w.reach[d] = 0;
+  w.type[c] = lt; w.hp[c] = 0;
+  if (L.hurt[c]) { L.hurt[d] = L.hurt[c]; delete L.hurt[c]; } else delete L.hurt[d];
+  if (w.vibeLeft) {                                // live non-air cells per face (faceVibe)
+    if (!lt && w.vibeCell[c] >= 0) w.vibeLeft[w.vibeCell[c]]--;
+    if (!lt && w.vibeCell[d] >= 0) w.vibeLeft[w.vibeCell[d]]++;
+  }
+  w.frontier.delete(c);
+  if (lt) {
+    if (L.flowSide[d] !== undefined) { L.flowSide[c] = L.flowSide[d]; delete L.flowSide[d]; }
+    flowPush(state, c);
+  } else openAir(state, c);
+  // Blocks that only touched the filled cell's air leave the frontier; the block joins it.
+  for (const nb of neighbors(w, d)) if (w.frontier.has(nb) && !touchesReach(w, nb)) w.frontier.delete(nb);
+  if (touchesReach(w, d)) w.frontier.add(d);
+  const d2 = downOf(w, d);
+  const land = !openBelow(w, d2) || busy.has(d2);
+  state.events.push({ kind: 'fall', from: c, to: d, mat: MATERIALS[t].name, land });
+  if (!openBelow(w, d2)) { /* rests */ } else if (busy.has(d2)) fallWait(state, d); else fallPush(state, d);
+  if (land && !lt) sealCheck(state, d);            // landing in reached air may close a pocket
+  pushAbove(state, c);                             // the next block of a column follows
+  structCheck(state, c, true);
+  // Loose blocks (round 6 rule): a piece that hung only on this block crumbles, as after a dig.
+  // The falling block itself is skipped: it is in flight (or resting on its new floor).
+  settle(state, c, d);
+  return 1;
+}
+
+// A block that landed in reached air at d may cut a pocket off from the outside air. Each reached
+// air neighbor of d is flooded (through reached air) until it finds the sky: a cell outside the
+// planet cube or on the grid border. A pocket that cannot find it is no longer reached: its cells
+// lose reach and blocks that only touched it leave the frontier, so crew never target them.
+// Bounded: a search stops at FALL.sealMax cells and then counts as open (big caves stay reached).
+// Runs only when the block lands and d touches 2 or more reached air cells (one cannot be split
+// off). A block in flight does not run it: when it moves on, openAir re-floods its old cell.
+function sealCheck(state, d) {
+  const w = state._w, G = w.G, lo = w.m, hi = w.m + w.P - 1;
+  const nb = neighbors(w, d).filter((n) => w.type[n] === 0 && w.reach[n]);
+  if (nb.length < 2) return;
+  if (!w.sealMark || w.sealMark.length !== w.N) { w.sealMark = new Int32Array(w.N); w.sealGen = 0; }
+  const mark = w.sealMark, gen = ++w.sealGen;
+  for (const start of nb) {
+    if (mark[start] === gen) continue;
+    const seen = [start];
+    mark[start] = gen;
+    let open = false;
+    for (let h = 0; h < seen.length && !open; h++) {
+      const i = seen[h];
+      const x = i % G, y = ((i / G) | 0) % G, z = (i / (G * G)) | 0;
+      if (x < lo || y < lo || z < lo || x > hi || y > hi || z > hi || x === 0 || y === 0 || z === 0 || x === G - 1 || y === G - 1 || z === G - 1) { open = true; break; }
+      if (seen.length > FALL.sealMax) { open = true; break; }
+      for (const j of neighbors(w, i)) if (mark[j] !== gen && w.type[j] === 0 && w.reach[j]) { mark[j] = gen; seen.push(j); }
+    }
+    if (open) continue;
+    for (const i of seen) w.reach[i] = 0;
+    for (const i of seen) for (const j of neighbors(w, i)) if (w.frontier.has(j) && !touchesReach(w, j)) w.frontier.delete(j);
+    state.events.push({ kind: 'sealed', cells: seen.length });
+  }
 }
 
 // Lava next to water: the lava cell turns into obsidian. Returns the number of cells changed.
@@ -560,12 +710,12 @@ function maxHp(w, cell) {
 // pillar cut at its foot) crumbles at once into shards for the player, like a dug block.
 // Deterministic and cheap: each search stops at GAME.looseMaxCells cells (a bigger piece
 // counts as linked) or at the first anchor.
-function settle(state, cell) {
+function settle(state, cell, skip = -1) {
   const w = state._w;
   const lim = GAME.looseMaxCells;
   if (!w.looseMark || w.looseMark.length !== w.N) { w.looseMark = new Int32Array(w.N); w.looseGen = 0; }
   for (const n of neighbors(w, cell)) {
-    if (w.type[n] === 0 || MATERIALS[w.type[n]].core) continue;
+    if (n === skip || w.type[n] === 0 || MATERIALS[w.type[n]].core) continue;
     const gen = ++w.looseGen, mark = w.looseMark;
     const piece = [n];
     mark[n] = gen;
@@ -1289,14 +1439,22 @@ export function step(state, dt, env = {}) {
   if (env.ambient) state.persist.stats.ambientSec += dt;
   for (const p of L.potions) p.left -= dt;
   L.potions = L.potions.filter((p) => p.left > 0);
+  const fallsBefore = L.fallQ.length > 0;
   if (env.coarse) stepCrewCoarse(state, dt); else stepCrew(state, dt); // coarse: offline catch-up only
   stepGuard(state, dt);
+  // L3: falling blocks queued before this step move one cell per FALL.tick.
+  if (fallsBefore) {
+    L.fallAcc += dt;
+    while (L.fallAcc >= FALL.tick - 1e-9 && L.fallQ.length) { L.fallAcc -= FALL.tick; stepFall(state); }
+  }
+  if (!L.fallQ.length) L.fallAcc = 0;
   L.secAcc += dt;
   const whole = Math.floor(L.secAcc);
   if (whole >= 1) {
     L.secAcc -= whole;
     rollEvents(state, whole, env);
     for (let k = 0; k < whole && L.flowQ.length; k++) stepFlow(state); // L2: one flow tick per whole second
+    wakeFalls(state); // L3: held sand falls once the cell under it is free
     healDamage(state);
     checkAchievements(state, env.now || 0);
   }
@@ -1335,7 +1493,7 @@ export function catchUp(state, seconds, env = {}, opts = {}) {
     let dt, coarse = false;
     // L2: while liquid is flowing, run 1 s steps (the same path as online play), so the crew's digs
     // and the flow ticks interleave exactly as they would online.
-    if (exact || L.guard || L.flowQ.length) dt = Math.min(1, left);
+    if (exact || L.guard || L.flowQ.length || L.fallQ.length) dt = Math.min(1, left); // L3: falls too
     else {
       coarse = true;
       // Step size from the whole absence, so a split catch-up takes the same steps.
@@ -1532,7 +1690,7 @@ export function serialize(state) {
     // Partial damage is not saved: it heals within 30 s anyway.
   }
   const level = { ...state.level, broken: b64(bits), damaged, moved, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)), chestsFound: w.chests.map((c) => (c.found ? 1 : 0)),
-    structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)), snap: worldSnapshot(w) };
+    structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)), structCleared: w.structures.map((s) => (s.cleared ? 1 : 0)), snap: worldSnapshot(w) };
   const body = JSON.stringify({ ...state, level });
   return JSON.stringify({ v: SAVE_VERSION, hash: cyrb53(body), body });
 }
@@ -1607,7 +1765,7 @@ function validate(d) {
   state.restoredFrom = 'snapshot';
   const w = state._w;
   // Level: unknown fields pass through (for example knockedHere); known ones keep their type.
-  const SAVE_ONLY = new Set(['broken', 'damaged', 'moved', 'flowQ', 'flowSide', 'obsFormed', 'peakProgress', 'chestsOpened', 'chestsFound', 'structDamaged', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart', 'pendingGems', 'pendingTotal', 'rewardPending']);
+  const SAVE_ONLY = new Set(['broken', 'damaged', 'moved', 'flowQ', 'flowSide', 'fallQ', 'fallWait', 'fallAcc', 'obsFormed', 'peakProgress', 'chestsOpened', 'chestsFound', 'structDamaged', 'structCleared', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart', 'pendingGems', 'pendingTotal', 'rewardPending']);
   const lv = state.level;
   for (const k of Object.keys(L)) {
     if (SAVE_ONLY.has(k) || L[k] === undefined) continue;
@@ -1662,6 +1820,12 @@ function validate(d) {
   lv.flowSide = {};
   for (const [k, v] of Object.entries(obj(L.flowSide))) { const c = Number(k); if (Number.isInteger(c) && c >= 0 && c < w.N && Number.isInteger(v) && v > 0) lv.flowSide[c] = Math.min(FLOW.side, v); }
   w.flowIn = null;
+  // L3: falls continue where the save left them. Old saves: none.
+  const cellList = (x) => { const out = [], seen = new Set(); for (const c of (Array.isArray(x) ? x : [])) if (Number.isInteger(c) && c >= 0 && c < w.N && !seen.has(c)) { seen.add(c); out.push(c); } return out; };
+  lv.fallQ = cellList(L.fallQ);
+  lv.fallWait = cellList(L.fallWait);
+  lv.fallAcc = Number.isFinite(L.fallAcc) ? Math.min(FALL.tick, Math.max(0, L.fallAcc)) : 0;
+  w.fallIn = null;
   const dmg = Array.isArray(L.damaged) ? L.damaged : [];
   for (let k = 0; k + 1 < dmg.length; k += 2) {
     const i = dmg[k], h = dmg[k + 1];
@@ -1674,6 +1838,9 @@ function validate(d) {
   // A cave chest (K2) stands in cave air: it counts as found once its cave opened (below).
   w.chests.forEach((c, k) => { c.found = !!foundBits[k] || !!c.opened || (!Number.isInteger(c.cave) && w.type[c.cell] === 0); });
   arr(L.structDamaged).forEach((o, k) => { if (w.structures[k]) w.structures[k].damaged = !!o; });
+  // L3: cleared once (counted). Old saves: a structure whose cells are all empty was counted.
+  const clr = arr(L.structCleared);
+  w.structures.forEach((s, k) => { s.cleared = !!clr[k] || s.cells.every((c) => w.type[c] === 0 || isLiquid(w.type[c])); });
   // Rebuild reach from the outside, then the frontier.
   w.reach.fill(0);
   let qt = 0;

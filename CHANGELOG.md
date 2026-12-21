@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.25](docs/releases/v0.6.25.md) | 2026-12-20 | Sand and gravel now fall when you dig out the block under them. |
 | [v0.6.24](docs/releases/v0.6.24.md) | 2026-12-20 | Test-only: the cloud tap test picks a visible cloud; it was tapping hidden ones. No gameplay change. |
 | [v0.6.23](docs/releases/v0.6.23.md) | 2026-12-20 | Dig next to water or lava and it pours in; lava meeting water turns to obsidian. |
 | [v0.6.22](docs/releases/v0.6.22.md) | 2026-12-20 | Water and lava are no longer dug: taps splash, crew ignore them, and they leave the progress total. |
