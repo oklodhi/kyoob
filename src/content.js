@@ -63,7 +63,7 @@ export const TOOLS = {
   carryKeep: 1,
   // E2.2: Product's 0.9·B0 + 0.01·G never made the bot wait (0% of worlds) and ran 117–126 h; with the
   // whole carry and a smaller dig part the wait is only for the first few rock of the world (≤ 9%).
-  digShare: 0.003,
+  digShare: 0.0025,
   rampWorlds: 6,
   blockMin: 10,
   // B1 (Product): tier 1 costs at most tier1Cap × B0, so the first upgrade of each world is instant.

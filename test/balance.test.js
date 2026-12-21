@@ -66,9 +66,9 @@ test('balance: neighbor worlds differ by 2.5× in time (4 of 5 seeds), 3.7× at 
 // E2.2: block waiting is at most 10% of each world (the dig part of the ladder is small, so the
 // crew only waits for the first rock of a soil-heavy world).
 // Product (L3): the deterministic sim amplifies small world changes in single worlds, so one
-// world per seed may wait up to 12%; a trend guard keeps each seed's mean wait over w7–66 ≤ 2.5% (E2.4 restores 2%).
+// world per seed may wait up to 12%; a trend guard keeps each seed's mean wait over w7–66 ≤ 2% (E2.4: digShare 0.0025).
 // If two releases in a row use the 12% allowance, cut the dig term to 0.0025·G in its own release.
-test('balance: block waiting ≤ 10% of each world (one world per seed ≤ 12%), mean ≤ 2.5% from w7', () => {
+test('balance: block waiting ≤ 10% of each world (one world per seed ≤ 12%), mean ≤ 2% from w7', () => {
   for (const seed of SEEDS) {
     assert.ok(runs[seed], `seed ${seed} ran`);
     const share = (x) => (5 * x.blockWaits) / x.sec; // the bot waits in 5 s checks
@@ -81,7 +81,7 @@ test('balance: block waiting ≤ 10% of each world (one world per seed ≤ 12%),
     assert.ok(over <= 1, `seed ${seed}: ${over} worlds wait over 10% (at most 1)`);
     const late = runs[seed].rows.filter((x) => x.world >= 7);
     const mean = late.reduce((a, x) => a + share(x), 0) / late.length;
-    assert.ok(mean <= 0.025, `seed ${seed}: mean wait ${(100 * mean).toFixed(2)}% from w7 (max 2.5%)`); // E2.4 restores 2%
+    assert.ok(mean <= 0.02, `seed ${seed}: mean wait ${(100 * mean).toFixed(2)}% from w7 (max 2%)`);
   }
 });
 
