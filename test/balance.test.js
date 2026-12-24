@@ -91,12 +91,11 @@ test('balance: block waiting ≤ 10% of each world (one world per seed ≤ 12%),
 // the run: no companions takes at least as long as the normal run (Product's B1 fallback; the
 // target was ≥ 1.25×).
 // Product (B1): unlock prices ÷4; even free companions give only 1.08×, so the check is ≥ 1.04×.
-// Product (A2): TNT target-first shifted the economy to 1.0397×; ≥ 1.035× until C1 (walk aura ×2.0) restores ≥ 1.06×.
-// TODO(companion value release): walk aura ×1.5 → ×2, target no companions ≥ 1.15× normal hours.
-test('balance: B1 guard on s1: random companion spots ≤ 125 h; no companions ≥ 1.035× hours', () => {
+// Product (A2/C1): TNT target-first shifted the economy to 1.0397×; C1 (walk aura ×2.0) restores ≥ 1.06×.
+test('balance: B1 guard on s1: random companion spots ≤ 125 h; no companions ≥ 1.06× hours', () => {
   const base = runs.s1 || runBot('s1');
   const rnd = runBot('s1', { companions: 'random' });
   const none = runBot('s1', { companions: 'none' });
   assert.ok(rnd.hours <= 125, `random spots: ${rnd.hours.toFixed(1)} h`);
-  assert.ok(none.hours >= base.hours * 1.035, `no companions ${none.hours.toFixed(1)} h vs normal ${base.hours.toFixed(1)} h (need ≥ 1.035×; C1 restores 1.06×)`);
+  assert.ok(none.hours >= base.hours * 1.06, `no companions ${none.hours.toFixed(1)} h vs normal ${base.hours.toFixed(1)} h (need ≥ 1.06×)`);
 });

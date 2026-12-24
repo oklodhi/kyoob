@@ -153,7 +153,7 @@ export const BUFFS = {
   capPerType: 1.0,                                 // sum per type for one crew unit (the companions near it)
   pair: ['hitSpeed', 30],                          // the Kuchu Puchu pair while they live on the planet
   radius: 8,                                       // a companion's buff reaches crew within 8 blocks (straight line, center to center)
-  walkMult: 1.5,                                   // crew within any companion's radius walk ×1.5 (flat, no stacking)
+  walkMult: 2.0,                                   // crew within any companion's radius walk ×2 (C1; flat, no stacking)
   pairRadius: 10,                                  // the pair's buff reaches crew within 10 blocks of their home
   // B2 (view only): buff ring and card text colors per type (design-r7 item 6: cyan, orange, violet).
   colors: { hitSpeed: '#36d6ff', hitPower: '#ff9330', shards: '#b77bff' },

@@ -142,15 +142,15 @@ test('gather: a crew unit picks a target inside a nearby companion radius (deter
   assert.deepEqual(a, run(), 'same target twice');
 });
 
-test('walk aura: crew within a companion radius walk ×1.5 (flat, no stacking)', () => {
+test('walk aura: crew within a companion radius walk ×2 (C1) (flat, no stacking)', () => {
   const s = S.newRun('br8'), w = s._w, c = center(w);
   assert.equal(S.inAura(s, c), false, 'no companions: no aura');
   s.level.deployed[sp('Cowz')] = { variant: 0, cell: c };
   s.level.deployed[sp('Hors')] = { variant: 0, cell: shift(w, c, 1) };
-  assert.equal(BUFFS.walkMult, 1.5);
+  assert.equal(BUFFS.walkMult, 2);
   assert.equal(S.inAura(s, shift(w, c, 8)), true);
   assert.equal(S.inAura(s, shift(w, c, -9)), false);
-  // A unit in the aura walking into the next hole takes 1/1.5 of the time.
+  // A unit in the aura walking into the next hole takes 1/2 of the time.
   const walk = (withComp) => {
     const t = S.newRun('br8b'), tw = t._w;
     t.persist.shards = 1e9;
