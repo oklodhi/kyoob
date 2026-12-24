@@ -14,6 +14,9 @@ const DRAGON_COLORS = [['#5cb85a', '#f5d23a'], ['#3a8a4a', '#c8a07a'], ['#e8a03a
 
 const V = () => new THREE.Vector3();
 // Smallest tap target on screen, in CSS pixels, per kind (the phone needs at least 28 px).
+const DRAGON_TURN = 0.35; // a visiting dragon's turn rate around the planet, radians a second
+const LANTERN_GROUP_R = 5; // lanterns that start this close (blocks) are watched as one group
+const RARE_MIN_S = 45; // every rare scene shows at least this long (design-r7 item 14)
 const MIN_TAP_PX = { chest: 36, guard: 32, wild: 28, door: 28, dragon: 28, bird: 24 };
 const TAP_PRIORITY = { chest: 0, guard: 0, door: 1, wild: 1, dragon: 1, bird: 2, cloud: 3 };
 const CHEST_SCALE = 2.0; // the chest model is half a block: drawn one block big
@@ -457,8 +460,10 @@ export class Life {
     else { m.scale.setScalar(0.6 + 1.6 * easeOut(k)); m.material.opacity = 0.9 * (1 - k); }
   }
 
+  // A rare scene's visuals. Every scene lasts at least RARE_MIN_S (design-r7 item 14), so the
+  // player has time to tap Watch. Visual only: the sim fires the event in one step.
   startRare(ev) {
-    const dur = { pair: 40, lanterns: 35, dragon: 45, wanderer: 60, stars: 30 }[ev.id] || 30;
+    const dur = Math.max(RARE_MIN_S, { wanderer: 60 }[ev.id] || 0);
     const fx = { kind: ev.id, scene: ev.scene, t: 0, dur };
     if (ev.id === 'lanterns') {
       fx.items = [];
@@ -472,9 +477,72 @@ export class Life {
       }
     }
     if (ev.id === 'wanderer') { const c = this.surfaceSpot(); fx.cell = c; fx.up = c >= 0 ? this.upFor(c) : V().set(0, 1, 0); }
-    if (ev.id === 'dragon') { fx.dir = V().randomDirection(); fx.axis = V().randomDirection(); }
-    if (ev.id === 'stars') { this.r.setWeather('starfall'); fx.restore = true; }
+    if (ev.id === 'dragon') { fx.dir = V().randomDirection(); fx.axis = V().randomDirection(); if (ev.scene === 1) fx.nap = this.surfaceSpot(); } // the nap spot is known now, for Watch
+    if (ev.id === 'stars') { this.r.setWeather('starfall'); fx.restore = true; fx.landed = this.surfaceSpot(); } // lands at 4 s; the spot is known now, for Watch
     this.fx.push(fx);
+    return fx;
+  }
+
+  // A lantern's position at scene time t (as drawn by _drawFx).
+  _lanternAt(it, t, out = V()) {
+    const k = Math.max(0, t - it.delay);
+    return out.copy(it.start).addScaledVector(it.up, Math.min(CEIL_H - 1, k * 0.45)).addScaledVector(it.drift, Math.sin(k * 0.7));
+  }
+  // The biggest group of lanterns that rise close together (same face, starts within
+  // LANTERN_GROUP_R blocks): one group the camera can show whole.
+  _lanternGroup(fx) {
+    let best = [];
+    for (const a of fx.items) {
+      const g = fx.items.filter((b) => b.up.equals(a.up) && b.start.distanceTo(a.start) <= LANTERN_GROUP_R);
+      if (g.length > best.length) best = g;
+    }
+    return best;
+  }
+  _dragonNap(fx, t) { return fx.scene === 1 && t > 10 && t < 35 && fx.nap >= 0; }
+  // What a rare scene draws now, as planet-space points (the tests check these are in view).
+  rareVisuals(fx) {
+    if (!fx || fx.ended || !this.w) return [];
+    switch (fx.kind) {
+      case 'dragon': return fx.pos ? [fx.pos.clone()] : [];
+      case 'lanterns': return this._lanternGroup(fx).filter((it) => fx.t > it.delay).map((it) => this._lanternAt(it, fx.t));
+      case 'wanderer': return fx.cell >= 0 ? [this.feet(fx.cell, fx.up).addScaledVector(fx.up, 0.8)] : [];
+      case 'stars': return fx.t > 4 && fx.landed >= 0 ? [this.feet(fx.landed, this.upFor(fx.landed))] : [];
+      case 'pair': { const a = this.rareAnchor(fx); return a && this.pairAt ? [this.pairAt.clone().addScaledVector(a.up, 0.6)] : []; }
+    }
+    return [];
+  }
+  // Where Watch turns the camera: { point, up, px } in planet space, or null when the scene has
+  // nothing to show (it ended, or has no place). lead: seconds until the camera arrives, so a
+  // moving scene is met where it will be.
+  rareAnchor(fx, lead = 0) {
+    if (!fx || fx.ended || !this.w) return null;
+    const L = this.state.level, t = fx.t + lead;
+    switch (fx.kind) {
+      case 'wanderer': return fx.cell >= 0 ? { point: this.feet(fx.cell, fx.up).addScaledVector(fx.up, 0.8), up: fx.up.clone() } : null;
+      case 'stars': { if (!(fx.landed >= 0)) return null; const up = this.upFor(fx.landed); return { point: this.feet(fx.landed, up), up }; }
+      case 'pair': {
+        const P = L.pair, home = P && P.structure >= 0 ? this.w.structures[P.structure] : null;
+        const door = P ? (P.cell ?? (home && home.room[0])) : -1;
+        if (!P || P.homeless || !(door >= 0)) return null;
+        const up = this.upFor(door);
+        return { point: this.feet(door, up).addScaledVector(up, 0.6), up };
+      }
+      case 'lanterns': { // the middle of the biggest group of lanterns, where they will be
+        const g = this._lanternGroup(fx);
+        if (!g.length) return null;
+        const c = V(), q = V();
+        for (const it of g) c.add(this._lanternAt(it, t, q));
+        return { point: c.multiplyScalar(1 / g.length), up: g[0].up.clone(), px: 26 };
+      }
+      case 'dragon': {
+        if (this._dragonNap(fx, t)) { const up = this.upFor(fx.nap); return { point: this.feet(fx.nap, up), up, px: 30 }; }
+        // It circles fast (about 12 blocks a second): show the whole near side, centered a little
+        // ahead of it, so it flies through the middle of the view for several seconds.
+        const half = GAME.planet / 2, d = fx.dir.clone().applyAxisAngle(fx.axis, DRAGON_TURN * (lead + 1)).normalize();
+        return { point: d.clone().multiplyScalar(cubeDist(d, half) + CEIL_H - 1.5), up: d, px: 6 };
+      }
+    }
+    return null;
   }
 
   // Hit test for taps. Returns the nearest pickable on the ray, or null.
@@ -764,7 +832,10 @@ export class Life {
       fx.t += dt;
       this._drawFx(fx, dt);
       if (fx.t >= fx.dur && fx.restore) this.r.setWeather('restore');
-      return fx.t < fx.dur;
+      if (fx.t < fx.dur) return true;
+      fx.ended = true;
+      if (this.onRareEnd) this.onRareEnd(fx); // its notice says the scene ended
+      return false;
     });
 
     // --- Hearts ---
@@ -1110,21 +1181,20 @@ export class Life {
         if (fx.nap >= 0) { up = this.upFor(fx.nap); pos = this.feet(fx.nap, up); fw = V().set(up.y, up.z, up.x); pose.walk = 0; }
       }
       if (!pos) {
-        fx.dir.applyAxisAngle(fx.axis, dt * 0.35).normalize();
+        fx.dir.applyAxisAngle(fx.axis, dt * DRAGON_TURN).normalize();
         pos = fx.dir.clone().multiplyScalar(cubeDist(fx.dir, half) + CEIL_H - 1.5);
         up = fx.dir.clone();
         fw = V().crossVectors(fx.axis, fx.dir);
       }
       baseMatrix(tmpM, pos, up, fw);
+      fx.pos = (fx.pos || V()).copy(pos); // drawn spot (Watch tests)
       this.pool.push('dragon', tmpM, { p, s, k: '#111' }, pose, fade);
       this.pickables.push({ kind: 'dragon', pos: pos.clone(), radius: 2.2 });
       if (fx.scene === 4 && Math.random() < dt * 2) this.hearts.push({ pos: pos.clone(), up: up.clone(), t: 0 });
     } else if (fx.kind === 'lanterns') {
       for (const it of fx.items) {
-        const k = Math.max(0, fx.t - it.delay);
-        if (k <= 0) continue;
-        const h = Math.min(CEIL_H - 1, k * 0.45);
-        const p = it.start.clone().addScaledVector(it.up, h).addScaledVector(it.drift, Math.sin(k * 0.7));
+        if (fx.t - it.delay <= 0) continue;
+        const p = this._lanternAt(it, fx.t);
         baseMatrix(tmpM, p, it.up, V().set(it.up.y, it.up.z, it.up.x));
         this.pool.push('lantern', tmpM, {}, { t: this.time, seed: it.delay }, fade);
       }
@@ -1138,8 +1208,7 @@ export class Life {
         this.pool.push('sp:Lama', tmpM, { p: '#e9dcc2', s: '#5a3a8a', k: '#1e1a22' }, { ...pose, walk: 0, seed: k }, fade); // the wanderer's llamas
       }
     } else if (fx.kind === 'stars') {
-      if (!fx.landed && fx.t > 4) { fx.landed = this.surfaceSpot(); }
-      if (fx.landed >= 0 && fx.landed !== undefined && fx.landed !== false) {
+      if (fx.t > 4 && fx.landed >= 0) {
         const up = this.upFor(fx.landed);
         baseMatrix(tmpM, this.feet(fx.landed, up), up, V().set(up.y, up.z, up.x));
         this.pool.push('lantern', tmpM, {}, { t: this.time, seed: 1 }, fade * 1.2, '#ffffff');

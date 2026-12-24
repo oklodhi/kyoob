@@ -140,6 +140,9 @@ export class Input {
 
   key(e) {
     if (e.target && /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+    // Space and Enter on a focused control (a notice's Watch or x, a menu button) belong to that
+    // control: the browser clicks it. They never reach the planet (Space would dig at the center).
+    if ((e.key === ' ' || e.key === 'Enter') && e.target && e.target.closest && e.target.closest('button, a[href], select, summary, [role="button"], [role="switch"], [role="tab"]')) return;
     const h = this.h, k = e.key;
     const map = {
       ArrowLeft: () => h.rotate(-0.12, 0), ArrowRight: () => h.rotate(0.12, 0), ArrowUp: () => h.rotate(0, -0.12), ArrowDown: () => h.rotate(0, 0.12),

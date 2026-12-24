@@ -56,6 +56,16 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .toast.sticky { padding-right: 6px; box-shadow: 0 0 0 1.5px rgba(255, 210, 58, 0.55); }
 .toastX { flex: none; width: 28px; height: 28px; margin-left: 2px; border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.18); color: inherit; font: 700 17px/1 system-ui, sans-serif; cursor: pointer; pointer-events: auto; }
 .toast.out .toastX { pointer-events: none; }
+/* X1: a rare scene's notice has a Watch button. */
+.toastGo { flex: none; margin-left: 6px; padding: 6px 12px; border: 0; border-radius: 14px; background: #ffc83a; color: #3a2400; font: 700 13px/1 system-ui, sans-serif; cursor: pointer; pointer-events: auto; }
+.toastGo:focus-visible, .toastX:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.toast.out .toastGo { pointer-events: none; }
+.toast.tap.ended { cursor: default; }
+/* X1: a 2 s gold glow at the screen edges when a rare scene starts (none with reduce motion). */
+#rareGlow { position: fixed; inset: 0; z-index: 5; pointer-events: none; opacity: 0; box-shadow: inset 0 0 70px 24px rgba(255, 196, 58, 0.8), inset 0 0 180px 40px rgba(255, 170, 40, 0.35); }
+#rareGlow.pulse { animation: rareGlow 2s ease-in-out; }
+body.reduce-motion #rareGlow.pulse { animation: none !important; }
+@keyframes rareGlow { 0% { opacity: 0; } 30% { opacity: 1; } 55% { opacity: 0.5; } 75% { opacity: 0.85; } 100% { opacity: 0; } }
 .toast.out { animation: toastOut 0.3s ease-in forwards; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(-8px) scale(0.96); } }
 @keyframes toastOut { to { opacity: 0; transform: translateY(-6px); } }
@@ -101,6 +111,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .close { width: 34px; height: 34px; border-radius: 50%; background: rgba(120, 110, 180, 0.16); display: grid; place-items: center; font-size: 18px; }
 .tabs { display: flex; gap: 4px; padding: 3px; border-radius: 14px; background: rgba(120, 110, 180, 0.14); margin: 0 4px 10px; }
 .tabs button { flex: 1; height: 34px; border-radius: 11px; font-weight: 650; font-size: 14px; }
+.tabs.four button { min-width: 0; font-size: 12px; padding: 0 2px; } /* a Waiting tab joins (X1) */
 .tabs button.on { background: var(--glass-strong); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1); }
 .row { display: flex; align-items: center; gap: 12px; padding: 10px 6px; border-bottom: 1px solid var(--line); }
 .row:last-child { border-bottom: 0; }

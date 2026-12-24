@@ -119,6 +119,16 @@ const ui = new UI(document.body, {
     renderer.focusOn(renderer.cellPos(cell), { up: life.upFor(cell), instant: !!settings.reduceMotion });
     life.mark(cell, opts);
   },
+  // A rare scene's Watch button: turn to the scene's own visuals (life.rareAnchor), met where
+  // they will be when the 0.8 s turn ends. No marker: the scene itself is the thing to see.
+  watchRare(fx) {
+    const instant = !!settings.reduceMotion;
+    const a = life.rareAnchor(fx, instant ? 0 : 0.8);
+    lastWatch = a;
+    if (!a) return;
+    spin.x = spin.y = 0;
+    renderer.focusOn(a.point, { up: a.up, px: a.px, instant });
+  },
   takeAndGo(i) {
     if (!state.level.rewardTaken) { S.chooseReward(state, i); audio.ui('reward'); }
     S.nextWorld(state);
@@ -126,6 +136,7 @@ const ui = new UI(document.body, {
     saveState(state);
   },
 });
+life.onRareEnd = (fx) => ui.endNotice(fx);
 const fly = new FlyLayer(ui.$('cShards'), ui.$('cShards').querySelector('.gauge'));
 
 function applySetting(k, v) {
@@ -175,6 +186,7 @@ function updateSky(force) {
 // chips when it did not (reduce motion, rate cap, off screen). Glass adds a quiet clink on the
 // player's own break or when its shards show, so off-screen crew work stays silent.
 const _softP = new THREE.Vector3(), _blastP = new THREE.Vector3(), _blastU = new THREE.Vector3();
+let lastWatch = null; // where the last Watch turned to: { point, up, px } (read by the browser tests)
 let softShownCell = -1; // the last cell whose break started a burst (read by onTap after drain)
 function softBreak(ev) {
   const shown = !settings.reduceMotion && ambientFx.softBurst(renderer.cellPos(ev.cell, _softP), ev.mat);
@@ -256,9 +268,19 @@ function drain() {
       case 'guardLeaves': ui.toast('The guard wandered off'); break;
       case 'crewLost': ui.toast(`A ${CREW.types[ev.type].name} was lost`, 'Gone for this world', crewIcon(ev.type, 32)); break;
       case 'rare': {
+        // X1 (design-r7 item 14): a located notice with Watch, a gold edge pulse, the music ducks
+        // under the rare sting. life.onEvent above started the scene's visuals (at least 45 s).
         const def = RARE_EVENTS.find((x) => x.id === ev.id);
+        let fx = null;
+        for (let i = life.fx.length - 1; i >= 0 && !fx; i--) if (life.fx[i].kind === ev.id) fx = life.fx[i];
+        audio.duck();
         audio.ui('rare');
-        ui.toast(`${def.name}`, `${def.scenes[ev.scene]}${ev.isNew ? ' · new scene' : ''}`, badge('spark', '#ffb02a', 32), { important: true });
+        ui.rarePulse();
+        // A scene with a place gets a located notice; one with nothing to show (the pair with no
+        // home) keeps the plain notice. When the scene ends, life.onRareEnd updates it.
+        const located = !!life.rareAnchor(fx);
+        ui.toast(`${def.name}`, `${def.scenes[ev.scene]}${ev.isNew ? ' · new scene' : ''}`, badge('spark', '#ffb02a', 32),
+          located ? { important: true, sticky: true, key: `rare:${ev.id}`, action: 'Watch', fx, onTap: () => ui.h.watchRare(fx) } : { important: true });
         break;
       }
       case 'pairLeaves': ui.toast('The couple moved out', 'Their home is gone'); break;
@@ -766,4 +788,5 @@ window.__kyoob = {
   get inputLog() { return input.log; },
   requestSave,
   pauseRender(v) { renderPaused = v; },
+  get lastWatch() { return lastWatch; },
 };

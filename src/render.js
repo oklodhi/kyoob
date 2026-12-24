@@ -351,7 +351,7 @@ export class Renderer {
 
   // ---------- world ----------
   setWorld(state) {
-    this._focus = null; // a focus animation never carries into a new world
+    this._focus = null; this._focusPan = 0; // a focus animation never carries into a new world
     this.state = state;
     const w = state._w;
     this.w = w;
@@ -574,12 +574,24 @@ export class Renderer {
   nearDistance() { return this.groundZ() + 1 / Math.tan(this.halfNarrow()); }
   get zoom() { return this.fitDistance() / (this.dist || this.fitDistance()); }
 
+  // How far the view may pan off the planet's middle at camera distance d: none when zoomed out.
+  _panLimit(d) {
+    const far = this.fitDistance();
+    const t = Math.max(0, Math.min(1, (far - d) / Math.max(1, far - GAME.planet)));
+    return t * (GAME.planet / 2 + 2);
+  }
+  // The farthest camera distance whose pan limit reaches `pan` (the inverse of _panLimit).
+  _panDistance(pan) {
+    const far = this.fitDistance();
+    return far - Math.min(1, pan / (GAME.planet / 2 + 2)) * Math.max(1, far - GAME.planet);
+  }
   _placeCamera() {
     if (!this.dist) this.dist = this.fitDistance();
     const far = this.fitDistance();
     this.dist = Math.min(this.dist, far);
-    const t = Math.max(0, Math.min(1, (far - this.dist) / Math.max(1, far - GAME.planet)));
-    const lim = t * (GAME.planet / 2 + 2);
+    // A focus on a point beyond the pan limit (high above a face's edge) may pan that far, until
+    // the player moves the camera.
+    const lim = Math.max(this._panLimit(this.dist), this._focusPan || 0);
     this.pan.clampScalar(-lim, lim);
     this.camera.position.set(this.pan.x, this.pan.y, this.dist);
     this.camera.lookAt(this.pan.x, this.pan.y, 0);
@@ -594,7 +606,7 @@ export class Renderer {
   // - The planet keeps the orientation the player gives it. Nothing rolls it back by itself
   //   (owner request, round 7). Only the reset-view key levels it on purpose.
   // - The camera only moves out by itself when it would clip into terrain.
-  _userCam() { this._camAt = this._userAt = performance.now(); this._focus = null; }
+  _userCam() { this._camAt = this._userAt = performance.now(); this._focus = null; this._focusPan = 0; }
   _height() { return Math.max(0.05, (this.dist || this.fitDistance()) - GAME.planet / 2); }
   rotateBy(dx, dy, user = true) {
     if (user) {
@@ -650,7 +662,7 @@ export class Renderer {
   }
   // opts.level: also roll the planet level (the reset-view key). Ambient mode keeps the roll.
   resetView(opts = { level: true }) {
-    this._focus = null;
+    this._focus = null; this._focusPan = 0;
     this.dist = this.fitDistance(); this.pan.set(0, 0); this._zoomGoal = 0;
     const a = opts.level ? this._levelAngle() : 0;
     if (a) this.rollBy(a, false);
@@ -667,19 +679,40 @@ export class Renderer {
     // Seen a little from the side, so a chest's light column rises up the screen instead of
     // pointing at the lens and hiding the chest. A deep, narrow pit would hide it at an angle:
     // then steeper, down to straight above.
+    // The pan limit (_placeCamera) also bounds the tilt: a tilted view pans the point off the
+    // planet's middle, and a pan past the limit at the goal zoom would leave the point off
+    // center. Take the most tilted view that is clear and fits; else the first clear one.
     const tilts = opts.tilt !== undefined ? [opts.tilt] : [0.45, 0.3, 0.15, 0];
-    let q1 = null;
-    for (const tilt of tilts) {
-      q1 = this._facing(cur, tilt);
-      if (this._clearAbove(point, new THREE.Vector3(0, 0, 1).applyQuaternion(q1.clone().invert()))) break;
-    }
-    // Where the point lands once turned: pan to it, and measure the zoom from its height.
-    const p1 = point.clone().applyQuaternion(q1), r = p1.z;
     const tv = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const px = opts.px || 48;
     const far = this.fitDistance();
-    // Never closer than the zoom limit, so the next wheel or pinch does not jump.
-    const d1 = THREE.MathUtils.clamp(r + (this.vh || 800) / (2 * tv * px), Math.min(Math.max(r + 2.5, this.nearDistance()), far), far);
+    let fit = null, clear = null, last = null;
+    const clears = [];
+    for (const tilt of tilts) {
+      const q = this._facing(cur, tilt);
+      // Where the point lands once turned: pan to it, and measure the zoom from its height.
+      const p = point.clone().applyQuaternion(q), r = p.z;
+      // Never closer than the zoom limit, so the next wheel or pinch does not jump.
+      const dMin = Math.min(Math.max(r + 2.5, this.nearDistance()), far);
+      const d = THREE.MathUtils.clamp(r + (this.vh || 800) / (2 * tv * px), dMin, far);
+      last = { q, p, d, dMin };
+      if (!this._clearAbove(point, new THREE.Vector3(0, 0, 1).applyQuaternion(q.clone().invert()))) continue;
+      if (!clear) clear = last;
+      clears.push(last);
+      if (Math.max(Math.abs(p.x), Math.abs(p.y)) <= this._panLimit(d) + 1e-3) { fit = last; break; }
+    }
+    // No clear view fits at the asked zoom (a point high above a face's edge): come closer, to a
+    // zoom whose pan limit reaches the point (with half a block to spare), on the most tilted
+    // clear view the zoom limit allows.
+    for (const c of fit ? [] : clears) {
+      const need = Math.max(Math.abs(c.p.x), Math.abs(c.p.y)) + 0.5;
+      if (need > this._panLimit(-Infinity)) continue; // beyond the limit even fully zoomed in
+      const d = this._panDistance(need);
+      if (d >= c.dMin) { fit = { ...c, d: Math.min(d, c.d) }; break; }
+    }
+    const { q: q1, p: p1, d: d1 } = fit || clear || last; // none clear: straight above, as before
+    // Nothing fits even up close: allow this focus the pan it needs, so the point is centered.
+    this._focusPan = fit ? 0 : Math.max(Math.abs(p1.x), Math.abs(p1.y));
     this._zoomGoal = 0; this._place = null; // a focus (chest, notice) takes over the placing zoom
     this._focus = { q0: this.rot.clone(), q1, d0: this.dist || far, d1, p0: this.pan.clone(), p1: new THREE.Vector2(p1.x, p1.y), t0: performance.now(), dur: 800 };
     if (opts.instant) this._stepFocus(Infinity);

@@ -37,7 +37,7 @@ const VARIANT_DOT = ['#d8d0c8', '#8a7a6a', '#a8d8ff', '#ff9a5a', '#ffd45a', '#6a
 const REWARD_CARD_MS = 2600;
 const BANNER_MS = 1800; // the new world banner
 // Toasts on screen at once, and how many important ones wait (in ambient mode or when full).
-const TOAST_MAX = 4, STICKY_MAX = 2, TOAST_QUEUE_MAX = 6, TOAST_MS = 2800, TOAST_GAP_MS = 650;
+const TOAST_MAX = 4, STICKY_MAX = 3, MISSED_MAX = 12, TOAST_QUEUE_MAX = 6, TOAST_MS = 2800, TOAST_GAP_MS = 650;
 // Companion buffs: the cap per type in percent, from content.js BUFFS (fallback 50).
 const BUFF_CAP_PCT = C.BUFFS && C.BUFFS.capPerType ? Math.round(C.BUFFS.capPerType * 100) : 50;
 const BUFF_NAME = C.BUFFS && C.BUFFS.names ? Object.fromEntries(Object.entries(C.BUFFS.names).map(([k, v]) => [k, v.toLowerCase()])) : { hitSpeed: 'hit speed', hitPower: 'hit power', shards: 'shard gain' };
@@ -90,6 +90,7 @@ export class UI {
           <button class="chip glass" id="cGems" data-what="Gems"><i class="gauge"></i><i class="glint"></i>${GEM_SVG}<span>0</span></button>
         </div>
       </div>
+      <div id="rareGlow" aria-hidden="true"></div>
       <div id="toasts" aria-live="polite"></div>
       <div id="effects"></div>
       <div id="placing" class="glass" hidden><span id="placeText"></span><button id="placeCancel">Done</button></div>
@@ -184,9 +185,10 @@ export class UI {
       return;
     }
     if (opts.sticky) {
-      // At most STICKY_MAX located notices stay; a newer one collapses the oldest away.
+      // At most STICKY_MAX located notices stay; a newer one moves the oldest to the Discovery
+      // Waiting tab, so it is not lost (design-r7 item 9).
       const st = [...box.children].filter((c) => c.dataset.sticky && !c.classList.contains('out'));
-      for (const c of st.slice(0, Math.max(0, st.length - STICKY_MAX + 1))) this.dropToast(c);
+      for (const c of st.slice(0, Math.max(0, st.length - STICKY_MAX + 1))) { this.keepMissed(c); this.dropToast(c); }
     }
     if ([...box.children].filter((c) => !c.classList.contains('out')).length >= TOAST_MAX) {
       const plain = [...box.children].find((c) => !c.dataset.imp && !c.classList.contains('out'));
@@ -200,14 +202,22 @@ export class UI {
     if (opts.sticky) {
       // A located notice: stays until tapped (which goes there) or closed with its x.
       t.dataset.sticky = '1'; t.classList.add('sticky');
+      t._notice = { title, sub, icon, key, opts };
+      if (opts.action && opts.onTap) {
+        // A named action (rare scenes: "Watch") is a real button; Enter and Space work on it.
+        const a = el('button', 'toastGo', esc(opts.action));
+        a.addEventListener('click', (e) => { e.stopPropagation(); if (t.classList.contains('out') || t._ended) return; opts.onTap(); this.dropToast(t); });
+        t.appendChild(a);
+      }
       const x = el('button', 'toastX', '×');
       x.setAttribute('aria-label', 'Close');
       x.addEventListener('click', (e) => { e.stopPropagation(); this.dropToast(t); });
       t.appendChild(x);
     }
     if (opts.onTap) {
-      t.classList.add('tap'); t.setAttribute('role', 'button'); t.tabIndex = 0;
-      const go = (e) => { e.stopPropagation(); if (t.classList.contains('out')) return; opts.onTap(); if (opts.sticky) this.dropToast(t); };
+      t.classList.add('tap');
+      if (!opts.action) { t.setAttribute('role', 'button'); t.tabIndex = 0; } // with an action button, that button is the control
+      const go = (e) => { e.stopPropagation(); if (t.classList.contains('out') || t._ended) return; opts.onTap(); if (opts.sticky) this.dropToast(t); };
       t.addEventListener('click', go);
       t.addEventListener('keydown', (e) => { if (e.target !== t) return; /* Enter on the x closes */ if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(e); } });
     }
@@ -219,6 +229,51 @@ export class UI {
   clearStickyToasts() {
     for (const c of [...this.$('toasts').children]) if (c.dataset.sticky) c.remove();
     if (this.toastQ) this.toastQ = this.toastQ.filter((q) => !(q.opts && q.opts.sticky));
+    this.missed = [];
+  }
+  // A located notice pushed off the screen: keep it in Discovery, newest first.
+  keepMissed(t) {
+    const n = t._notice;
+    if (!n || t._ended) return; // an ended scene has nothing left to go to
+    this.missed = (this.missed || []).filter((m) => m.key !== n.key);
+    this.missed.unshift(n);
+    if (this.missed.length > MISSED_MAX) this.missed.length = MISSED_MAX;
+    if (this.sheet === 'disc') this.renderSheet();
+  }
+  missedHTML() {
+    if (!this.missed || !this.missed.length) return '';
+    return `<p class="lead">Notices that left the screen. Tap to go there.</p><div class="missed">${this.missed.map((m, i) => `<div class="row missedRow"><div class="ic">${m.icon || ''}</div><div class="tx"><b>${esc(m.title)}</b>${m.sub ? `<span>${esc(m.sub)}</span>` : ''}</div>${m.opts.onTap ? `<button class="btn" data-act="missed" data-k="${i}">${esc(m.opts.action || 'Go')}</button>` : ''}</div>`).join('')}</div>`;
+  }
+  // A rare scene ended: its notice says so and loses Watch (the x still closes it); one waiting
+  // in Discovery or in a queue expires or changes the same way. Nothing points at an empty spot.
+  endNotice(fx) {
+    const ENDED = 'Scene ended';
+    const plain = (opts) => { const o = { ...opts }; delete o.action; delete o.onTap; delete o.fx; return o; };
+    for (const t of this.$('toasts').children) {
+      if (!t._notice || t._notice.opts.fx !== fx) continue;
+      t._ended = true;
+      t.classList.add('ended'); // stays a touch target, so a tap on it never falls through to the planet
+      t.querySelector('.toastGo')?.remove();
+      const box = t.querySelector('div');
+      let small = box && box.querySelector('small');
+      if (box && !small) { small = document.createElement('small'); box.appendChild(small); }
+      if (small) small.textContent = ENDED;
+      t._notice = { ...t._notice, sub: ENDED, opts: plain(t._notice.opts) };
+    }
+    if (this.toastQ) for (const q of this.toastQ) if (q.opts && q.opts.fx === fx) { q.sub = ENDED; q.opts = plain(q.opts); }
+    if (this.burst) for (const b of this.burst) if (b[3] && b[3].fx === fx) { b[1] = ENDED; b[3] = plain(b[3]); }
+    const n = this.missed ? this.missed.length : 0;
+    if (n) { this.missed = this.missed.filter((m) => m.opts.fx !== fx); if (this.missed.length !== n && this.sheet === 'disc') this.renderSheet(); }
+  }
+  // A rare scene: a 2 s gold glow pulses at the screen edges. None with reduce motion.
+  rarePulse() {
+    const g = this.$('rareGlow');
+    if (!g || document.body.classList.contains('reduce-motion')) return;
+    g.classList.remove('pulse');
+    void g.offsetWidth; // restart the animation
+    g.classList.add('pulse');
+    clearTimeout(this.glowTimer);
+    this.glowTimer = setTimeout(() => g.classList.remove('pulse'), 2200);
   }
   dropToast(t) {
     if (t.classList.contains('out')) return;
@@ -257,7 +312,7 @@ export class UI {
     // A short animation on each counter when its value goes up.
     if (!this.tick) this.tick = { b: new Ticker(this.$('cBlocks'), 'tick-block', 300), g: new Ticker(this.$('cGems'), 'tick-gem', 500), s: new Ticker(this.$('cShards'), 'tick-shard', 350) };
     this.tick.b.set(P.stats.blocks); this.tick.g.set(P.gems); this.tick.s.set(P.shards);
-    const c = this.counts(state), total = c.ach + c.comp + c.blocks;
+    const c = this.counts(state), total = c.ach + c.comp + c.blocks + (this.missed ? this.missed.length : 0);
     const dd = this.$('dDisc');
     if (dd.dataset.n !== String(total)) { dd.dataset.n = String(total); dd.querySelector('.dockdot')?.remove(); if (total) dd.insertAdjacentHTML('beforeend', `<i class="dockdot">${total > 9 ? '9+' : total}</i>`); }
     const ready = L.endOffered;
@@ -450,11 +505,14 @@ export class UI {
   isFresh(key) { return !!(this.fresh && this.fresh.has(key)); }
 
   discHTML(s) {
+    // Located notices pushed off the screen wait in their own tab, shown only while it has some.
+    const wait = this.missed ? this.missed.length : 0;
+    if (this.tab === 'wait' && !wait) this.tab = 'ach';
     if (this.tab !== 'ach') this.markSeen(s, this.tab); else this.freshView = null;
     const n = this.counts(s);
     const tab = (k, label, c) => `<button data-act="tab" data-k="${k}" class="${this.tab === k ? 'on' : ''}">${label}${c ? `<i class="tabdot">${c > 9 ? '9+' : c}</i>` : ''}</button>`;
-    let h = `<div class="tabs">${tab('ach', 'Achievements', n.ach)}${tab('comp', 'Companions', n.comp)}${tab('blocks', 'Blocks', n.blocks)}</div>`;
-    return h + (this.tab === 'ach' ? this.achHTML(s) : this.tab === 'comp' ? this.compHTML(s) : this.blocksHTML(s));
+    let h = `<div class="tabs${wait ? ' four' : ''}">${tab('ach', 'Achievements', n.ach)}${tab('comp', 'Companions', n.comp)}${tab('blocks', 'Blocks', n.blocks)}${wait ? tab('wait', 'Waiting', wait) : ''}</div>`;
+    return h + (this.tab === 'wait' ? this.missedHTML() : this.tab === 'ach' ? this.achHTML(s) : this.tab === 'comp' ? this.compHTML(s) : this.blocksHTML(s));
   }
 
   // All achievements: earned ones first by date (newest first), then the locked ones.
@@ -590,6 +648,14 @@ export class UI {
       case 'place': this.h.placeMode('crew', Number(k)); break;
       case 'tool': this.h.buyTool(Number(b.dataset.c)); this.renderSheet(); break;
       case 'claim': { const r = this.h.claim(k); if (r && r.ok) this.flyGems(b, r.gems); this.renderSheet(); break; }
+      case 'missed': { // go to a notice kept in Discovery; it leaves the list
+        const m = this.missed && this.missed[Number(k)];
+        if (!m) break;
+        this.missed.splice(Number(k), 1);
+        this.closeSheet();
+        m.opts.onTap();
+        break;
+      }
       case 'tab': if (this.tab !== k) { this.freshView = null; this.fresh = null; } this.tab = k; this.renderSheet(); this.$('sheetBody').scrollTop = 0; break;
       case 'unlock': this.h.unlock(Number(k)); this.renderSheet(); break;
       case 'deploy': this.h.placeMode('companion', Number(k)); break;

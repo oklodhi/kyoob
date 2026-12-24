@@ -20,7 +20,8 @@ try {
     const at = (i) => [i % G, ((i / G) | 0) % G, (i / (G * G)) | 0];
     const idx = (p) => p[0] + G * (p[1] + G * p[2]);
     // For each closed cave: its cell nearest the surface, and the straight shaft above it.
-    // A clean shaft is all solid (no other air or cave on the way).
+    // A clean shaft is all diggable (no other air or cave on the way, and no water, lava or core:
+    // devBreak cannot break those, so the shaft would never reach the cave and no notice comes).
     const best = new Map();
     for (let i = 0; i < w.N; i++) {
       const id = w.caveId[i];
@@ -34,7 +35,8 @@ try {
         if (r[ax] < 0 || r[ax] >= G) break;
         const j = idx(r);
         if (w.type[j] === 0 && w.reach[j]) break; // open sky
-        if (w.type[j] === 0 || w.caveId[j] >= 0) { ok = false; break; }
+        const m = K.MATERIALS[w.type[j]];
+        if (w.type[j] === 0 || w.caveId[j] >= 0 || m.liquid || m.core) { ok = false; break; }
         shaft.push(j);
       }
       if (!ok || !shaft.length) continue;
@@ -60,10 +62,28 @@ try {
   assert.equal(await notice(B).count(), 1, 'second cave notice still there after 8 s');
   await page.screenshot({ path: `${OUT}/b7-notices.png` });
 
-  // Tap the first notice (on its text, not its x).
-  const tb = await notice(A).boundingBox();
-  await page.touchscreen.tap(tb.x + 24, tb.y + tb.height / 2);
-  await page.waitForTimeout(1800); // 0.8 s ease plus slow software frames
+  // A tap at a measured spot, once nothing can move it: plain toasts (achievements) leave on a
+  // timer and shift the notices below them, so wait until only located notices are on screen,
+  // then until the element holds still and is the one hit there.
+  const tapAt = async (loc, dx = null) => {
+    await page.waitForFunction(() => [...document.querySelectorAll('#toasts .toast')].every((t) => t.dataset.sticky && !t.classList.contains('out')), null, { timeout: 10000 }).catch(() => {});
+    let prev = null;
+    for (let k = 0; k < 80; k++) {
+      const b = await loc.boundingBox();
+      const x = b && (dx === null ? b.x + b.width / 2 : b.x + dx), y = b && b.y + b.height / 2;
+      const hit = b && await loc.evaluate((e, [x, y]) => e.contains(document.elementFromPoint(x, y)), [x, y]);
+      if (hit && prev && Math.abs(prev.x - b.x) < 0.5 && Math.abs(prev.y - b.y) < 0.5) return page.touchscreen.tap(x, y);
+      prev = b;
+      await page.waitForTimeout(120);
+    }
+    throw new Error('element never held still for a tap');
+  };
+  // Tap the first notice (on its text, not its x). Then wait for the tap to land (the click comes
+  // a little after the touch) and for the 0.8 s focus to end: software frames are slow.
+  await tapAt(notice(A), 24);
+  await page.waitForFunction((id) => !document.querySelector(`.toast.sticky[data-key="cave${id}"]:not(.out)`), A.id, { timeout: 8000 });
+  await page.waitForFunction(() => !window.__kyoob.renderer._focus, null, { timeout: 8000 });
+  await page.waitForTimeout(200);
   await page.screenshot({ path: `${OUT}/b7-focus.png` });
   const r = await page.evaluate((mouth) => {
     const K = window.__kyoob, R = K.renderer, L = K.life;
@@ -77,12 +97,14 @@ try {
     `cave mouth at ${r.m.x.toFixed(0)},${r.m.y.toFixed(0)}: not in the central 30%`);
   assert.equal(r.marker, A.mouth, 'marker on the cave mouth');
   assert.ok(r.inScene && r.mk && !r.mk.behind && r.mk.x > 0 && r.mk.x < r.vw && r.mk.y > 0 && r.mk.y < r.vh, `marker visible on screen: ${JSON.stringify(r.mk)}`);
+  await notice(A).waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
   assert.equal(await notice(A).count(), 0, 'the tapped notice is gone');
 
   // Close the second notice with its x.
-  const xb = await notice(B).locator('.toastX').boundingBox();
-  await page.touchscreen.tap(xb.x + xb.width / 2, xb.y + xb.height / 2);
-  await page.waitForTimeout(800);
+  // A closed notice slides out and is removed by a 320 ms timer, which a busy main thread (slow
+  // software frames) can delay well past a fixed wait: wait for it to go.
+  await tapAt(notice(B).locator('.toastX'));
+  await notice(B).waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
   assert.equal(await notice(B).count(), 0, 'closed notice is gone');
   out.errors = errors;
   assert.deepEqual(errors, []);

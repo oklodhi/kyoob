@@ -63,14 +63,27 @@ export class Audio {
     this.master = c.createGain(); this.master.gain.value = 0.8; this.master.connect(c.destination);
     this.sfx = c.createGain(); this.sfx.gain.value = this.sound ? 0.55 : 0; this.sfx.connect(this.master);
     this.mus = c.createGain(); this.mus.gain.value = this.music ? 0.22 : 0;
+    // The duck gain sits after the music volume, so ducking never fights the music setting.
+    this.duckG = c.createGain(); this.duckG.gain.value = 1;
     const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 2400;
-    this.mus.connect(lp); lp.connect(this.master);
+    this.mus.connect(this.duckG); this.duckG.connect(lp); lp.connect(this.master);
     // A short noise buffer for every noisy sound.
     const len = c.sampleRate;
     this.noise = c.createBuffer(1, len, c.sampleRate);
     const d = this.noise.getChannelData(0);
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     this._startMusic();
+  }
+
+  // Lower the music for a moment (a rare scene's sting plays over it), then bring it back.
+  duck(sec = 3.5, level = 0.25) {
+    if (!this.ctx || !this.duckG) return;
+    const g = this.duckG.gain, t = this.ctx.currentTime;
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(g.value, t);
+    g.linearRampToValueAtTime(level, t + 0.25);
+    g.setValueAtTime(level, t + sec);
+    g.linearRampToValueAtTime(1, t + sec + 1.2);
   }
 
   setSound(on) { this.sound = on; if (this.sfx) this.sfx.gain.value = on ? 0.55 : 0; }
