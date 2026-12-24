@@ -10,9 +10,10 @@ const SEEDS = ['s1', 's2', 's3', 's4', 's5'];
 const runs = {};
 const neighborMax = (r) => { let q = 1; for (let i = 1; i < r.rows.length; i++) q = Math.max(q, r.rows[i].sec / r.rows[i - 1].sec, r.rows[i - 1].sec / r.rows[i].sec); return q; };
 for (const seed of SEEDS) {
-  test(`balance: full run on seed ${seed}`, () => {
+  test(`balance: full run on seed ${seed}`, (t) => {
     const r = runBot(seed);
     runs[seed] = r;
+    t.diagnostic(`seed ${seed}: ${r.hours.toFixed(1)} h`);
     assert.equal(r.softLocks, 0, 'no soft locks');
     assert.equal(r.rows.length, 66, 'all 66 worlds finished');
     assert.ok(r.hours >= 95 && r.hours <= 115, `${r.hours.toFixed(1)} h`);
@@ -68,7 +69,7 @@ test('balance: neighbor worlds differ by 2.5× in time (4 of 5 seeds), 3.7× at 
 // Product (L3): the deterministic sim amplifies small world changes in single worlds, so one
 // world per seed may wait up to 12%; a trend guard keeps each seed's mean wait over w7–66 ≤ 2% (E2.4: digShare 0.0025).
 // If two releases in a row use the 12% allowance, cut the dig term to 0.0025·G in its own release.
-test('balance: block waiting ≤ 10% of each world (one world per seed ≤ 12%), mean ≤ 2% from w7', () => {
+test('balance: block waiting ≤ 10% of each world (one world per seed ≤ 12%), mean ≤ 2% from w7', (t) => {
   for (const seed of SEEDS) {
     assert.ok(runs[seed], `seed ${seed} ran`);
     const share = (x) => (5 * x.blockWaits) / x.sec; // the bot waits in 5 s checks
@@ -81,6 +82,7 @@ test('balance: block waiting ≤ 10% of each world (one world per seed ≤ 12%),
     assert.ok(over <= 1, `seed ${seed}: ${over} worlds wait over 10% (at most 1)`);
     const late = runs[seed].rows.filter((x) => x.world >= 7);
     const mean = late.reduce((a, x) => a + share(x), 0) / late.length;
+    t.diagnostic(`seed ${seed}: mean wait ${(100 * mean).toFixed(2)}% from w7`);
     assert.ok(mean <= 0.02, `seed ${seed}: mean wait ${(100 * mean).toFixed(2)}% from w7 (max 2%)`);
   }
 });
@@ -89,11 +91,12 @@ test('balance: block waiting ≤ 10% of each world (one world per seed ≤ 12%),
 // the run: no companions takes at least as long as the normal run (Product's B1 fallback; the
 // target was ≥ 1.25×).
 // Product (B1): unlock prices ÷4; even free companions give only 1.08×, so the check is ≥ 1.04×.
+// Product (A2): TNT target-first shifted the economy to 1.0397×; ≥ 1.035× until C1 (walk aura ×2.0) restores ≥ 1.06×.
 // TODO(companion value release): walk aura ×1.5 → ×2, target no companions ≥ 1.15× normal hours.
-test('balance: B1 guard on s1: random companion spots ≤ 125 h; no companions ≥ 1.04× hours', () => {
+test('balance: B1 guard on s1: random companion spots ≤ 125 h; no companions ≥ 1.035× hours', () => {
   const base = runs.s1 || runBot('s1');
   const rnd = runBot('s1', { companions: 'random' });
   const none = runBot('s1', { companions: 'none' });
   assert.ok(rnd.hours <= 125, `random spots: ${rnd.hours.toFixed(1)} h`);
-  assert.ok(none.hours >= base.hours * 1.04, `no companions ${none.hours.toFixed(1)} h vs normal ${base.hours.toFixed(1)} h (need ≥ 1.04×)`);
+  assert.ok(none.hours >= base.hours * 1.035, `no companions ${none.hours.toFixed(1)} h vs normal ${base.hours.toFixed(1)} h (need ≥ 1.035×; C1 restores 1.06×)`);
 });

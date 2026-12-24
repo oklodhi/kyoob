@@ -174,7 +174,7 @@ function updateSky(force) {
 // the other action particles. Returns true if a burst started; the player's tap shows its usual box
 // chips when it did not (reduce motion, rate cap, off screen). Glass adds a quiet clink on the
 // player's own break or when its shards show, so off-screen crew work stays silent.
-const _softP = new THREE.Vector3();
+const _softP = new THREE.Vector3(), _blastP = new THREE.Vector3(), _blastU = new THREE.Vector3();
 let softShownCell = -1; // the last cell whose break started a burst (read by onTap after drain)
 function softBreak(ev) {
   const shown = !settings.reduceMotion && ambientFx.softBurst(renderer.cellPos(ev.cell, _softP), ev.mat);
@@ -207,6 +207,10 @@ function drain() {
         life.splash(ev.cell, col);
         if (!settings.reduceMotion) ambientFx.chips(renderer.cellPos(ev.cell).addScaledVector(up, 0.5), up, col, 10, 1.6, 0.12);
         audio.ui('splash');
+        break;
+      }
+      case 'blast': { // A2: TNT explosion: chips + one flash point in the ambient fx ring (capped there); no flash with reduce motion
+        ambientFx.blastFx(renderer.cellPos(ev.cell, _blastP), life.upFor(ev.cell, _blastU), ev.mat, !settings.reduceMotion); // ev.mat: the target may have broken
         break;
       }
       case 'caveAir': for (const c of ev.cells) renderer.markCell(c); break;

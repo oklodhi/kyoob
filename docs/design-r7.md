@@ -70,14 +70,17 @@ A first-time player reads "Rock 212/300" as a crafting need, like Minecraft. Ris
 | Netheright Bore | Its big drill spins with ember sparks. On each break it lunges into the hole. | unchanged |
 | Void Engine | The target block shrinks and swirls into a small purple vortex, then the pieces are pulled into its core (inward chips, not outward). | unchanged |
 
-**TNT blast rule (decided: plus shape).** A TNTeam unit saves its hits and lets them go as one blast every `blastSec`. The blast hits the target block and its up to 6 face neighbors (a 3D plus shape: it reads clearly on voxels and never digs a deep pit). The saved hits are split equally over the diggable, unprotected cells of the plus. Damage per second stays the same as today, so balance does not change (it only wastes less overkill).
+**TNT blast rule (decided: plus shape, target first; Product change in A2).** A TNTeam unit saves its hits and lets them go as one blast every `blastSec`. The blast hits the target block and its up to 6 face neighbors (a 3D plus shape: it reads clearly on voxels and never digs a deep pit). The saved hits go to the target first, until it breaks. Any overflow goes in equal shares to the eligible neighbors, in the fixed order +x, −x, +y, −y, +z, −z (deterministic). A neighbor that needs less than its share breaks, and the rest is shared again over the others. Hits left when every cell broke carry to the next blast (at most one blast's worth). So neighbors take damage only when there is overflow. Damage per second stays the same as a unit of the same hits a second:
+- the unit keeps saving hits while it walks (at most one blast's worth);
+- on soft blocks the blast goes off early, as soon as the saved hits break every eligible cell, so no hit is wasted;
+- blast damage does not heal (the crew heal would take back the overflow on the neighbors).
 `blastSec = max(1.2, 3.0 − 0.1 × (n − 1))`, with n = TNTeam units on this planet. One TNTeam blasts every 3 s, 19 or more blast every 1.2 s. More TNTeam means faster, livelier blasts: that is "speed fits the unlock and level".
-A blast never hits a cell with a chest, the pair's home before the end, or a cell with a crew unit or companion in it (those cells are skipped, their share goes to the target).
+A blast never hits a cell with a chest, the pair's home before the end, or a cell with a crew unit or companion in it. Those cells are skipped and get no share.
 
 ### Code
 - models.js: new part anims (`fists`, `beamLen`, `ring`), and `pose.work` (0..1) next to `pose.swing`. Goalem arms use `swing` on both arms with a half-phase offset. Beam = one stretched glow box part in the beeken model, length set per instance (no new mesh).
 - life.js crew loop (line ~176): set `pose` per type. Beam length = distance to `u.target`. Void and sculk block effects: life.js passes `u.target` + progress to `renderer.markWork(cell, kind, k)`; render.js tints/scales that cell in the existing block shader via a small uniform array (max 16 cells).
-- sim.js `stepCrew` and `stepCrewCoarse`: TNT path: `u.blast` timer, `blastCells(state, cell)`. Event `{kind:'blast', cell, n}` for the view.
+- sim.js `stepCrew` and `stepCrewCoarse`: TNT path: `u.blast` timer, `blastCells(state, cell)`. Event `{kind:'blast', cell, n, dealt}` for the view (n: cells hit; dealt: the blast's own damage). Saves keep `u.blastT` and `u.blastHits`.
 - main.js drain: `blast` → explosion FX (ambient.js chips + one flash point).
 
 ### Budgets
@@ -86,7 +89,7 @@ A blast never hits a cell with a chest, the pair's home before the end, or a cel
 - Work-cell uniforms: 16 cells max.
 
 ### Acceptance
-- node: one TNTeam on a flat test area: over 30 s it deals the same total damage ±5% as a 12 hits/s unit, in ≥ 9 blasts of up to 7 cells. A chest cell next to the target keeps its hp.
+- node: one TNTeam on a flat test area: over 30 s it deals the same total damage ±5% as a 12 hits/s unit, in ≥ 9 blasts of up to 7 cells (the hits still saved at 30 s count). A chest cell next to the target keeps its hp. Neighbors take damage only when there is overflow.
 - node: catch-up of 1 h with TNTeam gives the same blocks ±3% as 1 s steps (existing catch-up parity test, with TNT added).
 - node: blastSec = 3.0 for 1 unit, 1.2 for 19+.
 - browser: 200 crew mix (incl. 40 TNTeam, 40 Beeken): perf case passes; screenshot contact sheet of the 8 crew types mid-hit for review.

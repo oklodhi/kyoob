@@ -43,6 +43,14 @@ const LAND_DUR = 0.6, LAND_HALF = 0.75, LAND_W = 0.16, LAND_LIFT = 0.07, CREW_DR
 const WORK_EASE = 6, SPIN_IDLE = 1.5, SPIN_WORK = 26, SPARK_EVERY = 0.25, FIST_SIDE = 0.2, TAU = Math.PI * 2;
 const SWING_MAX = 3, RATE_EVERY = 1;
 const _wp = new THREE.Vector3(), _wd = new THREE.Vector3();
+// TNTeam (A2, design-r7 item 2): no swing. CHARGE_AT s after its last blast (sim u.blastT goes back
+// to 0) it drops a lit TNT (models.js tntCharge) on its target, falling CHARGE_DROP blocks in
+// CHARGE_FALL s, then steps back BACK_DIST blocks; the sim's blast event blows it up (main.js FX).
+// Reduce motion: the charge just appears, the unit stays put. Pooled instances only; no allocation.
+const CHARGE_AT = 0.25, CHARGE_FALL = 0.18, CHARGE_DROP = 0.45, CHARGE_SIDE = 0.42, BACK_DIST = 0.35, BACK_EASE = 9;
+const CHARGE_LOOK = { p: '#e84a3c', w: '#f4f0e8', k: '#2a2a2e', glow: '#ffd23a' };
+const _chargePose = { t: 0, walk: 0, swing: -1, seed: 0 };
+const _tf = new THREE.Vector3(), _tp = new THREE.Vector3(), _tM = new THREE.Matrix4();
 
 const RING_VS = `
 attribute vec3 aColor; attribute vec3 aUp; attribute float aEdge;
@@ -230,12 +238,15 @@ export class Life {
   }
 
   // Gravity points into the face that a cell is over: up is that face's outward normal.
-  upFor(cell) {
+  // out: an optional vector to write (no allocation).
+  upFor(cell, out = V()) {
     const w = this.w, G = w.G, h = G / 2;
-    const c = [cell % G - h + 0.5, ((cell / G) | 0) % G - h + 0.5, ((cell / (G * G)) | 0) - h + 0.5];
-    const ax = [0, 1, 2].reduce((a, b) => (Math.abs(c[b]) > Math.abs(c[a]) ? b : a), 0);
-    const d = [0, 0, 0]; d[ax] = Math.sign(c[ax]) || 1;
-    return V().set(d[0], d[1], d[2]);
+    const cx = cell % G - h + 0.5, cy = ((cell / G) | 0) % G - h + 0.5, cz = ((cell / (G * G)) | 0) - h + 0.5;
+    const ax = Math.abs(cx), ay = Math.abs(cy), az = Math.abs(cz);
+    // The largest axis wins; ties go to the first (x, then y), as before.
+    if (ax >= ay && ax >= az) return out.set(Math.sign(cx) || 1, 0, 0);
+    if (ay >= az) return out.set(0, Math.sign(cy) || 1, 0);
+    return out.set(0, 0, Math.sign(cz) || 1);
   }
 
   // Feet position: on top of the first solid block below the cell, along -up (gravity).
@@ -440,7 +451,8 @@ export class Life {
       if (!vis) {
         const upv = this.upFor(u.pos);
         vis = { cell: u.pos, from: this.feet(u.pos, upv), to: this.feet(u.pos, upv), t: 1, dur: 0.01, up: upv, seed: Math.random(), spawn: 0,
-          swing: -1, work: 0, spin: Math.random() * TAU, ph: Math.random(), land: 0, rate: 0, rateT: 0, rateCell: -1, fxT: 0 };
+          swing: -1, work: 0, spin: Math.random() * TAU, ph: Math.random(), land: 0, rate: 0, rateT: 0, rateCell: -1, fxT: 0,
+          bT: u.blastT || 0, since: CHARGE_AT, back: 0 };
         // Just placed by the player: drops in from CREW_DROP cells up (P1).
         if (this._dropIn && this._dropIn.delete(u.id)) vis.drop = 0;
         this.units.set(u.id, vis);
@@ -490,10 +502,12 @@ export class Life {
       }
       const sc = this._habit(u, vis, k, dt, pos, up, fw, pose, look);
       const working = pose.swing >= 0; // after habits: a habit pauses the work
+      if (u.type === S.TNT_TYPE) pose.swing = -1; // TNTeam: no swing, it drops a lit TNT (_tnt)
       vis.work += ((working ? 1 : 0) - vis.work) * Math.min(1, dt * WORK_EASE);
       vis.spin = (vis.spin + dt * (SPIN_IDLE + (SPIN_WORK - SPIN_IDLE) * vis.work)) % TAU;
       vis.swing = pose.swing;
       pose.work = vis.work; pose.spin = vis.spin;
+      if (u.type === S.TNT_TYPE) this._tnt(u, vis, pos, up, fw, dt, still, working && k >= 1);
       baseMatrix(tmpM, pos, up, fw);
       const scale = (0.6 + 0.4 * easeOut(vis.spawn)) * sc;
       if (working) this._workFx(u, vis, model, pos, up, tmpM, scale, dt, still);
@@ -759,6 +773,29 @@ export class Life {
       A.workFx('spark', _wp, up);
     }
   }
+  // TNTeam look (A2): the lit charge on the target and the step back. pos (feet) moves back in place;
+  // fw: toward the target. working: at its block, not walking or in a habit.
+  _tnt(u, vis, pos, up, fw, dt, still, working) {
+    const bT = u.blastT || 0;
+    if (bT < vis.bT - 1e-9) vis.since = 0; // the sim blasted since the last frame
+    vis.bT = bT;
+    vis.since += dt;
+    const lit = working && u.target >= 0 && this.w.type[u.target] !== 0 && vis.since >= CHARGE_AT;
+    // Sideways direction toward the target (fw without its up part); straight down: any side.
+    _tf.copy(fw).addScaledVector(up, -fw.dot(up));
+    const side = _tf.lengthSq() > 0.01;
+    if (side) _tf.normalize(); else _tf.set(up.y, up.z, up.x);
+    vis.back += ((lit && !still ? 1 : 0) - vis.back) * Math.min(1, dt * BACK_EASE);
+    if (lit) {
+      const d = still ? 1 : Math.min(1, (vis.since - CHARGE_AT) / CHARGE_FALL);
+      _tp.copy(pos).addScaledVector(_tf, side ? CHARGE_SIDE : 0).addScaledVector(up, CHARGE_DROP * (1 - d * d));
+      baseMatrix(_tM, _tp, up, _tf);
+      _chargePose.t = this.time; _chargePose.seed = vis.seed;
+      this.pool.push('tntCharge', _tM, CHARGE_LOOK, _chargePose, 1);
+    }
+    if (vis.back > 1e-3) pos.addScaledVector(_tf, -BACK_DIST * vis.back);
+  }
+
   // _wp = the face of block cell toward point p (planet space).
   _faceToward(cell, p) {
     this.r.cellPos(cell, _wp);

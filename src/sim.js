@@ -323,16 +323,18 @@ export function crewUnlocked() { return true; }
 
 // ---------- Damage ----------
 
-function applyDamage(state, cell, amount, source, crewShards = 1) {
+// heals: false for a TNT blast: its damage stays until the block is dug (the 5 s crew heal would
+// take back the overflow damage on a blast's neighbors; blasts keep the damage a second).
+function applyDamage(state, cell, amount, source, crewShards = 1, heals = true) {
   const w = state._w, L = state.level;
   const before = w.hp[cell];
   const dealt = Math.min(amount, before);
   w.hp[cell] = before - dealt;
   L.dealt += dealt;
   if (source === 'player' || source === 'crew') {
-    const h = L.hurt[cell] || (L.hurt[cell] = [0, 0, 0, 0]);
-    if (source === 'player') { h[0] += dealt; h[1] = L.time; } else {
-      h[2] += dealt; h[3] = L.time;
+    const h = heals ? L.hurt[cell] || (L.hurt[cell] = [0, 0, 0, 0]) : null;
+    if (source === 'player') { if (h) { h[0] += dealt; h[1] = L.time; } } else {
+      if (h) { h[2] += dealt; h[3] = L.time; }
       // Crew hits for the view (flying shards). Kept on the world object, so saves never hold it.
       const ch = w.crewHits || (w.crewHits = []);
       if (ch.length < 24) ch.push(cell);
@@ -819,6 +821,7 @@ export function placeCrew(state, type, airCell) {
   state.persist.shards -= cost;
   L.bought[type]++;
   const unit = { id: L.nextUnit++, type, pos: airCell, target: -1, travel: 0, budget: 0 };
+  if (type === TNT_TYPE) { unit.blastT = 0; unit.blastHits = 0; } // TNT blasts (saved)
   if (type === 0) {
     unit.gender = state._rng() < 0.5 ? 'm' : 'f'; // each villager is a random male or female
     const v = state.persist.stats.villagers || (state.persist.stats.villagers = { m: 0, f: 0 });
@@ -1205,6 +1208,8 @@ function surfaceDepth(w, i) {
 function walkTo(state, u, cell, dist) {
   const aura = inAura(state, u.pos) ? BUFFS.walkMult : 1;
   u.pos = cell;
+  const w = state._w;
+  if (w._occOn) w._occ[cell] = w._occOn; // TNT occupancy marks (see occBegin)
   u.travel += dist / (GAME.crewRunSpeed * potionEffects(state).runSpeed * aura);
 }
 export function inAura(state, cell) {
@@ -1220,8 +1225,11 @@ function stepCrew(state, dt) {
   // Buffs per unit by distance, once a step and again when the unit moves (not per hit).
   const pe = potionEffects(state), src = buffSources(state);
   w._buffSrc = src; // companion cells for this step (crew targets); never saved
+  const tnt = tntCount(state), sec = blastSec(tnt);
+  if (tnt) occBegin(state);
   for (const u of L.units) {
     let e = crewEffects(state, u, pe, src), at = u.pos;
+    if (u.type === TNT_TYPE) { stepTnt(state, u, dt, e, pe, src, sec, Infinity); continue; }
     let t = dt;
     if (u.travel > 0) {
       const used = Math.min(u.travel, t);
@@ -1251,6 +1259,164 @@ function stepCrew(state, dt) {
       }
     }
   }
+}
+
+// ---------- TNT blasts (design-r7 item 2) ----------
+// A TNTeam unit saves its hits (u.blastHits) while its blast timer (u.blastT) runs, and lets them go
+// as one blast every blastSec over the target and its face neighbors (see stepTnt, blast). Both are
+// saved with the unit. Blast damage does not heal (applyDamage heals = false): the crew heal would
+// take back overflow damage on the neighbors, and blasts keep the damage a second.
+export const TNT_TYPE = CREW.types.findIndex((t) => t.id === CREW.blast.type);
+export function blastSec(n) {
+  const B = CREW.blast;
+  return Math.max(B.min, B.base - B.step * (Math.max(1, n) - 1));
+}
+export function tntCount(state) {
+  let n = 0;
+  for (const u of state.level.units) if (u.type === TNT_TYPE) n++;
+  return n;
+}
+
+// Occupancy marks for blast skips (never saved): during a crew step w._occ[c] === w._occOn for every
+// cell that held a crew unit, a companion or the pair at the step start or that a unit walked into
+// since (walkTo). A superset of the occupied cells, so an unmarked cell is free; a marked one is
+// checked against the live positions. Outside a crew step (_occOn 0) every cell is checked.
+let occStamp = 0;
+function occBegin(state) {
+  const w = state._w, L = state.level;
+  if (!w._occ) w._occ = new Int32Array(w.N);
+  occStamp = (occStamp % 0x7ffffffe) + 1;
+  if (occStamp === 1) w._occ.fill(0);
+  const m = w._occ, k = occStamp;
+  for (const u of L.units) m[u.pos] = k;
+  for (const key in L.deployed) { const v = L.deployed[key]; if (v && v.cell >= 0) m[v.cell] = k; }
+  if (L.pair && L.pair.cell >= 0) m[L.pair.cell] = k;
+  w._occOn = k;
+}
+function occupied(state, n) {
+  const w = state._w, L = state.level;
+  if (w._occOn && w._occ[n] !== w._occOn) return false;
+  if (L.pair && L.pair.cell === n) return true;
+  for (const u of L.units) if (u.pos === n) return true;
+  for (const key in L.deployed) { const v = L.deployed[key]; if (v && v.cell === n) return true; }
+  return false;
+}
+
+// The plan of a blast at u.target by unit u (e: its crew effects): the target first, then its
+// diggable face neighbors (a 3D plus) in the fixed order +x, −x, +y, −y, +z, −z. Per cell: whether it
+// can take hits (ok: the target, and neighbors that are not kept whole: a chest, the pair's home
+// before the end, a cell with a crew unit, a companion or the pair in it), the hits that break it
+// (need) and its damage per hit; total: the hits that break every cell that can take hits.
+// One reused plan, no allocation.
+const PLAN = { m: 0, cells: new Int32Array(7), ok: new Uint8Array(7), need: new Float64Array(7), dmg: new Float64Array(7), give: new Float64Array(7), total: 0 };
+function fillPlan(state, cell) {
+  const w = state._w, G = w.G, P = PLAN;
+  const x = cell % G, y = ((cell / G) | 0) % G, z = (cell / (G * G)) | 0;
+  P.cells[0] = cell; P.ok[0] = 1; P.m = 1;
+  let onlyHome = -1;
+  for (let d = 0; d < 6; d++) {
+    const [dx, dy, dz] = NEIGHBORS6[d];
+    const nx = x + dx, ny = y + dy, nz = z + dz;
+    if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) continue;
+    const n = nx + G * (ny + G * nz);
+    if (!isDiggable(w.type[n])) continue;
+    let keep = false;
+    for (let c = 0; c < w.chests.length; c++) if (w.chests[c].cell === n && !w.chests[c].opened) { keep = true; break; }
+    if (!keep && protectedCell(state, n)) { if (onlyHome < 0) onlyHome = onlyProtectedLeft(state) ? 1 : 0; keep = !onlyHome; }
+    if (!keep) keep = occupied(state, n);
+    P.cells[P.m] = n; P.ok[P.m] = keep ? 0 : 1; P.m++;
+  }
+  return P;
+}
+function planBlast(state, u, e) {
+  const w = state._w, P = fillPlan(state, u.target);
+  P.total = 0;
+  for (let k = 0; k < P.m; k++) {
+    const c = P.cells[k];
+    P.dmg[k] = toolMult(state, u.type, w.type[c]) * e.crewDamage;
+    P.need[k] = P.ok[k] ? w.hp[c] / P.dmg[k] : 0;
+    P.total += P.need[k];
+  }
+  return P;
+}
+// The cells of a blast at `cell` and the neighbors kept whole (for tests and tools; allocates).
+export function blastCells(state, cell) {
+  const P = fillPlan(state, cell), cells = [], skip = new Set();
+  for (let k = 0; k < P.m; k++) { cells.push(P.cells[k]); if (!P.ok[k]) skip.add(P.cells[k]); }
+  return { cells, skip };
+}
+
+// One blast of unit u at its target, target first (Product, A2): the saved hits go to the target
+// until it breaks; the overflow goes in equal shares to the neighbors that can take hits (in the
+// plan's fixed order). A neighbor that needs less than its share breaks, and the rest is shared
+// again over the others. Hits left when every cell broke carry to the next blast (at most one
+// blast's worth). Neighbors take damage only when there is overflow.
+// P: the unit's plan, made by the caller just before (nothing changed since).
+function blast(state, u, e, rate, sec, P) {
+  const w = state._w, cell = u.target, m = P.m, give = P.give;
+  const mat = MATERIALS[w.type[cell]].name; // the view colors the chips (the target may break now)
+  let H = u.blastHits, W = 0;
+  give[0] = Math.min(H, P.need[0]); H -= give[0];
+  for (let k = 1; k < m; k++) { give[k] = P.ok[k] ? -1 : 0; W += P.ok[k]; }
+  for (let pass = 0; pass < m && W > 0 && H > 1e-12; pass++) { // water-fill: at most m passes
+    const share = H / W;
+    let broke = false;
+    for (let k = 1; k < m; k++) if (give[k] < 0 && P.need[k] <= share) { give[k] = P.need[k]; H -= P.need[k]; W--; broke = true; }
+    if (!broke) { for (let k = 1; k < m; k++) if (give[k] < 0) { give[k] = share; H -= share; } W = 0; }
+  }
+  let left = Math.max(0, H), n = 0, dealt = 0, hitTarget = false;
+  // Neighbors first, the target last: its break moves the unit into the hole.
+  for (let k = m - 1; k >= 0; k--) {
+    const c = P.cells[k], h = give[k];
+    if (!(h > 0)) continue;
+    if (!isDiggable(w.type[c])) { left += h; continue; } // crumbled by an earlier cell of this blast
+    n++;
+    dealt += Math.min(w.hp[c], h * P.dmg[k]);
+    if (applyDamage(state, c, h * P.dmg[k], 'crew', e.crewShards, false)) { if (k === 0) hitTarget = true; }
+    else (w._blastHurt || (w._blastHurt = new Set())).add(c); // blast damage is saved (serialize)
+  }
+  u.blastT = 0;
+  u.blastHits = Math.min(left, rate * sec);
+  state.events.push({ kind: 'blast', cell, mat, n, dealt }); // n: cells hit; dealt: the blast's own damage (not loose blocks that crumble)
+  if (hitTarget) { walkTo(state, u, cell, 1); u.target = -1; }
+}
+
+// TNT unit work for t seconds, the same on both step paths (the 1 s steps and the coarse catch-up
+// steps). The unit saves rate hits a second and the blast timer runs while it has work, also while
+// it walks (it steps back from the lit TNT and into the hole), so it keeps its full hits a second;
+// on a walk it saves at most one blast's worth. The blast goes off after blastSec, or earlier once
+// the saved hits break every cell of the plus (soft blocks: no hit is wasted). Returns false when
+// it stopped at stopAt (dealt; the coarse path's world-end gate).
+function stepTnt(state, u, t, e, pe, src, sec, stopAt) {
+  const L = state.level, w = state._w;
+  if (!(u.blastT >= 0)) u.blastT = 0;
+  if (!(u.blastHits >= 0)) u.blastHits = 0;
+  let at = u.pos, guard = 0;
+  u.budget = 0;
+  while (t > 1e-9 && guard++ < 100000) {
+    if (L.dealt >= stopAt) return false;
+    if (u.pos !== at) { e = crewEffects(state, u, pe, src); at = u.pos; }
+    const rate = CREW.types[u.type].hitsPerSec * GAME.crewHitsPerSec * e.crewRate;
+    if (u.travel > 0) {
+      const used = Math.min(u.travel, t);
+      u.travel -= used; t -= used;
+      u.blastT = Math.min(sec, u.blastT + used);
+      if (u.blastHits < rate * sec) u.blastHits = Math.min(rate * sec, u.blastHits + rate * used);
+      continue;
+    }
+    const valid = u.target >= 0 && isDiggable(w.type[u.target]) && (!protectedCell(state, u.target) || onlyProtectedLeft(state));
+    if (!valid) {
+      u.target = -1;
+      if (!chooseTarget(state, u, false)) break;
+      if (u.travel > 0) continue;
+    }
+    const P = planBlast(state, u, e);
+    const full = Math.max(0, (P.total - u.blastHits) / rate); // time until the saved hits clear the plus
+    const dtb = Math.min(t, Math.max(0, sec - u.blastT), full);
+    u.blastT += dtb; u.blastHits += rate * dtb; t -= dtb;
+    if (u.blastT >= sec - 1e-9 || dtb >= full - 1e-9) blast(state, u, e, rate, sec, P);
+  }
+  return true;
 }
 
 function onlyProtectedLeft(state) {
@@ -1441,6 +1607,7 @@ export function step(state, dt, env = {}) {
   L.potions = L.potions.filter((p) => p.left > 0);
   const fallsBefore = L.fallQ.length > 0;
   if (env.coarse) stepCrewCoarse(state, dt); else stepCrew(state, dt); // coarse: offline catch-up only
+  state._w._occOn = 0; // the TNT occupancy marks hold only during the crew step
   stepGuard(state, dt);
   // L3: falling blocks queued before this step move one cell per FALL.tick.
   if (fallsBefore) {
@@ -1530,9 +1697,12 @@ function stepCrewCoarse(state, dt) {
   const pe = potionEffects(state), src = buffSources(state);
   w._buffSrc = src;
   const stopAt = GAME.gate * w.totalHp;
+  const tnt = tntCount(state), sec = blastSec(tnt);
+  if (tnt) occBegin(state);
   for (const u of L.units) {
     let t = dt, guard = 0;
     let e = crewEffects(state, u, pe, src), at = u.pos;
+    if (u.type === TNT_TYPE) { if (!stepTnt(state, u, dt, e, pe, src, sec, stopAt)) return; continue; }
     let rate = CREW.types[u.type].hitsPerSec * GAME.crewHitsPerSec * e.crewRate;
     while (t > 1e-9 && guard++ < 100000) {
       if (L.dealt >= stopAt) return;
@@ -1687,7 +1857,14 @@ export function serialize(state) {
   for (let i = 0; i < w.N; i++) {
     if (gen.type[i] !== 0 && w.type[i] === 0) bits[i >> 3] |= 1 << (i & 7);
     else if (w.type[i] !== 0 && w.type[i] !== gen.type[i]) moved.push(i, w.type[i]); // L2: flowed liquid, obsidian
-    // Partial damage is not saved: it heals within 30 s anyway.
+    // Partial damage is not saved: it heals within 30 s anyway (TNT blast damage is, below).
+  }
+  // A2: TNT blast damage does not heal, so it is saved: cell, hp (plus any damage that would still
+  // heal, so that part is not kept for good). Cells that broke or were healed drop out.
+  if (w._blastHurt) for (const c of w._blastHurt) {
+    const max = maxHp(w, c), h = state.level.hurt[c];
+    const hp = w.type[c] ? Math.min(max, w.hp[c] + (h ? h[0] + h[2] : 0)) : max;
+    if (hp < max - 1e-9) damaged.push(c, hp); else w._blastHurt.delete(c);
   }
   const level = { ...state.level, broken: b64(bits), damaged, moved, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)), chestsFound: w.chests.map((c) => (c.found ? 1 : 0)),
     structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)), structCleared: w.structures.map((s) => (s.cleared ? 1 : 0)), snap: worldSnapshot(w) };
@@ -1829,7 +2006,10 @@ function validate(d) {
   const dmg = Array.isArray(L.damaged) ? L.damaged : [];
   for (let k = 0; k + 1 < dmg.length; k += 2) {
     const i = dmg[k], h = dmg[k + 1];
-    if (Number.isInteger(i) && i >= 0 && i < w.N && w.type[i] && Number.isFinite(h) && h > 0) w.hp[i] = Math.min(w.hp[i], h);
+    if (Number.isInteger(i) && i >= 0 && i < w.N && w.type[i] && Number.isFinite(h) && h > 0 && h < w.hp[i]) {
+      w.hp[i] = h;
+      (w._blastHurt || (w._blastHurt = new Set())).add(i); // A2: only blast damage is saved; keep saving it
+    }
   }
   const arr = (x) => (Array.isArray(x) ? x : []);
   arr(L.chestsOpened).forEach((o, k) => { if (w.chests[k]) w.chests[k].opened = !!o; });
@@ -1863,7 +2043,16 @@ function validate(d) {
   state.level.units = (Array.isArray(L.units) ? L.units : []).filter((u) =>
     u && Number.isInteger(u.type) && u.type >= 0 && u.type < CREW.types.length &&
     Number.isInteger(u.pos) && u.pos >= 0 && u.pos < w.N && w.type[u.pos] === 0)
-    .map((u) => ({ id: u.id, type: u.type, gender: u.gender, pos: u.pos, target: -1, travel: num(u.travel), budget: 0 }));
+    .map((u) => {
+      const v = { id: u.id, type: u.type, gender: u.gender, pos: u.pos, target: -1, travel: num(u.travel), budget: 0 };
+      // TNT blasts: the timer and the saved hits continue. Old saves: none (0). Bounded, so an
+      // edited save cannot fire a huge blast.
+      if (u.type === TNT_TYPE) {
+        v.blastT = Math.min(CREW.blast.base, num(u.blastT));
+        v.blastHits = Math.min(CREW.types[TNT_TYPE].hitsPerSec * GAME.crewHitsPerSec * CREW.blast.base * 8, num(u.blastHits));
+      }
+      return v;
+    });
   // Old saves: companions without a cell get a deterministic stand cell (reach and frontier are ready).
   for (const k of Object.keys(lv.deployed).sort((a, b) => a - b)) {
     if (lv.deployed[k].cell >= 0) continue;

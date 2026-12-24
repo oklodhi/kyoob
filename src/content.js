@@ -93,6 +93,10 @@ export const CREW = {
     { id: 'bore',    name: 'Netheright Bore', hitsPerSec: 180, cost: 230000, opens: 31 },
     { id: 'void',    name: 'Void Engine',     hitsPerSec: 450, cost: 1150000, opens: 43 },
   ],
+  // TNT blasts (design-r7 item 2): a unit of type `type` saves its hits and lets them go as one
+  // blast every max(min, base − step × (n − 1)) s, n = units of that type on the planet. The blast
+  // hits the target and its up to 6 face neighbors (a 3D plus). Same hits per second as any unit.
+  blast: { type: 'tnt', base: 3.0, step: 0.1, min: 1.2 },
 };
 
 // Hidden chests. Three scenarios with equal weight.

@@ -47,6 +47,20 @@ test('catch-up: coarse path stays within 3% of 1 s steps (1 h, 1 day, 7 days)', 
     assert.ok(rel(b.persist.stats.blocks, a.persist.stats.blocks) < 0.05, `${sec} s: blocks ${b.persist.stats.blocks} vs ${a.persist.stats.blocks}`);
     assert.equal(b.level.endOffered, a.level.endOffered, `${sec} s: world end`);
   }
+  // A2: TNTeam blasts (alone and in a mix): 1 h of catch-up gives the same blocks and damage ±3% as
+  // 1 s steps, for each crew. 4 TNTeam alone: the two paths draw the crew's random tie-breaks in a
+  // different order (rare events share the generator), and one unit's 1 to 7 blocks a blast make
+  // its own count swing ±5%; over 4 units it stays within ±2.5% on 6 seeds.
+  for (const crew of [[[3, 4]], [[1, 3], [2, 2], [3, 1]]]) {
+    const t = withCrew(crew), a = load(t), b = load(t);
+    let blasts = 0;
+    for (let i = 0; i < 3600 && !a.level.endOffered; i++) { S.step(a, 1, { online: false }); blasts += a.events.filter((e) => e.kind === 'blast').length; a.events.length = 0; }
+    S.catchUp(b, 3600, {});
+    assert.ok(blasts > 1000, `${blasts} blasts`);
+    const rel = (x, y) => Math.abs(x / y - 1);
+    assert.ok(rel(b.persist.stats.blocks, a.persist.stats.blocks) <= 0.03, `TNT ${JSON.stringify(crew)}: blocks ${b.persist.stats.blocks} vs ${a.persist.stats.blocks}`);
+    assert.ok(rel(b.level.dealt, a.level.dealt) <= 0.03, `TNT ${JSON.stringify(crew)}: dealt ${b.level.dealt} vs ${a.level.dealt}`);
+  }
 });
 
 test('catch-up: 30 days is fast and bounded, with and without crew', () => {

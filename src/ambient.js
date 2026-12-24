@@ -34,7 +34,17 @@ export const WORK_FX = {
   spark: { id: 5, n: 4, speed: 2.6, grav: 5.5, drag: 0.6, life: [0.22, 0.38], size: [0.07, 0.11], flutter: 0, grow: 0, alpha: 1, glow: 1.6 },
 };
 const SPARK_COLORS = ['#ffd27a', '#fff2c0', '#ff9a3a'];
-const FX_BY_ID = [null, SOFT_FX.leaves, SOFT_FX.glass, SOFT_FX.snow, WORK_FX.dust, WORK_FX.spark];
+// A2 TNT blast (design-r7 item 2), in the same fx ring under the A1 rule (free slots only, none while
+// half the ring is in use). A full blast is one flash point and BLAST_CHIPS chips, at most
+// BLAST_FULL_PER_SEC a second on the whole planet; more blasts in that second show BLAST_SMALL chips.
+// No lights, no shadows, no camera shake; the caller drops the flash with reduce motion.
+const BLAST_FULL_PER_SEC = 4, BLAST_CHIPS = 12, BLAST_SMALL = 3;
+export const BLAST_FX = {
+  chip: { id: 6, n: BLAST_CHIPS, speed: 3.8, grav: 7.5, drag: 0.4, life: [0.5, 0.85], size: [0.08, 0.14], flutter: 0, grow: 0, alpha: 1 },
+  flash: { id: 7, n: 1, speed: 0, grav: 0, drag: 0, life: [0.16, 0.2], size: [1.2, 1.4], flutter: 0, grow: 0.9, alpha: 0.95, glow: 1.8 },
+};
+const BLAST_COLORS = ['#5a4a42', '#8a8580'], FLASH_COLORS = ['#fff2c0']; // [1]: the blasted block's color, set per blast
+const FX_BY_ID = [null, SOFT_FX.leaves, SOFT_FX.glass, SOFT_FX.snow, WORK_FX.dust, WORK_FX.spark, BLAST_FX.chip, BLAST_FX.flash];
 export const softFxOf = (matName) => SOFT_FX[matName] || null;
 
 // Face frame in planet space: normal n, tangents t1 and t2 (match world.js FACES order).
@@ -396,6 +406,8 @@ export class Ambient {
     this.workWin = 0; this.workWinN = 0;          // crew work effects started in the current 1 s window
     this.workHead = 0;                            // where work effects look for free slots
     this.workCount = { dust: 0, spark: 0, skipped: 0, full: 0 }; // counters for the tests (full: skipped for a busy ring)
+    this.blastWin = 0; this.blastWinN = 0;        // full blasts started in the current 1 s window
+    this.blastCount = { full: 0, small: 0, flash: 0, skipped: 0, busy: 0, maxPerSec: 0, mat: null, color: null }; // counters for the tests
   }
 
   // A burst for a broken soft block. p: block center (planet space; its largest axis gives the
@@ -473,6 +485,28 @@ export class Ambient {
     this._spawnFx(L, n, p.x, p.y, p.z, ux, uy, uz, 0.12, kind === 'spark' ? SPARK_COLORS : DUST_COLORS, true);
     this.workCount[kind]++;
     return true;
+  }
+
+  // A2: one TNT blast at p (planet space: the target block's center). up: the unit's up (largest axis
+  // used); matName: the blasted block (chip color); flash: false with reduce motion. Returns 2 for a
+  // full blast, 1 for a small one (the per-second cap), 0 if skipped (off screen, busy ring).
+  blastFx(p, up, matName, flash = true) {
+    if (this.time - this.blastWin >= 1) { this.blastWin = this.time; this.blastWinN = 0; }
+    if (!this._onScreen(p)) { this.blastCount.skipped++; return 0; }
+    const full = this.blastWinN < BLAST_FULL_PER_SEC, low = this.r.quality === 'low';
+    const n = full ? (low ? BLAST_CHIPS >> 1 : BLAST_CHIPS) : BLAST_SMALL;
+    if (this.fxLive + n + (full && flash ? 1 : 0) > FX_N * WORK_FX_MAX_LIVE) { this.blastCount.skipped++; this.blastCount.busy++; return 0; }
+    const ax = Math.abs(up.x), ay = Math.abs(up.y), az = Math.abs(up.z);
+    const ux = ax >= ay && ax >= az ? Math.sign(up.x) || 1 : 0, uy = !ux && ay >= az ? Math.sign(up.y) || 1 : 0, uz = !ux && !uy ? Math.sign(up.z) || 1 : 0;
+    BLAST_COLORS[1] = (MAT_COLORS[matName] || BLAST_COLORS)[0];
+    this.blastCount.mat = matName; this.blastCount.color = BLAST_COLORS[1]; // for the tests
+    this._spawnFx(BLAST_FX.chip, n, p.x + ux * 0.3, p.y + uy * 0.3, p.z + uz * 0.3, ux, uy, uz, 0.35, BLAST_COLORS, true);
+    if (!full) { this.blastCount.small++; return 1; }
+    this.blastWinN++;
+    this.blastCount.full++;
+    this.blastCount.maxPerSec = Math.max(this.blastCount.maxPerSec, this.blastWinN);
+    if (flash) { this._spawnFx(BLAST_FX.flash, 1, p.x + ux * 0.5, p.y + uy * 0.5, p.z + uz * 0.5, ux, uy, uz, 0, FLASH_COLORS, true); this.blastCount.flash++; }
+    return 2;
   }
 
   _onScreen(p) {

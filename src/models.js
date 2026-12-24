@@ -789,6 +789,13 @@ const FIGURES = {
     P('spark', [0.07, 0.07, 0.07], [0, 0.7, 0], 'glow', 'fuse', [0, 0.58, 0]),
     ...eyesFront({ pos: [0, 0.37, 0], size: [0.44, 0.42, 0.44] }, { anim: 'bounce', pivot: [0, 0.37, 0], y: 0.3, gap: 0.08, s: 0.05 }).map((e) => ({ ...e, pos: [e.pos[0], 0.505, 0.215] })),
   ] },
+  // A2: the lit TNT a TNTeam drops on its target (drawn by life.js until the blast; not an icon).
+  tntCharge: { scale: 1, parts: [
+    P('body', [0.26, 0.26, 0.26], [0, 0.13, 0], 'p', null, null, { round: 0.1 }),
+    P('band', [0.27, 0.08, 0.27], [0, 0.13, 0], 'w', null, null, { round: 0.1 }),
+    P('fuse', [0.03, 0.1, 0.03], [0, 0.31, 0], '#5a4a3a', 'fuse', [0, 0.26, 0]),
+    P('spark', [0.06, 0.06, 0.06], [0, 0.37, 0], 'glow', 'fuse', [0, 0.26, 0]),
+  ] },
   beacon: { scale: 1.25, parts: [
     P('base', [0.5, 0.08, 0.5], [0, 0.04, 0], 's', 'body'),
     P('base2', [0.42, 0.07, 0.42], [0, 0.11, 0], 's', 'body'),
@@ -935,7 +942,7 @@ export function speciesPalette(name, colors, variant) {
 
 // ---------- Drawing ----------
 const tmpM = new THREE.Matrix4(), tmpA = new THREE.Matrix4(), tmpB = new THREE.Matrix4(), tmpQ = new THREE.Quaternion();
-const tmpV = new THREE.Vector3(), tmpS = new THREE.Vector3(), tmpE = new THREE.Euler();
+const tmpV = new THREE.Vector3(), tmpS = new THREE.Vector3(), tmpR = new THREE.Vector3(), tmpE = new THREE.Euler();
 const tmpColor = new THREE.Color();
 
 // Joint angles for one part. pose: { t, walk (0..1), swing (0..1 phase, -1 = not hitting), seed,
@@ -1117,7 +1124,7 @@ export function baseMatrix(out, p, u, f) {
   const fw = tmpS.copy(f).addScaledVector(up, -f.dot(up));
   if (fw.lengthSq() < 1e-6) fw.set(up.y, up.z, up.x).addScaledVector(up, -0.0);
   fw.normalize();
-  const rt = new THREE.Vector3().crossVectors(up, fw);
+  const rt = tmpR.crossVectors(up, fw); // scratch: no allocation per figure
   out.makeBasis(rt, up, fw);
   out.setPosition(p);
   return out;
