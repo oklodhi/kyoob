@@ -27,10 +27,16 @@ export { CEIL_H } from './ambient.js';
 // uniform array: xyz = cell center (planet space), w = kind + min(k, 0.999). The vertex shader finds
 // the face's own cell center (kyC, from the corner and aEdge), matches it against the marks and
 // passes the strength per kind to the fragment shader. Kinds: 1 drain (Sculk: darkens toward teal),
-// 2 glow (Beeken: the face glows). A4 adds 3 swallow (Void): same match in the vertex shader, then it
-// can scale and swirl 'transformed' around kyC.
+// 2 glow (Beeken: the face glows), 3 swallow (A4, Void Engine: the block shrinks and swirls into a
+// small purple vortex). Swallow is drawn in the fragment shader on each visible face of the cell: the
+// face's texture shrinks to swallowScale(k) of the face and turns (uWorkSwirl: 0 with reduce motion,
+// a plain shrink), and the rest of the face becomes the vortex. The geometry stays, so no gap opens
+// into the hidden faces around the cell.
 export const WORK_MAX = 16;
-export const WORK_KIND = { drain: 1, glow: 2 };
+export const WORK_KIND = { drain: 1, glow: 2, swallow: 3 };
+export const SWALLOW_MIN = 0.22;                                   // the block's size at k = 1
+export const swallowScale = (k) => 1 - (1 - SWALLOW_MIN) * k;      // as the block shader (SWALLOW_MIN)
+const SWALLOW_TURNS = 1.5, SWALLOW_SPIN = 4.0;                      // turns over k = 0..1, then rad/s
 
 // ---------- helpers ----------
 const colorCache = new Map();
@@ -78,7 +84,7 @@ export class Renderer {
     this.shadowDirty = true;
     this.lastShadow = 0;
     this.uniforms = { uTime: { value: 0 }, uGlow: { value: 0.4 }, uNight: { value: 0 },
-      uWorkN: { value: 0 }, uWork: { value: Array.from({ length: WORK_MAX }, () => new THREE.Vector4()) } };
+      uWorkN: { value: 0 }, uWork: { value: Array.from({ length: WORK_MAX }, () => new THREE.Vector4()) }, uWorkSwirl: { value: 1 } };
     this._workN = 0;
     this._setupLights();
     this._setupSky();
@@ -146,10 +152,10 @@ export class Renderer {
         .replace('#include <common>', `#include <common>
           attribute vec2 aEdge; attribute float aAO; attribute vec3 aAccent; attribute float aSeed; attribute float aKind; attribute float aGlow; attribute float aPat;
           varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;
-          uniform int uWorkN; uniform vec4 uWork[${WORK_MAX}]; varying vec2 vWork;`)
+          uniform int uWorkN; uniform vec4 uWork[${WORK_MAX}]; varying vec3 vWork;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           vEdge = aEdge; vAO = aAO; vAccent = aAccent; vSeed = aSeed; vKind = aKind; vGlow = aGlow; vPat = aPat;
-          vWork = vec2(0.0);
+          vWork = vec3(0.0);
           {
             // This face's cell center: the face plane half a block in, then back from the corner.
             vec3 kyN = abs(normal);
@@ -161,13 +167,14 @@ export class Renderer {
               float kind = floor(uWork[i].w), k = uWork[i].w - kind;
               if (kind < 1.5) vWork.x = max(vWork.x, k);
               else if (kind < 2.5) vWork.y = max(vWork.y, k);
+              else vWork.z = max(vWork.z, max(k, 0.001)); // swallow: > 0 marks the cell even at k = 0
             }
           }`);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
-          uniform float uTime; uniform float uGlow; uniform float uNight;
+          uniform float uTime; uniform float uGlow; uniform float uNight; uniform float uWorkSwirl;
           varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;
-          varying vec2 vWork;
+          varying vec3 vWork;
           float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
           // Height of the texture at a texel (0..1): each material has its own pattern.
           float texH(vec2 uv, float pat, float seed) {
@@ -184,30 +191,48 @@ export class Renderer {
             return 0.7 + 0.3 * h21(floor(uv * 16.0) + seed * 31.0);                      // sand, snow: fine grain
           }`)
         .replace('#include <color_fragment>', `#include <color_fragment>
+          // Swallow (A4): kyE is this texel's place on the shrunk, turned block face; outside it, the vortex.
+          vec2 kyE = vEdge; float kyVortex = 0.0;
+          if (vWork.z > 0.0) {
+            float kyS = 1.0 - ${(1 - SWALLOW_MIN).toFixed(3)} * vWork.z;
+            float kyA = uWorkSwirl * (vWork.z * ${(SWALLOW_TURNS * 2 * Math.PI).toFixed(3)} + uTime * ${SWALLOW_SPIN.toFixed(2)});
+            vec2 kyP = vEdge - 0.5, kyQ = mat2(cos(kyA), sin(kyA), -sin(kyA), cos(kyA)) * kyP / kyS;
+            kyE = kyQ + 0.5;
+            kyVortex = step(0.5, max(abs(kyQ.x), abs(kyQ.y)));
+          }
           {
-            vec2 cell = floor(vEdge * 8.0);
+            vec2 cell = floor(kyE * 8.0);
             float r = h21(cell + vSeed * 97.0);
             vec3 base = diffuseColor.rgb;
-            float th = texH(vEdge, vPat, vSeed);
-            float tn = texH(vEdge + vec2(-0.125, 0.125), vPat, vSeed);                // neighbor texel toward the light
+            float th = texH(kyE, vPat, vSeed);
+            float tn = texH(kyE + vec2(-0.125, 0.125), vPat, vSeed);                // neighbor texel toward the light
             if (vKind > 1.5) { diffuseColor.rgb = r > 0.74 ? vAccent : base; th = r > 0.74 ? 1.0 : th; } // ore speckles
             else { diffuseColor.rgb = mix(base, vAccent, (1.0 - th) * 0.75); }
             diffuseColor.rgb *= 0.82 + 0.22 * th + (th - tn) * 0.16;                  // emboss: texels look raised
             // Raised tile: light on the top and left rims, shade on the bottom and right rims.
-            float rimL = 1.0 - smoothstep(0.0, 0.09, vEdge.x), rimR = 1.0 - smoothstep(0.0, 0.09, 1.0 - vEdge.x);
-            float rimT = 1.0 - smoothstep(0.0, 0.09, 1.0 - vEdge.y), rimB = 1.0 - smoothstep(0.0, 0.09, vEdge.y);
+            float rimL = 1.0 - smoothstep(0.0, 0.09, kyE.x), rimR = 1.0 - smoothstep(0.0, 0.09, 1.0 - kyE.x);
+            float rimT = 1.0 - smoothstep(0.0, 0.09, 1.0 - kyE.y), rimB = 1.0 - smoothstep(0.0, 0.09, kyE.y);
             diffuseColor.rgb *= 1.0 + 0.1 * max(rimL, rimT) - 0.16 * max(rimR, rimB);
-            ${liquid ? 'diffuseColor.rgb *= 0.93 + 0.07 * sin(uTime * 0.9 + vEdge.y * 6.0 + sin(vEdge.x * 4.0 + uTime * 0.5) + vSeed * 6.0);' : ''}
-            float e = min(min(vEdge.x, 1.0 - vEdge.x), min(vEdge.y, 1.0 - vEdge.y));
+            ${liquid ? 'diffuseColor.rgb *= 0.93 + 0.07 * sin(uTime * 0.9 + kyE.y * 6.0 + sin(kyE.x * 4.0 + uTime * 0.5) + vSeed * 6.0);' : ''}
+            float e = min(min(kyE.x, 1.0 - kyE.x), min(kyE.y, 1.0 - kyE.y));
             float bevel = smoothstep(0.0, 0.07, e);                                   // rounded edge look
             diffuseColor.rgb *= mix(0.8, 1.0, bevel);
             diffuseColor.rgb += (1.0 - smoothstep(0.02, 0.06, e)) * 0.035;            // soft highlight on the rim
             diffuseColor.rgb *= vAO;
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012, 0.07, 0.085), vWork.x * 0.8); // drain: toward dark sculk teal
+            if (vWork.z > 0.0) {
+              // Swallow: the shrinking block takes on purple; around it a dark vortex with spiral arms.
+              vec2 kyP = vEdge - 0.5;
+              float kyR = length(kyP), kyT = atan(kyP.y, kyP.x);
+              float kyArm = 0.5 + 0.5 * sin(kyT * 3.0 + kyR * 22.0 - uWorkSwirl * uTime * 7.0);
+              vec3 kyV = mix(vec3(0.03, 0.0, 0.07), vec3(0.42, 0.16, 0.78), kyArm * (1.0 - smoothstep(0.1, 0.72, kyR)));
+              diffuseColor.rgb = mix(mix(diffuseColor.rgb, vec3(0.3, 0.12, 0.5), vWork.z * 0.5), kyV, kyVortex);
+            }
           }`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
           totalEmissiveRadiance += diffuseColor.rgb * vGlow * uGlow;
           totalEmissiveRadiance += vec3(0.0, 0.1, 0.12) * vWork.x + (diffuseColor.rgb * 0.5 + vec3(0.1, 0.26, 0.3)) * vWork.y; // work cells: drain, glow
+          totalEmissiveRadiance += (diffuseColor.rgb * 0.6 + vec3(0.05, 0.0, 0.1)) * kyVortex + vec3(0.06, 0.02, 0.12) * vWork.z; // swallow: the vortex glows
           ${liquid ? `{ totalEmissiveRadiance += diffuseColor.rgb * (0.1 - 0.04 * uNight); }` : ''}`);
     };
     this.solidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 });
@@ -373,7 +398,8 @@ export class Renderer {
   }
 
   // Work cells (see WORK_MAX). Marks live for one frame: life.js marks them again every frame.
-  beginWork() { this._workN = 0; }
+  // swirl: false with reduce motion (a swallow cell shrinks without turning).
+  beginWork(swirl = true) { this._workN = 0; this.uniforms.uWorkSwirl.value = swirl ? 1 : 0; }
   markWork(cell, kind, k) {
     const kd = typeof kind === 'number' ? kind : WORK_KIND[kind];
     if (!this.w || cell < 0 || !kd || this._workN >= WORK_MAX) return false;

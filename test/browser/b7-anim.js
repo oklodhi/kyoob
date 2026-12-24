@@ -115,7 +115,12 @@ try {
     const toasts = document.getElementById('toasts'); if (toasts) toasts.hidden = true; // the notices would cover the figures
     s.persist.shards += 1e7;
     const above = (c) => { const up = K.life.upFor(c); return c + up.x + G * (up.y + G * up.z); };
-    const ok = (c) => w.type[c] && !M[w.type[c]].liquid && w.type[above(c)] === 0 && w.reach[above(c)];
+    // Ground spots only. The first frontier cells are often a tree top, a roof or a pillar (under 30
+    // of the 125 cells within 2 solid): a unit there digs through it and is left in the air with no
+    // block next to it (settle threw). Also no liquid within 4: a dug cell next to water fills (L2).
+    const around = (c, r, f) => { const x0 = c % G, y0 = ((c / G) | 0) % G, z0 = (c / (G * G)) | 0; let n = 0; for (let dz = -r; dz <= r; dz++) for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) { const x = x0 + dx, y = y0 + dy, z = z0 + dz; if (x < 0 || y < 0 || z < 0 || x >= G || y >= G || z >= G) continue; if (f(w.type[x + G * (y + G * z)])) n++; } return n; };
+    const ground = (c) => around(c, 2, (t) => t && !M[t].liquid) >= 50 && around(c, 4, (t) => t && M[t].liquid) === 0;
+    const ok = (c) => w.type[c] && !M[w.type[c]].liquid && w.type[above(c)] === 0 && w.reach[above(c)] && ground(c);
     const front = [...w.frontier].filter(ok);
     let pair = null;
     for (const a of front.slice(0, 300)) {

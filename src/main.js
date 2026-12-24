@@ -196,8 +196,9 @@ function drain() {
         renderer.markCell(ev.cell);
         const soft = softFxOf(ev.mat); // L4: leaves, glass and snow break with their own look
         if (ev.source === 'player') audio.hit(ev.mat, { brk: true });
-        else if (ev.source === 'crew') { audio.hit(ev.mat, { brk: true, crew: true }); if (!soft && Math.random() < 0.5) ambientFx.blockChips(ev.cell, life.upFor(ev.cell), ev.mat, false); }
-        if (soft && softN < 4 && softBreak(ev)) softN++; // a crumbling canopy: at most 4 bursts per drain
+        // A4: a Void Engine's block goes into its core (life.onEvent: inward chips), never outward.
+        else if (ev.source === 'crew') { audio.hit(ev.mat, { brk: true, crew: true }); if (!soft && life.swallowed !== ev.cell && Math.random() < 0.5) ambientFx.blockChips(ev.cell, life.upFor(ev.cell), ev.mat, false); }
+        if (soft && softN < 4 && life.swallowed !== ev.cell && softBreak(ev)) softN++; // a crumbling canopy: at most 4 bursts per drain
         ui.blocksThisWorld = state.level.blocks || 0;
         break;
       }

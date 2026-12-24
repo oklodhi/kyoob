@@ -62,7 +62,34 @@ const _tf = new THREE.Vector3(), _tp = new THREE.Vector3(), _tM = new THREE.Matr
 // Reduce motion: a still beam, no rings; the tint stays. All in the one model pool. Candidate slots
 // grow with the crew and are reused: nothing allocated per frame once the crew stands.
 const AIM_MAX = 40, RING_HZ = 1.4;
-const WORK_MARK = { beacon: 'glow', sculk: 'drain' };
+const WORK_MARK = { beacon: 'glow', sculk: 'drain', voidEngine: 'swallow' };
+// Netheright Bore and Void Engine (A4, design-r7 item 2). Bore: its drill spins with work (pose.spin,
+// as the Minecrate) and throws ember sparks (WORK_SPARK); on each break of the block it works on, it
+// lunges LUNGE_DIST blocks toward the hole and comes back, LUNGE_DUR s in all (LUNGE_OUT of it going
+// in, with an overshoot). Void: its block shrinks and swirls (work cell 'swallow', k = the share of
+// the block's hp spent); when it breaks, the pieces are pulled into the Void core
+// (ambient.js voidFx: inward chips). The sim's break event has no unit: the view finds the breaker
+// as the unit whose sim target was that cell last frame (vis.tgt; also during a habit, which pauses
+// only the pose while the sim digs on). The swallow mark also keys off the sim target. Reduce motion: the lunge goes in without
+// overshoot, the swallow does not turn, no chips. A lunge or chips start only for a unit on screen,
+// on a face toward the camera.
+const WORK_SPARK = { bore: 'ember' };
+const LUNGE_DIST = 0.42, LUNGE_DUR = 0.45, LUNGE_OUT = 0.35, BACK_C = 1.70158;
+const BORE_TYPE = CREW.types.findIndex((t) => t.id === 'bore'), VOID_TYPE = CREW.types.findIndex((t) => t.id === 'void');
+// Lunge offset (share of LUNGE_DIST) at t s after the break: out (eased; back-eased past 1 unless
+// still), then home by LUNGE_DUR. 0 outside the lunge.
+export function lungeAt(t, still) {
+  const x = t / LUNGE_DUR;
+  if (x <= 0 || x >= 1) return 0;
+  if (x < LUNGE_OUT) {
+    const a = x / LUNGE_OUT - 1;
+    return still ? 1 - a * a : 1 + (BACK_C + 1) * a * a * a + BACK_C * a * a;
+  }
+  const b = (x - LUNGE_OUT) / (1 - LUNGE_OUT);
+  return 1 - b * b * (3 - 2 * b);
+}
+let voidCore = null; // the Void core's center (model units): read once from the voidEngine model
+const _vp = new THREE.Vector3();
 const _ao = new THREE.Vector3(), _ah = new THREE.Vector3(), _camL = new THREE.Vector3();
 const _aimPose = { t: 0, walk: 0, swing: -1, seed: 0, aim: null, ringT: -1, still: false };
 // Ray from o toward the cube center c (one axis): the fraction of the way where it enters the slab.
@@ -152,6 +179,7 @@ export class Life {
     this.state = state;
     this.w = state._w;
     this.units.clear();
+    this.swallowed = -1;
     this.wild = [];
     this.hearts = [];
     this.fx = [];
@@ -325,10 +353,37 @@ export class Life {
         if (this.w.caveId[nx + G * (ny + G * nz)] === this.marker.cave) { this.clearMark(); break; }
       }
     }
+    if (ev.kind === 'break' && ev.source === 'crew') this._crewBreak(ev);
     if (ev.kind === 'rare') this.startRare(ev);
     if (ev.kind === 'deploy') { this.drops = this.drops || {}; this.drops[ev.species] = { t: 0, landed: false }; }
     if (ev.kind === 'crewLost') this.units.delete(ev.unit);
     if (ev.kind === 'crewPlaced') (this._dropIn || (this._dropIn = new Set())).add(ev.unit);
+  }
+
+  // A4: a crew unit broke ev.cell. The units that worked on it last frame react: a Bore lunges into
+  // the hole, a Void Engine pulls the pieces into its core (one burst). swallowed: the last cell a
+  // Void broke (main.js then shows no outward chips for it). No allocation.
+  _crewBreak(ev) {
+    const us = this.state && this.state.level.units;
+    if (!us) return;
+    const A = this.r.ambient, still = typeof document !== 'undefined' && document.body.classList.contains('reduce-motion');
+    const cam = !!this.r.camera;
+    let chips = false;
+    for (let i = 0; i < us.length; i++) {
+      const u = us[i];
+      if (u.type !== BORE_TYPE && u.type !== VOID_TYPE) continue;
+      const vis = this.units.get(u.id);
+      if (!vis || vis.tgt !== ev.cell) continue;
+      // Seen: on a face toward the camera (as _aimCandidate; _camL is from the last update) and on screen.
+      const shown = (!cam || vis.up.x * (_camL.x - vis.to.x) + vis.up.y * (_camL.y - vis.to.y) + vis.up.z * (_camL.z - vis.to.z) >= 0) && (!A || A._onScreen(vis.to));
+      if (u.type === VOID_TYPE) {
+        this.swallowed = ev.cell;
+        if (!chips && !still && shown && A && vis.core) { chips = true; A.voidFx(this.r.cellPos(ev.cell, _vp), vis.core, ev.mat); }
+      } else if (vis.lungeT < 0 && shown) {
+        vis.lungeDir = (vis.lungeDir || V()).copy(this.r.cellPos(ev.cell, _vp)).sub(vis.to).normalize();
+        vis.lungeT = 0;
+      }
+    }
   }
 
   // ---------- Landing ring (P1, presentation only) ----------
@@ -486,7 +541,7 @@ export class Life {
         const upv = this.upFor(u.pos);
         vis = { cell: u.pos, from: this.feet(u.pos, upv), to: this.feet(u.pos, upv), t: 1, dur: 0.01, up: upv, seed: Math.random(), spawn: 0,
           swing: -1, work: 0, spin: Math.random() * TAU, ph: Math.random(), land: 0, rate: 0, rateT: 0, rateCell: -1, fxT: 0,
-          bT: u.blastT || 0, since: CHARGE_AT, back: 0 };
+          bT: u.blastT || 0, since: CHARGE_AT, back: 0, tgt: -1, lungeT: -1, lungeOff: 0 };
         // Just placed by the player: drops in from CREW_DROP cells up (P1).
         if (this._dropIn && this._dropIn.delete(u.id)) vis.drop = 0;
         this.units.set(u.id, vis);
@@ -540,12 +595,26 @@ export class Life {
       vis.work += ((working ? 1 : 0) - vis.work) * Math.min(1, dt * WORK_EASE);
       vis.spin = (vis.spin + dt * (SPIN_IDLE + (SPIN_WORK - SPIN_IDLE) * vis.work)) % TAU;
       vis.swing = pose.swing;
+      // A4: the sim's work target (it digs on through a habit, which only pauses the pose): who broke
+      // a cell (onEvent 'break': lunge, inward chips) and the swallow mark key off it.
+      const simWork = k >= 1 && u.target >= 0;
+      vis.tgt = simWork ? u.target : -1;
       pose.work = vis.work; pose.spin = vis.spin;
       if (u.type === S.TNT_TYPE) this._tnt(u, vis, pos, up, fw, dt, still, working && k >= 1);
+      if (vis.lungeT >= 0) { // A4: Bore lunge into the hole
+        vis.lungeT += dt;
+        vis.lungeOff = lungeAt(vis.lungeT, still);
+        if (vis.lungeT >= LUNGE_DUR) { vis.lungeT = -1; vis.lungeOff = 0; }
+        pos.addScaledVector(vis.lungeDir, LUNGE_DIST * vis.lungeOff);
+      }
       baseMatrix(tmpM, pos, up, fw);
       const scale = (0.6 + 0.4 * easeOut(vis.spawn)) * sc;
+      if (u.type === VOID_TYPE) { // A4: where the Void's chips go (its core, as drawn this frame)
+        if (!voidCore) voidCore = model.parts.find((p) => p.name === 'core').pos;
+        (vis.core || (vis.core = V())).fromArray(voidCore).multiplyScalar(model.scale * scale).applyMatrix4(tmpM);
+      }
       if (working) this._workFx(u, vis, model, pos, up, tmpM, scale, dt, still);
-      if (working && (model.aim || WORK_MARK[look.arch])) this._aimCandidate(u, vis, model, look, tmpM, scale, up, dt);
+      if (working ? model.aim || WORK_MARK[look.arch] : simWork && WORK_MARK[look.arch] === 'swallow') this._aimCandidate(u, vis, model, look, tmpM, scale, up, dt);
       this.pool.push(model, tmpM, look, pose, scale);
     }
     pose.work = 0; pose.spin = undefined; // the figures below do not work
@@ -806,7 +875,7 @@ export class Life {
       vis.fxT %= SPARK_EVERY;
       if (vis.work < 0.5) return;
       _wp.fromArray(m.workAt).multiplyScalar(m.scale * scale).applyMatrix4(base);
-      A.workFx('spark', _wp, up);
+      A.workFx(WORK_SPARK[m.name] || 'spark', _wp, up);
     }
   }
   // One working unit (A3): if its work is visible (on screen, on a face toward the camera), keep it
@@ -831,7 +900,8 @@ export class Life {
     o.model = m; o.look = look; o.scale = scale; o.seed = vis.seed; o.ringT = vis.ringT; o.d = near; o.cell = t;
     const kind = WORK_MARK[look.arch];
     o.kind = kind || null;
-    o.k = kind === 'drain' ? (0.1 + 0.9 * Math.max(0, 1 - w.hp[t] / (w.orig.hp[t] || 1))) * vis.work : vis.work;
+    const spent = Math.max(0, 1 - w.hp[t] / (w.orig.hp[t] || 1));
+    o.k = kind === 'drain' ? (0.1 + 0.9 * spent) * vis.work : kind === 'swallow' ? spent : vis.work; // swallow: the block's own state
   }
   // After the crew loop: the nearest AIM_MAX candidates per model draw their aimed parts, the nearest
   // WORK_MAX marked ones get a work cell (both from this frame's distances).
@@ -859,7 +929,7 @@ export class Life {
     P.aim = null;
     const R = this.r;
     if (!R.beginWork) return;
-    R.beginWork();
+    R.beginWork(!still);
     for (let j = 0; j < this.markSel.c; j++) { const o = C[this.markSel.idx[j]]; R.markWork(o.cell, o.kind, o.k); }
     R.endWork();
   }

@@ -32,6 +32,7 @@ const WORK_FX_MAX_LIVE = 0.5;               // share of the fx ring in use above
 export const WORK_FX = {
   dust: { id: 4, n: 5, speed: 0.9, grav: 0.5, drag: 2.4, life: [0.45, 0.7], size: [0.12, 0.18], flutter: 0, grow: 1.1, alpha: 0.8 },
   spark: { id: 5, n: 4, speed: 2.6, grav: 5.5, drag: 0.6, life: [0.22, 0.38], size: [0.07, 0.11], flutter: 0, grow: 0, alpha: 1, glow: 1.6 },
+  ember: { id: 8, n: 4, speed: 2.2, grav: 4.5, drag: 0.7, life: [0.3, 0.5], size: [0.07, 0.12], flutter: 0, grow: 0, alpha: 1, glow: 1.7 }, // A4: Netheright Bore
 };
 const SPARK_COLORS = ['#ffd27a', '#fff2c0', '#ff9a3a'];
 // A2 TNT blast (design-r7 item 2), in the same fx ring under the A1 rule (free slots only, none while
@@ -44,7 +45,17 @@ export const BLAST_FX = {
   flash: { id: 7, n: 1, speed: 0, grav: 0, drag: 0, life: [0.16, 0.2], size: [1.2, 1.4], flutter: 0, grow: 0.9, alpha: 0.95, glow: 1.8 },
 };
 const BLAST_COLORS = ['#5a4a42', '#8a8580'], FLASH_COLORS = ['#fff2c0']; // [1]: the blasted block's color, set per blast
-const FX_BY_ID = [null, SOFT_FX.leaves, SOFT_FX.glass, SOFT_FX.snow, WORK_FX.dust, WORK_FX.spark, BLAST_FX.chip, BLAST_FX.flash];
+// A4 Netheright Bore and Void Engine (design-r7 item 2), under the A1 rule and the A1 per-second cap
+// (free slots only, none while half the ring is in use, skipped off screen; the caller skips them with
+// reduce motion). Ember (WORK_FX.ember): the Bore's drill sparks, from life.js _workFx. Void chips:
+// when a Void Engine breaks its block, VOID_CHIPS pieces start inside the block and are pulled
+// straight into the Void core (inward, not outward): each one's 'up' is set away from the core, so
+// the ring's gravity step accelerates it toward the core, and its life ends before it gets there.
+const EMBER_COLORS = ['#ff7a1a', '#ffd04a', '#ff3a1a'];
+const VOID_CHIPS = 8, VOID_PULL = 7, VOID_V0 = 0.6, VOID_REACH = 0.85; // pull (blocks/s²), start speed, share of the way covered in its life
+export const VOID_FX = { chip: { id: 9, n: VOID_CHIPS, speed: 0, grav: VOID_PULL, drag: 0, life: [0.3, 0.3], size: [0.08, 0.13], flutter: 0, grow: -0.6, alpha: 1, glow: 1.25 } };
+const VOID_COLORS = ['#8a8580', '#b07aff']; // [0]: the broken block's color, set per break; 30% purple
+const FX_BY_ID = [null, SOFT_FX.leaves, SOFT_FX.glass, SOFT_FX.snow, WORK_FX.dust, WORK_FX.spark, BLAST_FX.chip, BLAST_FX.flash, WORK_FX.ember, VOID_FX.chip];
 export const softFxOf = (matName) => SOFT_FX[matName] || null;
 
 // Face frame in planet space: normal n, tangents t1 and t2 (match world.js FACES order).
@@ -405,8 +416,9 @@ export class Ambient {
     this.softFx = { leaves: 0, glass: 0, snow: 0, skipped: 0 }; // counters for the tests
     this.workWin = 0; this.workWinN = 0;          // crew work effects started in the current 1 s window
     this.workHead = 0;                            // where work effects look for free slots
-    this.workCount = { dust: 0, spark: 0, skipped: 0, full: 0 }; // counters for the tests (full: skipped for a busy ring)
+    this.workCount = { dust: 0, spark: 0, ember: 0, void: 0, skipped: 0, full: 0 }; // counters for the tests (full: skipped for a busy ring)
     this.blastWin = 0; this.blastWinN = 0;        // full blasts started in the current 1 s window
+    this.spawnIdx = new Int16Array(32); this.spawnN = 0; // A4: the slots the last _spawnFx filled
     this.blastCount = { full: 0, small: 0, flash: 0, skipped: 0, busy: 0, maxPerSec: 0, mat: null, color: null }; // counters for the tests
   }
 
@@ -437,6 +449,7 @@ export class Ambient {
     const F = this.fx;
     // A tangent to the face: up is an axis unit, so swap two components.
     const tx = Math.abs(ux) > 0.5 ? 0 : 1, ty = Math.abs(ux) > 0.5 ? 1 : 0, tz = 0;
+    this.spawnN = 0;
     for (let k = 0; k < n; k++) {
       let i;
       if (freeOnly) {
@@ -446,6 +459,7 @@ export class Ambient {
         i = h; this.workHead = (h + 1) % FX_N;
       } else { i = this.fxHead; this.fxHead = (i + 1) % FX_N; }
       if (!F.kind[i]) this.fxLive++;
+      if (this.spawnN < this.spawnIdx.length) this.spawnIdx[this.spawnN++] = i;
       F.kind[i] = L.id; F.t[i] = 0;
       F.life[i] = L.life[0] + Math.random() * (L.life[1] - L.life[0]);
       F.size[i] = L.size[0] + Math.random() * (L.size[1] - L.size[0]);
@@ -482,8 +496,35 @@ export class Ambient {
     const ux = ax >= ay && ax >= az ? Math.sign(up.x) || 1 : 0, uy = !ux && ay >= az ? Math.sign(up.y) || 1 : 0, uz = !ux && !uy ? Math.sign(up.z) || 1 : 0;
     // Dust: mostly light dust (reads on any block), some in the block's own color.
     if (kind === 'dust') DUST_COLORS[1] = (MAT_COLORS[matName] || DUST_COLORS)[0];
-    this._spawnFx(L, n, p.x, p.y, p.z, ux, uy, uz, 0.12, kind === 'spark' ? SPARK_COLORS : DUST_COLORS, true);
+    this._spawnFx(L, n, p.x, p.y, p.z, ux, uy, uz, 0.12, kind === 'spark' ? SPARK_COLORS : kind === 'ember' ? EMBER_COLORS : DUST_COLORS, true);
     this.workCount[kind]++;
+    return true;
+  }
+
+  // A4: a Void Engine broke the block at p (planet space: its center). VOID_CHIPS pieces start inside
+  // the block and are pulled into core (planet space: the Void core). Same caps and skips as workFx.
+  // matName: the broken block (chip color). Returns true if it started. No allocation.
+  voidFx(p, core, matName) {
+    if (this.time - this.workWin >= 1) { this.workWin = this.time; this.workWinN = 0; }
+    if (this.workWinN >= WORK_FX_PER_SEC || !this._onScreen(p)) { this.workCount.skipped++; return false; }
+    const L = VOID_FX.chip, n = this.r.quality === 'low' ? L.n >> 1 : L.n;
+    if (this.fxLive + n > FX_N * WORK_FX_MAX_LIVE) { this.workCount.skipped++; this.workCount.full++; return false; }
+    this.workWinN++;
+    VOID_COLORS[0] = (MAT_COLORS[matName] || VOID_COLORS)[0];
+    this._spawnFx(L, n, p.x, p.y, p.z, 1, 0, 0, 0.4, VOID_COLORS, true);
+    // Aim each piece at the core: start speed VOID_V0 toward it, pulled by VOID_PULL; its life ends
+    // after VOID_REACH of the way (d = v0 t + a t² / 2), so it never passes the core.
+    const F = this.fx;
+    for (let k = 0; k < this.spawnN; k++) {
+      const j = this.spawnIdx[k] * 3;
+      let dx = core.x - F.p[j], dy = core.y - F.p[j + 1], dz = core.z - F.p[j + 2];
+      const d = Math.hypot(dx, dy, dz) || 1e-3; dx /= d; dy /= d; dz /= d;
+      F.v[j] = dx * VOID_V0; F.v[j + 1] = dy * VOID_V0; F.v[j + 2] = dz * VOID_V0;
+      F.up[j] = -dx; F.up[j + 1] = -dy; F.up[j + 2] = -dz; // gravity pulls against 'up': toward the core
+      const s = VOID_REACH * d;
+      F.life[this.spawnIdx[k]] = (-VOID_V0 + Math.sqrt(VOID_V0 * VOID_V0 + 2 * VOID_PULL * s)) / VOID_PULL;
+    }
+    this.workCount.void++;
     return true;
   }
 

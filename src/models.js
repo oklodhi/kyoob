@@ -838,7 +838,8 @@ const FIGURES = {
         P(`sonic${n}2`, [t, 2 * r + t, t], [r, c[1], c[2]], 'glow', 'ring', c, o), P(`sonic${n}3`, [t, 2 * r + t, t], [-r, c[1], c[2]], 'glow', 'ring', c, o)];
     }),
   ] },
-  bore: { scale: 1.3, parts: [
+  // A4: the big drill spins fast only while working (pose.spin), with ember sparks at workAt (its tip).
+  bore: { scale: 1.3, workAt: [0, 0.29, 0.47], parts: [
     ...PAIR('tread', [0.12, 0.14, 0.56], [0.22, 0.07, 0], 'k', 'body'),
     ...PAIR('wheel', [0.13, 0.08, 0.08], [0.22, 0.07, 0.22], '#4a4a52', 'body'),
     P('body', [0.38, 0.3, 0.46], [0, 0.29, -0.02], 'p', 'body'),
@@ -846,9 +847,9 @@ const FIGURES = {
     P('trimLow', [0.4, 0.03, 0.48], [0, 0.18, -0.02], '#f5c83a', 'body'),
     P('vent', [0.2, 0.06, 0.2], [0, 0.46, -0.08], 'glow', 'body'),
     P('window', [0.18, 0.08, 0.02], [0, 0.32, 0.215], 'glow', 'body'),
-    P('drillA', [0.26, 0.26, 0.1], [0, 0.29, 0.25], 't', 'drill', [0, 0.29, 0.22]),
-    P('drillB', [0.18, 0.18, 0.1], [0, 0.29, 0.34], 't', 'drill', [0, 0.29, 0.22]),
-    P('drillC', [0.1, 0.1, 0.1], [0, 0.29, 0.42], 'tip', 'drill', [0, 0.29, 0.22]),
+    P('drillA', [0.26, 0.26, 0.1], [0, 0.29, 0.25], 't', 'drillWork', [0, 0.29, 0.22]),
+    P('drillB', [0.18, 0.18, 0.1], [0, 0.29, 0.34], 't', 'drillWork', [0, 0.29, 0.22]),
+    P('drillC', [0.1, 0.1, 0.1], [0, 0.29, 0.42], 'tip', 'drillWork', [0, 0.29, 0.22]),
   ] },
   voidEngine: { scale: 1.25, float: true, parts: [
     P('core', [0.32, 0.32, 0.32], [0, 0.5, 0], 'p', 'spin', [0, 0.5, 0]),
