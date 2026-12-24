@@ -37,17 +37,33 @@ async function touch(page) {
   };
 }
 // Click by screen position: fails if anything covers the element.
+// First wait until the element is shown and nothing moves it: the sheet slides in (CSS animation,
+// 0.26 s of animation time). On a software GPU a frame can take longer than the whole slide, so a
+// fixed wait can measure the button mid-slide, 24 px below where it is a moment later.
 async function clickAt(page, selector) {
+  await page.waitForFunction((sel) => {
+    const el = document.querySelector(sel);
+    if (!el || !el.getClientRects().length) return false;
+    return !document.getAnimations().some((a) => a.playState !== 'finished' && a.effect && a.effect.target && a.effect.target.contains(el) && a.effect.getTiming().iterations !== Infinity);
+  }, selector, { timeout: 10000 }).catch(() => {});
   const box = await page.locator(selector).first().boundingBox();
   assert(box, `${selector} is not on screen`);
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
-  const topEl = await page.evaluate(([x, y, sel]) => { const e = document.elementFromPoint(x, y); return !!(e && e.closest(sel)); }, [x, y, selector]);
-  assert(topEl, `${selector} is covered at its center`);
+  const top = await page.evaluate(([x, y, sel]) => {
+    const e = document.elementFromPoint(x, y);
+    if (e && e.closest(sel)) return null;
+    const d = (n) => (n ? `${n.tagName.toLowerCase()}${n.id ? '#' + n.id : ''}${[...n.classList].map((c) => '.' + c).join('')}` : 'nothing');
+    const r = document.querySelector(sel)?.getBoundingClientRect();
+    return `${d(e)} in ${d(e && e.parentElement)}; ${sel} is now at y ${r ? Math.round(r.y) : '-'}`;
+  }, [x, y, selector]);
+  assert(!top, `${selector} is covered at its center (${Math.round(x)}, ${Math.round(y)}) by ${top}`);
   await page.mouse.click(x, y);
 }
 const quiet = (page) => K(page, () => { const k = window.__kyoob; k.setLastInput(performance.now()); });
 const centerOf = (page) => page.evaluate(() => [innerWidth / 2, innerHeight / 2]);
 const tapsAt = async (page) => K(page, () => window.__kyoob.state.persist.stats.taps);
+// What a tap at (x, y) hits now: for failure messages (a splash on water is not a dig tap).
+const hitNow = (page, x, y) => K(page, ([x, y]) => { const k = window.__kyoob, p = k.renderer.pick(x, y); if (!p || p.cell < 0) return 'nothing'; const t = k.tapTarget(x, y, false); return t ? t.kind : `${k.MATERIALS[k.state._w.type[p.cell]].name}${p.liquid === p.cell ? ' (liquid: splash)' : ''}`; }, [x, y]);
 
 // ---------- Smoke ----------
 for (const [dname, dev] of [['phone', PHONE], ['desktop', DESKTOP]]) {
@@ -103,13 +119,21 @@ const tc = await touch(page);
 // A screen point over a block with no creature on it, so a tap must dig.
 async function digPoint() {
   return K(page, () => {
-    const k = window.__kyoob;
+    const k = window.__kyoob, w = k.state._w, G = w.G;
+    // No liquid within 4 cells: the tap and hold tests dig a few blocks deep, and water that
+    // flows into the pit takes the next hits as splashes (L1), which are not dig taps.
+    const dry = (cell) => {
+      const x0 = cell % G, y0 = Math.floor(cell / G) % G, z0 = Math.floor(cell / (G * G));
+      for (let z = Math.max(0, z0 - 4); z <= Math.min(G - 1, z0 + 4); z++) for (let y = Math.max(0, y0 - 4); y <= Math.min(G - 1, y0 + 4); y++)
+        for (let x = Math.max(0, x0 - 4); x <= Math.min(G - 1, x0 + 4); x++) { const t = w.type[x + G * (y + G * z)]; if (t && k.MATERIALS[t].liquid) return false; }
+      return true;
+    };
     k.life.update(0.001, {});
     for (let r = 0; r < 200; r += 12) for (let a = 0; a < 6.28; a += 0.5) {
       const x = innerWidth / 2 + Math.cos(a) * r, y = innerHeight / 2 + Math.sin(a) * r;
       const p = k.renderer.pick(x, y);
       if (!p || p.cell < 0) continue;
-      if (p.liquid === p.cell) continue; // L1: a tap on water/lava/toxic splashes, it is not a dig tap
+      if (p.liquid >= 0 || !dry(p.cell)) continue; // L1: a tap on water/lava/toxic splashes, it is not a dig tap
       if (k.life.pickRay(k.renderer.ray(x, y).world)) continue;
       return [x, y];
     }
@@ -124,7 +148,7 @@ await t('tap: each tap is a hit, as fast as the finger', async () => {
   await tc.tap(cx, cy); await page.waitForTimeout(120); await tc.tap(cx, cy);
   await page.waitForTimeout(400);
   const b = await tapsAt(page);
-  assert(b - a === 2, `taps went from ${a} to ${b}. log: ${(await K(page, () => window.__kyoob.inputLog)).slice(-8).join(' | ')}`);
+  assert(b - a === 2, `taps went from ${a} to ${b}; the point now hits ${await hitNow(page, cx, cy)}. log: ${(await K(page, () => window.__kyoob.inputLog)).slice(-8).join(' | ')}`);
   await page.waitForTimeout(500);
 });
 // Gesture tests: wait for the icon warm-up, then pause drawing, so input timing is not
@@ -137,7 +161,7 @@ await t('hold: 1 hit a second while held', async () => {
   await tc.hold(cx, cy, 2650);
   await page.waitForTimeout(300);
   const b = await tapsAt(page);
-  assert(b - a === 3, `hold of 2.65 s gave ${b - a} hits, want 3. log: ${(await K(page, () => window.__kyoob.inputLog)).slice(-8).join(' | ')}`);
+  assert(b - a === 3, `hold of 2.65 s gave ${b - a} hits, want 3; the point now hits ${await hitNow(page, cx, cy)}. log: ${(await K(page, () => window.__kyoob.inputLog)).slice(-8).join(' | ')}`);
   await page.waitForTimeout(1100);
 });
 await t('slow swipe turns the planet and never digs', async () => {
@@ -188,7 +212,7 @@ await t('crew: select in the menu, tap the planet to place', async () => {
   await tc.tap(px, py);
   await page.waitForTimeout(300);
   const n1 = await K(page, () => window.__kyoob.state.level.units.length);
-  assert(n1 - n0 === 2, `placed ${n1 - n0}`);
+  assert(n1 - n0 === 2, `placed ${n1 - n0}; placing bar shown: ${await page.locator('#placing').isVisible()}; the point hits ${await hitNow(page, px, py)}; toasts: ${(await page.locator('.toast').allInnerTexts()).join(' / ')}`);
   await clickAt(page, '#placeCancel');
 });
 await t('dragging the world closes an open menu', async () => {

@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.32](docs/releases/v0.6.32.md) | 2026-12-24 | The test suite is now reliable: four tests that failed at random were fixed at their cause. |
 | [v0.6.31](docs/releases/v0.6.31.md) | 2026-12-24 | Beeken now fires a laser beam at its block, and Sculk Siphon drains blocks with sonic rings. |
 | [v0.6.30](docs/releases/v0.6.30.md) | 2026-12-24 | Crew near a companion now walk twice as fast, so companions are worth more again. |
 | [v0.6.29](docs/releases/v0.6.29.md) | 2026-12-24 | TNTeam now drops lit TNT that blows up the target block and its neighbors in a plus shape. |

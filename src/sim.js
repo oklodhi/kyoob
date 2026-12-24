@@ -1679,6 +1679,7 @@ export function catchUp(state, seconds, env = {}, opts = {}) {
     done += dt; steps++;
   }
   track.seconds += done;
+  track.steps = (track.steps || 0) + steps; // for tests: work done is bounded by steps, not wall time
   if (done >= total - 1e-9 || state.level.endOffered) {
     track.finished = true;
     const P = state.persist, b = track.base;

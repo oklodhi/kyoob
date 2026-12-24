@@ -63,16 +63,51 @@ test('catch-up: coarse path stays within 3% of 1 s steps (1 h, 1 day, 7 days)', 
   }
 });
 
-test('catch-up: 30 days is fast and bounded, with and without crew', () => {
-  for (const crew of [[], [[0, 1]], [[1, 2], [3, 1]]]) {
-    const s = load(withCrew(crew));
-    const t0 = performance.now();
-    S.catchUp(s, 30 * 86400, {});
-    const ms = performance.now() - t0;
-    // Node on a shared 2-core machine; the whole world digs in this time when crew can reach the gate.
-    assert.ok(ms < (crew.length ? 600 : 20), `crew ${JSON.stringify(crew)}: ${ms.toFixed(0)} ms`);
-    assert.ok(S.progress(s) < GAME.gate + 0.01, 'no idle progress past the world end');
+// Fixed CPU work in the style of the sim (flood fills over a voxel grid: typed arrays, small
+// objects, Math). It measures the speed of this machine at this moment, so the catch-up cost is
+// judged as a ratio and not against a wall-clock limit that only holds on one machine.
+const CG = 40, CN = CG * CG * CG, cGrid = new Uint8Array(CN), cSeen = new Int32Array(CN), cQ = new Int32Array(CN);
+{ let r = 12345; for (let i = 0; i < CN; i++) { r = (r * 1103515245 + 12345) >>> 0; cGrid[i] = (r >>> 16) % 7 === 0 ? 1 : 0; } }
+let cPass = 0;
+function calFill(start) {
+  cPass++; let h = 0, t = 0, sum = 0; cQ[t++] = start; cSeen[start] = cPass;
+  while (h < t) {
+    const i = cQ[h++], x = i % CG, y = ((i / CG) | 0) % CG, z = (i / (CG * CG)) | 0;
+    const p = { x, y, z }; sum += Math.hypot(p.x - 20, p.y - 20, p.z - 20);
+    for (const [dx, dy, dz] of NEIGHBORS6) {
+      const nx = x + dx, ny = y + dy, nz = z + dz;
+      if (nx < 0 || ny < 0 || nz < 0 || nx >= CG || ny >= CG || nz >= CG) continue;
+      const j = nx + CG * (ny + CG * nz);
+      if (cSeen[j] === cPass || cGrid[j]) continue;
+      cSeen[j] = cPass; cQ[t++] = j;
+    }
   }
+  return sum;
+}
+const calibrate = () => { let s = 0; for (let k = 0; k < 8; k++) s += calFill(20 * (1 + CG + CG * CG)); return s; };
+
+test('catch-up: 30 days is fast and bounded, with and without crew', () => {
+  // Two bounds, neither on raw wall time (that differs 2x between machines and with load):
+  // 1. Steps (deterministic): the coarse path keeps 30 days to a few hundred steps
+  //    (now 1, 255 and 317; 1 s steps would be 2.6 million).
+  // 2. Cost: catch-up time / calibration time, each the best of 3 runs taken in turn, so both
+  //    see the same load. Now about 8.5-12 (2-core machine, Node 22); a 2x slower step is 17+.
+  const cases = [[[], 2], [[[0, 1]], 400], [[[1, 2], [3, 1]], 450]].map(([crew, maxSteps]) => ({ crew, maxSteps, text: withCrew(crew), best: Infinity }));
+  const time = (f) => { const t0 = performance.now(); f(); return performance.now() - t0; };
+  const run = (c) => {
+    const s = load(c.text), track = {};
+    const ms = time(() => S.catchUp(s, 30 * 86400, {}, { track }));
+    assert.ok(track.finished && track.steps <= c.maxSteps, `crew ${JSON.stringify(c.crew)}: ${track.steps} steps, limit ${c.maxSteps}`);
+    assert.ok(S.progress(s) < GAME.gate + 0.01, 'no idle progress past the world end');
+    return ms;
+  };
+  // Warm up: the JIT needs 2-3 runs before the catch-up time settles (the first is up to 1.5x slower).
+  for (let i = 0; i < 5; i++) calibrate();
+  for (const c of cases) run(c);
+  let cal = Infinity;
+  for (let r = 0; r < 3; r++) for (const c of cases) { cal = Math.min(cal, time(calibrate)); c.best = Math.min(c.best, run(c)); }
+  if (process.env.CAL_LOG) console.log('CAL', cal.toFixed(0), cases.map((c) => (c.best / cal).toFixed(2)).join(' '));
+  for (const c of cases) assert.ok(c.best / cal < 14, `crew ${JSON.stringify(c.crew)}: ${c.best.toFixed(0)} ms = ${(c.best / cal).toFixed(2)}x calibration (${cal.toFixed(0)} ms), limit 14x`);
 });
 
 test('catch-up: split into slices gives the same result (deterministic)', () => {
