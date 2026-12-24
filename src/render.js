@@ -21,6 +21,16 @@ const PATTERN = {
   sand: 8, snow: 8, 'soul soil': 8, clay: 8, dirt: 0, mud: 0, ice: 8, glass: 8, magma: 2,
 };
 export { CEIL_H } from './ambient.js';
+// Work cells (A3, design-r7 item 2): crew effects on the block a unit works on, drawn by the block
+// shader itself (no extra mesh, no rebuild). Each frame life.js marks up to WORK_MAX cells with a
+// kind and a strength k (0..1): beginWork(), markWork(cell, kind, k), endWork(). Packed in one vec4
+// uniform array: xyz = cell center (planet space), w = kind + min(k, 0.999). The vertex shader finds
+// the face's own cell center (kyC, from the corner and aEdge), matches it against the marks and
+// passes the strength per kind to the fragment shader. Kinds: 1 drain (Sculk: darkens toward teal),
+// 2 glow (Beeken: the face glows). A4 adds 3 swallow (Void): same match in the vertex shader, then it
+// can scale and swirl 'transformed' around kyC.
+export const WORK_MAX = 16;
+export const WORK_KIND = { drain: 1, glow: 2 };
 
 // ---------- helpers ----------
 const colorCache = new Map();
@@ -67,7 +77,9 @@ export class Renderer {
     this.chunks = new Map();
     this.shadowDirty = true;
     this.lastShadow = 0;
-    this.uniforms = { uTime: { value: 0 }, uGlow: { value: 0.4 }, uNight: { value: 0 } };
+    this.uniforms = { uTime: { value: 0 }, uGlow: { value: 0.4 }, uNight: { value: 0 },
+      uWorkN: { value: 0 }, uWork: { value: Array.from({ length: WORK_MAX }, () => new THREE.Vector4()) } };
+    this._workN = 0;
     this._setupLights();
     this._setupSky();
     this._setupMaterials();
@@ -133,13 +145,29 @@ export class Renderer {
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', `#include <common>
           attribute vec2 aEdge; attribute float aAO; attribute vec3 aAccent; attribute float aSeed; attribute float aKind; attribute float aGlow; attribute float aPat;
-          varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;`)
+          varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;
+          uniform int uWorkN; uniform vec4 uWork[${WORK_MAX}]; varying vec2 vWork;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
-          vEdge = aEdge; vAO = aAO; vAccent = aAccent; vSeed = aSeed; vKind = aKind; vGlow = aGlow; vPat = aPat;`);
+          vEdge = aEdge; vAO = aAO; vAccent = aAccent; vSeed = aSeed; vKind = aKind; vGlow = aGlow; vPat = aPat;
+          vWork = vec2(0.0);
+          {
+            // This face's cell center: the face plane half a block in, then back from the corner.
+            vec3 kyN = abs(normal);
+            vec3 kyC = position - normal * 0.5 + (0.5 - aEdge.x) * kyN.zxy + (0.5 - aEdge.y) * kyN.yzx;
+            for (int i = 0; i < ${WORK_MAX}; i++) {
+              if (i >= uWorkN) break;
+              vec3 d = abs(kyC - uWork[i].xyz);
+              if (max(max(d.x, d.y), d.z) > 0.25) continue;
+              float kind = floor(uWork[i].w), k = uWork[i].w - kind;
+              if (kind < 1.5) vWork.x = max(vWork.x, k);
+              else if (kind < 2.5) vWork.y = max(vWork.y, k);
+            }
+          }`);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           uniform float uTime; uniform float uGlow; uniform float uNight;
           varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;
+          varying vec2 vWork;
           float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
           // Height of the texture at a texel (0..1): each material has its own pattern.
           float texH(vec2 uv, float pat, float seed) {
@@ -175,9 +203,11 @@ export class Renderer {
             diffuseColor.rgb *= mix(0.8, 1.0, bevel);
             diffuseColor.rgb += (1.0 - smoothstep(0.02, 0.06, e)) * 0.035;            // soft highlight on the rim
             diffuseColor.rgb *= vAO;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012, 0.07, 0.085), vWork.x * 0.8); // drain: toward dark sculk teal
           }`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
           totalEmissiveRadiance += diffuseColor.rgb * vGlow * uGlow;
+          totalEmissiveRadiance += vec3(0.0, 0.1, 0.12) * vWork.x + (diffuseColor.rgb * 0.5 + vec3(0.1, 0.26, 0.3)) * vWork.y; // work cells: drain, glow
           ${liquid ? `{ totalEmissiveRadiance += diffuseColor.rgb * (0.1 - 0.04 * uNight); }` : ''}`);
     };
     this.solidMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0 });
@@ -306,6 +336,7 @@ export class Renderer {
     this.nC = Math.ceil(w.G / CHUNK);
     for (let cz = 0; cz < this.nC; cz++) for (let cy = 0; cy < this.nC; cy++) for (let cx = 0; cx < this.nC; cx++) this.dirtyChunks.add(cx + this.nC * (cy + this.nC * cz));
     this.rebuild(Infinity);
+    this.clearWork(); // marks belong to the old world
     const fam = w.family;
     this.palette = SKIES[fam];
     this.applySky();
@@ -340,6 +371,22 @@ export class Renderer {
     const G = this.w.G;
     return out.set((i % G) - this.half + 0.5, (((i / G) | 0) % G) - this.half + 0.5, ((i / (G * G)) | 0) - this.half + 0.5);
   }
+
+  // Work cells (see WORK_MAX). Marks live for one frame: life.js marks them again every frame.
+  beginWork() { this._workN = 0; }
+  markWork(cell, kind, k) {
+    const kd = typeof kind === 'number' ? kind : WORK_KIND[kind];
+    if (!this.w || cell < 0 || !kd || this._workN >= WORK_MAX) return false;
+    this.cellPos(cell, _tmpV);
+    this.uniforms.uWork.value[this._workN++].set(_tmpV.x, _tmpV.y, _tmpV.z, kd + Math.min(0.999, Math.max(0, k)));
+    return true;
+  }
+  endWork() {
+    const W = this.uniforms.uWork.value;
+    for (let i = this._workN; i < WORK_MAX; i++) W[i].set(0, 0, 0, 0);
+    this.uniforms.uWorkN.value = this._workN;
+  }
+  clearWork() { this._workN = 0; this.endWork(); }
 
   markCell(i) {
     const G = this.w.G;

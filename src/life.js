@@ -2,7 +2,7 @@
 // Reads sim state. Changes sim state only through sim actions (discover).
 import * as THREE from 'three';
 import { ModelPool, CREW_LOOKS, PUCHU_LOOK, guardLook, speciesModel, speciesPalette, baseMatrix, resolveModel } from './models.js';
-import { cubeDist, CEIL_H } from './render.js';
+import { cubeDist, CEIL_H, WORK_MAX } from './render.js';
 import { CREW, RARITY, VARIANTS, VARIANT_WEIGHTS, GAME, BUFFS } from './content.js';
 import { COMPANIONS, COMPANION_COLORS, VARIANT_TINTS, FAMILIES, MATERIALS } from './data.js';
 import { isDiggable, NEIGHBORS6 } from './world.js';
@@ -51,6 +51,34 @@ const CHARGE_AT = 0.25, CHARGE_FALL = 0.18, CHARGE_DROP = 0.45, CHARGE_SIDE = 0.
 const CHARGE_LOOK = { p: '#e84a3c', w: '#f4f0e8', k: '#2a2a2e', glow: '#ffd23a' };
 const _chargePose = { t: 0, walk: 0, swing: -1, seed: 0 };
 const _tf = new THREE.Vector3(), _tp = new THREE.Vector3(), _tM = new THREE.Matrix4();
+// Beeken beam and Sculk rings (A3, design-r7 item 2). A model with aimed parts (models.js m.aim)
+// points them at its target while it works: aim = where the line from the aim pivot enters the
+// target block. Beeken: a beam (models.js 'beamLen', stretched per instance) and the hit face glows
+// (work cell 'glow'). Sculk: 2 rings travel to the block (RING_HZ cycles a second) and the block
+// darkens toward teal as it is drained (work cell 'drain', k from the block's hp). Only visible work
+// counts (on screen, on a face toward the camera). The crew loop gathers the visible candidates;
+// after it, the AIM_MAX nearest to the camera per model get their aimed parts (pool.push aimedOnly)
+// and the render.js WORK_MAX nearest get a work cell, chosen from this frame's distances (NearestN).
+// Reduce motion: a still beam, no rings; the tint stays. All in the one model pool. Candidate slots
+// grow with the crew and are reused: nothing allocated per frame once the crew stands.
+const AIM_MAX = 40, RING_HZ = 1.4;
+const WORK_MARK = { beacon: 'glow', sculk: 'drain' };
+const _ao = new THREE.Vector3(), _ah = new THREE.Vector3(), _camL = new THREE.Vector3();
+const _aimPose = { t: 0, walk: 0, swing: -1, seed: 0, aim: null, ringT: -1, still: false };
+// Ray from o toward the cube center c (one axis): the fraction of the way where it enters the slab.
+const enterT = (o, c) => (Math.abs(c - o) > 1e-6 ? (c - Math.sign(c - o) * 0.5 - o) / (c - o) : 0);
+// The n nearest of this frame: a fixed n-slot array kept sorted by insertion (idx: candidate slot).
+class NearestN {
+  constructor(n) { this.n = n; this.d = new Float64Array(n); this.idx = new Int32Array(n); this.c = 0; }
+  reset() { this.c = 0; }
+  offer(i, x) {
+    const d = this.d, idx = this.idx;
+    if (this.c === this.n && x >= d[this.n - 1]) return;
+    let j = this.c < this.n ? this.c++ : this.n - 1;
+    while (j > 0 && d[j - 1] > x) { d[j] = d[j - 1]; idx[j] = idx[j - 1]; j--; }
+    d[j] = x; idx[j] = i;
+  }
+}
 
 const RING_VS = `
 attribute vec3 aColor; attribute vec3 aUp; attribute float aEdge;
@@ -114,6 +142,10 @@ export class Life {
     this.land = null;         // P1: the live landing ring { cell, ok, t, still }
     this.time = 0;
     this.spawnTimer = 3;
+    this.aimCand = []; this.aimN = 0;     // A3: visible working units this frame (reused slots)
+    this.aimSel = new Map();              // A3: model name -> NearestN(AIM_MAX): beams, rings
+    this.aimSels = [];                    // the same selectors as a list (iterated without an iterator)
+    this.markSel = new NearestN(WORK_MAX); // A3: work cells (render.js WORK_MAX)
   }
 
   setWorld(state) {
@@ -441,6 +473,8 @@ export class Life {
     const pose = { t: this.time, walk: 0, swing: -1, seed: 0, work: 0, spin: undefined };
     const up = V(), fw = V(), pos = V();
     const still = typeof document !== 'undefined' && document.body.classList.contains('reduce-motion');
+    this.aimN = 0;
+    if (this.r.camera) { _camL.setFromMatrixPosition(this.r.camera.matrixWorld); this.r.planet.worldToLocal(_camL); }
 
     // --- Crew ---
     const seen = new Set();
@@ -511,9 +545,11 @@ export class Life {
       baseMatrix(tmpM, pos, up, fw);
       const scale = (0.6 + 0.4 * easeOut(vis.spawn)) * sc;
       if (working) this._workFx(u, vis, model, pos, up, tmpM, scale, dt, still);
+      if (working && (model.aim || WORK_MARK[look.arch])) this._aimCandidate(u, vis, model, look, tmpM, scale, up, dt);
       this.pool.push(model, tmpM, look, pose, scale);
     }
     pose.work = 0; pose.spin = undefined; // the figures below do not work
+    this._aimDraw(still);
     for (const id of this.units.keys()) if (!seen.has(id)) this.units.delete(id);
 
     // --- Pair at home ---
@@ -773,6 +809,61 @@ export class Life {
       A.workFx('spark', _wp, up);
     }
   }
+  // One working unit (A3): if its work is visible (on screen, on a face toward the camera), keep it
+  // as a candidate for a beam / rings and a work cell. Its slot copies what _aimDraw needs.
+  _aimCandidate(u, vis, m, look, base, scale, up, dt) {
+    const w = this.w, t = u.target;
+    if (t < 0 || !w.type[t]) return;
+    vis.ringT = ((vis.ringT || 0) + dt * RING_HZ) % 1;
+    const c = this.r.cellPos(t, _ah);
+    const near = c.distanceToSquared(_camL);
+    // From the aim pivot (or the feet) to where that line enters the target's cube.
+    if (m.aim) _ao.fromArray(m.aim).multiplyScalar(m.scale * scale).applyMatrix4(base);
+    else _ao.setFromMatrixPosition(base);
+    const te = Math.max(0, enterT(_ao.x, c.x), enterT(_ao.y, c.y), enterT(_ao.z, c.z));
+    _ah.lerpVectors(_ao, c, Math.min(1, te)); // c is _ah: lerpVectors reads it before it writes
+    const A = this.r.ambient;
+    if (A && !A._onScreen(_ao) && !A._onScreen(_ah)) return;
+    if (this.r.camera && up.x * (_camL.x - _ao.x) + up.y * (_camL.y - _ao.y) + up.z * (_camL.z - _ao.z) < 0) return;
+    let k = this.aimN++, o = this.aimCand[k];
+    if (!o) o = this.aimCand[k] = { base: new THREE.Matrix4(), aim: new THREE.Vector3() }; // grows with the crew only
+    o.base.copy(base); o.aim.copy(_ah);
+    o.model = m; o.look = look; o.scale = scale; o.seed = vis.seed; o.ringT = vis.ringT; o.d = near; o.cell = t;
+    const kind = WORK_MARK[look.arch];
+    o.kind = kind || null;
+    o.k = kind === 'drain' ? (0.1 + 0.9 * Math.max(0, 1 - w.hp[t] / (w.orig.hp[t] || 1))) * vis.work : vis.work;
+  }
+  // After the crew loop: the nearest AIM_MAX candidates per model draw their aimed parts, the nearest
+  // WORK_MAX marked ones get a work cell (both from this frame's distances).
+  _aimDraw(still) {
+    const C = this.aimCand, n = this.aimN;
+    const S = this.aimSels;
+    for (let j = 0; j < S.length; j++) S[j].reset();
+    this.markSel.reset();
+    for (let i = 0; i < n; i++) {
+      const o = C[i];
+      if (o.model.aim) {
+        let sel = this.aimSel.get(o.model.name);
+        if (!sel) { this.aimSel.set(o.model.name, sel = new NearestN(AIM_MAX)); S.push(sel); } // once per model
+        sel.offer(i, o.d);
+      }
+      if (o.kind) this.markSel.offer(i, o.d);
+    }
+    const P = _aimPose;
+    P.t = this.time; P.still = still;
+    for (let s = 0; s < S.length; s++) for (let j = 0; j < S[s].c; j++) {
+      const o = C[S[s].idx[j]];
+      P.seed = o.seed; P.aim = o.aim; P.ringT = still ? -1 : o.ringT;
+      this.pool.push(o.model, o.base, o.look, P, o.scale, null, true);
+    }
+    P.aim = null;
+    const R = this.r;
+    if (!R.beginWork) return;
+    R.beginWork();
+    for (let j = 0; j < this.markSel.c; j++) { const o = C[this.markSel.idx[j]]; R.markWork(o.cell, o.kind, o.k); }
+    R.endWork();
+  }
+
   // TNTeam look (A2): the lit charge on the target and the step back. pos (feet) moves back in place;
   // fw: toward the target. working: at its block, not walking or in a habit.
   _tnt(u, vis, pos, up, fw, dt, still, working) {

@@ -12,7 +12,11 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 // Part: { name, size [w,h,d], pos [x,y,z] (center), color, anim, pivot, rot [x,y,z] (static), round,
-//         phase (0..1, 'swing' only: this part runs that much later in the swing and walk cycle) }
+//         phase (0..1, 'swing': this part runs that much later in the swing and walk cycle; 'ring': its
+//         place in the travel cycle) }
+// Aimed parts (A3) point their pivot's +z at pose.aim and are drawn only while it is set:
+//   'beamLen': stretched along +z to the aim (its z size is replaced by the length); 'ring': travels
+//   from the pivot to the aim at pose.ringT (cycles), its layout kept around the travel axis.
 // Color: a palette slot or a hex. Slots: p primary, s secondary, k dark (eyes, never tinted),
 // w white, t tool head, h handle, hair, bow, glow (unlit, drawn in its own color).
 // A hex that starts with '!' is unlit too (a glowing part with a fixed color).
@@ -807,6 +811,9 @@ const FIGURES = {
     P('ringLowF', [0.4, 0.05, 0.06], [0, 0.16, 0.17], 'p', 'body'), P('ringLowB', [0.4, 0.05, 0.06], [0, 0.16, -0.17], 'p', 'body'),
     ...PAIR('ringLowS', [0.06, 0.05, 0.4], [0.17, 0.16, 0], 'p', 'body'),
     P('beam', [0.09, 0.42, 0.09], [0, 0.64, 0], 'glow', 'pulse'),
+    // A3: the work laser, from the core to the target block. Drawn only while it hits (pose.aim):
+    // stretched per instance to the aim length (see ModelPool.push); never in a rest pose or icon.
+    P('laser', [0.05, 0.05, 0.2], [0, 0.32, 0.1], 'glow', 'beamLen', [0, 0.32, 0]),
     // Little bee wings: it is a Bee-ken.
     ...PAIR('wing', [0.16, 0.03, 0.12], [0.26, 0.5, -0.04], '!#f4fbff', ['wingL', 'wingR'], [0.2, 0.5, -0.04], { rot: [0, 0, 0.3] }),
   ] },
@@ -822,6 +829,14 @@ const FIGURES = {
       P(`tendril${i}`, [0.04, h, 0.04], V3([x, 0.42 + h / 2, z]), '#0e2a32', 'tentacle', [x, 0.42, z]),
       P(`tendrilTip${i}`, [0.055, 0.055, 0.055], V3([x, 0.42 + h, z]), 'glow', 'tentacle', [x, 0.42, z]),
     ]),
+    // A3: two sonic rings (thin squares, 4 bars each, half a cycle apart) that travel from the body
+    // front to the target block while it drains (pose.aim, pose.ringT). Hidden at rest and in icons.
+    // Rest layout: a square in the x/y plane around the pivot; the travel axis is the pivot's +z.
+    ...[0, 0.5].flatMap((ph, n) => {
+      const r = 0.15, t = 0.025, c = [0, 0.2, 0.24], o = { phase: ph };
+      return [P(`sonic${n}0`, [2 * r + t, t, t], [0, c[1] + r, c[2]], 'glow', 'ring', c, o), P(`sonic${n}1`, [2 * r + t, t, t], [0, c[1] - r, c[2]], 'glow', 'ring', c, o),
+        P(`sonic${n}2`, [t, 2 * r + t, t], [r, c[1], c[2]], 'glow', 'ring', c, o), P(`sonic${n}3`, [t, 2 * r + t, t], [-r, c[1], c[2]], 'glow', 'ring', c, o)];
+    }),
   ] },
   bore: { scale: 1.3, parts: [
     ...PAIR('tread', [0.12, 0.14, 0.56], [0.22, 0.07, 0], 'k', 'body'),
@@ -948,7 +963,10 @@ const tmpColor = new THREE.Color();
 // Joint angles for one part. pose: { t, walk (0..1), swing (0..1 phase, -1 = not hitting), seed,
 //   work (0..1, optional): how hard the figure works now, eased by the caller (0 at rest),
 //   spin (radians, optional): a work-driven rotation the caller integrates over time from work, so
-//   the speed can change without a jump. Parts with 'drillWork' use it; without it they spin as 'drill'. }
+//   the speed can change without a jump. Parts with 'drillWork' use it; without it they spin as 'drill'.
+//   aim (Vector3, optional, same space as base): the work target point; aimed parts show only with it.
+//   ringT (cycles, optional): travel phase of 'ring' parts; unset or < 0 hides them (reduce motion).
+//   still (optional): no pulse on aimed parts (reduce motion). }
 // A static pose (icons: swing -1, walk 0, no work) is the rest pose for every part.
 function animAngle(anim, pose, part) {
   const t = pose.t + pose.seed * 7.3;
@@ -1002,6 +1020,9 @@ function shaped(mat) {
 
 // Resolved model: static part matrices, colors and flags, computed once per model.
 const resolved = new Map();
+const AIMED = new Set(['beamLen', 'ring']);
+const BEAM_PULSE = 0.3, RING_GROW = 0.5;
+const _aimInv = new THREE.Matrix4(), _aimD = new THREE.Vector3(), _aimO = new THREE.Vector3(), _aimQ = new THREE.Quaternion(), _zAxis = new THREE.Vector3(0, 0, 1);
 export function resolveModel(name) {
   if (typeof name === 'object') return name;
   let r = resolved.get(name);
@@ -1011,7 +1032,9 @@ export function resolveModel(name) {
   // hands: how many arms swing in turn (distinct 'swing' phases): 2 for the Goalem's fists, so each
   // one lands once per two hits. 0 for a model that does not swing.
   const hands = new Set(m.parts.filter((p) => p.anim === 'swing').map((p) => p.phase || 0)).size;
-  r = { name, scale: m.scale, float: !!m.float, iconYaw: m.iconYaw || 0, workAt: m.workAt || null, hands, parts: m.parts.map((p) => {
+  // aim: where aimed parts start (model units, before scale): the first aimed part's pivot, or null.
+  const aimed = m.parts.find((p) => AIMED.has(p.anim));
+  r = { name, scale: m.scale, float: !!m.float, iconYaw: m.iconYaw || 0, workAt: m.workAt || null, hands, aim: aimed ? aimed.pivot.slice() : null, parts: m.parts.map((p) => {
     const mat = new THREE.Matrix4().makeTranslation(p.pos[0], p.pos[1], p.pos[2]);
     if (p.rot) mat.multiply(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(p.rot[0], p.rot[1], p.rot[2])));
     const fixed = p.color.startsWith('#') || p.color.startsWith('!');
@@ -1072,13 +1095,31 @@ export class ModelPool {
   }
   begin() { this.n[0] = this.n[1] = 0; }
   // model: name or resolved model. base: Matrix4 (position, orientation). palette: slot -> hex.
-  push(model, base, palette, pose, scale = 1, tint = null) {
+  // aimedOnly: push only the aimed parts (A3: drawn after the caller picked which figures get them).
+  push(model, base, palette, pose, scale = 1, tint = null, aimedOnly = false) {
     const m = resolveModel(model);
     const s = m.scale * scale;
     if (s <= 1e-4) return;
     const hop = pose.hop && pose.walk ? Math.abs(Math.sin((pose.t + pose.seed * 7.3) * 6)) * 0.12 : 0;
+    // Aim (A3): the target in model units, as a length and a turn of +z from the aim pivot.
+    let aimLen = 0;
+    if (m.aim && pose.aim) {
+      _aimInv.copy(base).invert();
+      _aimD.copy(pose.aim).applyMatrix4(_aimInv).divideScalar(s).sub(_aimO.fromArray(m.aim));
+      aimLen = _aimD.length();
+      if (aimLen > 1e-3) _aimQ.setFromUnitVectors(_zAxis, _aimD.divideScalar(aimLen));
+      else aimLen = 0;
+    }
     for (const part of m.parts) {
       const g = part.glow ? 1 : 0;
+      if (aimedOnly && !AIMED.has(part.anim)) continue;
+      if (AIMED.has(part.anim)) {
+        if (!aimLen || (part.anim === 'ring' && !(pose.ringT >= 0))) continue; // hidden: no instance
+        const k = this.n[g]++, mesh = this.meshes[g];
+        if (k >= this.cap[g]) continue;
+        this._aimed(mesh, k, part, pose, aimLen, s, base, palette, tint);
+        continue;
+      }
       const k = this.n[g]++, mesh = this.meshes[g];
       if (k >= this.cap[g]) continue; // grows at end(): drawn from the next frame on
       const ang = part.anim ? animAngle(part.anim, pose, part) : null;
@@ -1094,11 +1135,35 @@ export class ModelPool {
       tmpM.premultiply(tmpA.makeScale(s, s, s)).premultiply(base);
       mesh.setMatrixAt(k, tmpM);
       mesh.geometry.attributes.iSize.setXYZW(k, part.size[0], part.size[1], part.size[2], part.round);
-      const hex = part.hex || palette[part.slot] || (part.slot === 'glow2' && palette.glow) || (part.slot === 'k' ? '#1e1a22' : part.slot === 'w' ? '#ffffff' : palette.p) || '#ffffff';
-      this.color.set(hex);
-      if (tint && part.slot !== 'k') this.color.lerp(tmpColor.set(tint), 0.45);
-      mesh.setColorAt(k, this.color);
+      this._color(mesh, k, part, palette, tint);
     }
+  }
+  _color(mesh, k, part, palette, tint) {
+    const hex = part.hex || palette[part.slot] || (part.slot === 'glow2' && palette.glow) || (part.slot === 'k' ? '#1e1a22' : part.slot === 'w' ? '#ffffff' : palette.p) || '#ffffff';
+    this.color.set(hex);
+    if (tint && part.slot !== 'k') this.color.lerp(tmpColor.set(tint), 0.45);
+    mesh.setColorAt(k, this.color);
+  }
+  // One aimed part (A3), in the aim frame: pivot, then +z turned to the aim (_aimQ). 'beamLen': a box
+  // from the pivot to the aim, its width pulsing unless pose.still. 'ring': its rest layout around
+  // the axis, at (ringT + phase) of the way, growing as it goes and closing at both ends.
+  _aimed(mesh, k, part, pose, len, s, base, palette, tint) {
+    const [px, py, pz] = part.pivot;
+    tmpM.makeRotationFromQuaternion(_aimQ).setPosition(px, py, pz);
+    if (part.anim === 'beamLen') {
+      const w = pose.still ? 1 : 1 + BEAM_PULSE * Math.sin((pose.t + pose.seed * 7.3) * 24);
+      tmpM.multiply(tmpA.makeTranslation(0, 0, len / 2));
+      mesh.geometry.attributes.iSize.setXYZW(k, part.size[0] * w, part.size[1] * w, len, part.round);
+    } else {
+      const f = ((pose.ringT + (part.phase || 0)) % 1 + 1) % 1;
+      const g = (1 - RING_GROW + RING_GROW * f) * Math.min(1, f * 8, (1 - f) * 8);
+      tmpM.multiply(tmpA.makeTranslation(0, 0, len * f)).multiply(tmpA.makeScale(g, g, g))
+        .multiply(tmpA.makeTranslation(part.pos[0] - px, part.pos[1] - py, part.pos[2] - pz));
+      mesh.geometry.attributes.iSize.setXYZW(k, part.size[0], part.size[1], part.size[2], part.round);
+    }
+    tmpM.premultiply(tmpA.makeScale(s, s, s)).premultiply(base);
+    mesh.setMatrixAt(k, tmpM);
+    this._color(mesh, k, part, palette, tint);
   }
   end() {
     for (const g of [0, 1]) if (this.n[g] > this.cap[g]) this.want[g] = Math.ceil(this.n[g] * 1.5);
