@@ -196,7 +196,7 @@ function softBreak(ev) {
 }
 
 // ---------- Events from the sim ----------
-const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deployPair', 'chest', 'chestFound', 'rare', 'tool', 'levelUp', 'special', 'blockFound', 'discover']);
+const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deployPair', 'chest', 'chestFound', 'rare', 'tool', 'levelUp', 'special', 'blockFound', 'discover', 'star']);
 function drain() {
   const evs = state.events.splice(0);
   if (evs.some((e) => SAVE_ON.has(e.kind))) requestSave();
@@ -279,10 +279,17 @@ function drain() {
         // A scene with a place gets a located notice; one with nothing to show (the pair with no
         // home) keeps the plain notice. When the scene ends, life.onRareEnd updates it.
         const located = !!life.rareAnchor(fx);
-        ui.toast(`${def.name}`, `${def.scenes[ev.scene]}${ev.isNew ? ' · new scene' : ''}`, badge('spark', '#ffb02a', 32),
+        // X2: the notice says what to look for: how many lanterns rise, the star's gems.
+        const star = ev.id === 'stars' && state.level.star && state.level.star.cell >= 0 ? state.level.star : null;
+        const what = ev.id === 'lanterns' && fx && fx.items ? ` · ${fx.items.length} ${fx.items.length === 1 ? 'lantern' : 'lanterns'}` : star ? ` · tap the star for ${star.gems} gems` : '';
+        ui.toast(`${def.name}`, `${def.scenes[ev.scene]}${what}${ev.isNew ? ' · new scene' : ''}`, badge('spark', '#ffb02a', 32),
           located ? { important: true, sticky: true, key: `rare:${ev.id}`, action: 'Watch', fx, onTap: () => ui.h.watchRare(fx) } : { important: true });
         break;
       }
+      case 'star': // X2: the star's gems, paid once (a tap, or the world end / a new shower)
+        if (!ev.auto) { audio.ui('reward'); haptic(20); }
+        ui.toast(ev.auto ? `Star gems +${ev.gems}` : `Star caught · +${ev.gems} gems`, ev.auto ? 'The star you left paid out' : '', badge('spark', '#ffe27a', 32));
+        break;
       case 'pairLeaves': ui.toast('The couple moved out', 'Their home is gone'); break;
       case 'worldEnd': audio.ui('reward'); ui.toast('End of Time reached', 'Next world is ready', badge('globe', '#8a7aff', 32), { important: true }); setTimeout(() => ui.showWorldEnd(), 900); break;
       case 'newWorld': startWorld(); if (!ui.worldBanner) ui.toast(`World ${ev.world}`, FAMILIES[state._w.family].name, badge('globe', '#4a8ef0', 32)); break; // A's banner names the world
@@ -366,6 +373,15 @@ function onTap(x, y, hold) {
         audio.ui(r === 'wobble' ? 'cloud' : 'poof');
         if (r === 'poof' || r === 'clear') S.note(state, 'cloudsPoofed');
         if (r === 'clear') { S.note(state, 'skiesCleared'); audio.ui('reward'); ui.toast('Blue sky!', 'Every cloud is gone. More will grow back.', badge('spark', '#5ab0ff', 32)); haptic(30); }
+      }
+      else if (hit.kind === 'lantern') { // X2: a lantern pops into sparkles (none with reduce motion)
+        if (life.popLantern(hit)) {
+          audio.ui('poof'); haptic(8);
+          if (!settings.reduceMotion) { const up = hit.item.up; if (!ambientFx.workFx('spark', hit.pos, up, 'lantern')) ambientFx.chips(hit.pos.clone(), up.clone(), '#ffcf6a', 8, 1.6, 0.1); }
+        }
+      } else if (hit.kind === 'star') { // X2: the star block pays its gems once (S.claimStar)
+        const st = state.level.star, at = hit.pos.clone(), up = st && st.cell >= 0 ? life.upFor(st.cell) : at.clone().normalize();
+        if (S.claimStar(state).ok && !settings.reduceMotion) ambientFx.chips(at, up, '#fff2b0', 12, 2, 0.12);
       }
       else if (hit.kind === 'dragon') { S.note(state, 'dragonTaps'); life.hearts.push({ pos: hit.pos.clone(), up: hit.pos.clone().normalize(), t: 0 }); audio.ui('tap'); }
       drain();

@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.35](docs/releases/v0.6.35.md) | 2026-12-24 | Lantern Night and Star Shower are now clearly visible: glowing lanterns, a warm sky, falling meteors and a star you can tap for gems. |
 | [v0.6.34](docs/releases/v0.6.34.md) | 2026-12-24 | Rare scenes now stay on screen as a notice with a Watch button that moves the camera to the scene. |
 | [v0.6.33](docs/releases/v0.6.33.md) | 2026-12-24 | The Netheright Bore now lunges into each hole it digs, and the Void Engine swallows blocks into a purple vortex. |
 | [v0.6.32](docs/releases/v0.6.32.md) | 2026-12-24 | The test suite is now reliable: four tests that failed at random were fixed at their cause. |

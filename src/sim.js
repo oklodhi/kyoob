@@ -79,6 +79,7 @@ function startLevel(state, worldObj = null) {
     potions: [],          // { kind, left }
     guard: null,
     pair: null,           // { structure, scene }
+    star: null,           // X2: Star Shower's star block { cell, gems }, gems not paid yet (tap or world end)
     eventsDone: {},
     deployed: {},         // species -> { variant, cell }
     endOffered: false,
@@ -1475,7 +1476,60 @@ export function fireEvent(state, ev) {
     const sp = P.special;
     for (const k of ['kuchu', 'puchu', 'pair']) if (!sp[k]) { sp[k] = true; state.events.push({ kind: 'special', id: k }); }
   }
+  if (ev.id === 'stars') {
+    // X2 (design-r7 item 14): one star lands as a block; its gems are set now and wait for a tap.
+    // A star still waiting (a second shower in a world, dev fire) pays first: gems are never lost.
+    payStar(state, true);
+    const cell = starCell(state);
+    L.star = { cell, gems: ECONOMY.starGems(state.world) };
+    if (cell < 0) payStar(state, true); // nowhere to land: paid at once
+  }
   state.events.push({ kind: 'rare', id: ev.id, scene, isNew: locked.length > 0 });
+}
+
+// A cell the star can rest in: open air (reached from outside) on solid ground, not liquid.
+function starSeatOk(w, i) {
+  if (!(i >= 0) || w.type[i] !== 0 || !w.reach[i]) return false;
+  const d = downOf(w, i);
+  return d >= 0 && w.type[d] > 0 && !isLiquid(w.type[d]);
+}
+// Where the star lands: a seat (starSeatOk) that no crew unit, companion, closed chest, the pair or
+// the guard holds. Deterministic and draws nothing from the rng (the event stream stays as it
+// was): the scan starts at a cell hashed from the world time. -1 if the planet has no such cell.
+function starCell(state, skip = -1) {
+  const w = state._w, N = w.N, L = state.level;
+  const busy = busyCells(state);
+  if (L.guard) busy.add(L.guard.x + w.G * (L.guard.y + w.G * L.guard.z)); // where the guard stands
+  const start = (Math.imul(Math.floor(L.time * 4) + 1, 0x9e3779b1) ^ Math.imul(state.world, 0x85ebca6b)) >>> 0;
+  for (let k = 0; k < N; k++) {
+    const i = (start + k) % N;
+    if (i !== skip && starSeatOk(w, i) && !busy.has(i)) return i;
+  }
+  return -1;
+}
+// The star's cell lost its ground (dug, fell) or was filled (liquid, sand, obsidian): it moves to a
+// new seat, chosen as when it landed. Its gems stay the same and still pay once. After every step.
+function seatStar(state) {
+  const st = state.level.star;
+  if (!st || st.cell < 0 || starSeatOk(state._w, st.cell)) return;
+  st.cell = starCell(state, st.cell);
+  state.events.push({ kind: 'starMoved', cell: st.cell });
+}
+
+// Pay the star's gems once and clear it. auto: paid by the world end (or a new shower), not a tap.
+function payStar(state, auto) {
+  const st = state.level.star;
+  if (!st) return 0;
+  state.level.star = null;
+  addGems(state, st.gems);
+  state.events.push({ kind: 'star', gems: st.gems, cell: st.cell, auto });
+  return st.gems;
+}
+
+// The player tapped the star block: its gems, exactly once.
+export function claimStar(state) {
+  if (!state.level.star) return { ok: false, reason: 'none' };
+  return { ok: true, gems: payStar(state, false) };
 }
 
 // ---------- World end ----------
@@ -1507,6 +1561,7 @@ function checkGate(state) {
   if (L.endOffered || progress(state) < GAME.gate) return;
   L.endOffered = true;
   releasePending(state, true); // the world ended early: nothing is lost
+  payStar(state, true);        // a star nobody tapped pays at the world end (X2)
   L.offer = buildOffer(state);
   state.events.push({ kind: 'worldEnd' });
 }
@@ -1574,6 +1629,7 @@ export function nextWorld(state) {
   st.worlds++;
   if (progress(state) >= 0.999) st.fullClears++;
   addGems(state, ECONOMY.worldClearGems(state.world));
+  payStar(state, true); // a star that landed after the gate
   // Anything still pending (the gate pays the rest, so normally 0) plus the reward just taken.
   const carry = (L.pendingGems || 0) + (L.rewardPending || 0);
   state.world++;
@@ -1625,6 +1681,7 @@ export function step(state, dt, env = {}) {
     healDamage(state);
     checkAchievements(state, env.now || 0);
   }
+  seatStar(state); // X2: never floating or buried
   checkGate(state);
   L.rng = state._rng.state();
 }
@@ -1937,13 +1994,13 @@ function validate(d) {
   if (!snapWorld) {
     state.restoredFrom = 'restart';
     // Reward gems still pending carry into the restarted world (E2.1: nothing is lost).
-    state.level.pendingGems = state.level.pendingTotal = Math.floor(num(L.pendingGems)) + Math.floor(num(L.rewardPending));
+    state.level.pendingGems = state.level.pendingTotal = Math.floor(num(L.pendingGems)) + Math.floor(num(L.rewardPending)) + starGemsOf(L.star);
     return state;
   }
   state.restoredFrom = 'snapshot';
   const w = state._w;
   // Level: unknown fields pass through (for example knockedHere); known ones keep their type.
-  const SAVE_ONLY = new Set(['broken', 'damaged', 'moved', 'flowQ', 'flowSide', 'fallQ', 'fallWait', 'fallAcc', 'obsFormed', 'peakProgress', 'chestsOpened', 'chestsFound', 'structDamaged', 'structCleared', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart', 'pendingGems', 'pendingTotal', 'rewardPending']);
+  const SAVE_ONLY = new Set(['broken', 'damaged', 'moved', 'flowQ', 'flowSide', 'fallQ', 'fallWait', 'fallAcc', 'obsFormed', 'peakProgress', 'chestsOpened', 'chestsFound', 'structDamaged', 'structCleared', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart', 'pendingGems', 'pendingTotal', 'rewardPending', 'star']);
   const lv = state.level;
   for (const k of Object.keys(L)) {
     if (SAVE_ONLY.has(k) || L[k] === undefined) continue;
@@ -1970,6 +2027,9 @@ function validate(d) {
   lv.pendingGems = Math.floor(num(L.pendingGems));
   lv.pendingTotal = Math.max(lv.pendingGems, Math.floor(num(L.pendingTotal)));
   lv.rewardPending = Math.floor(num(L.rewardPending));
+  // X2: a star not yet paid. Old saves have none; a bad cell keeps the gems (paid at the world end).
+  const sg = starGemsOf(L.star);
+  lv.star = sg > 0 ? { cell: Number.isInteger(L.star.cell) && L.star.cell >= 0 && L.star.cell < w.N ? L.star.cell : -1, gems: sg } : null;
   const bs = obj(L.blockStart);
   if (TOOLS.classes.every((g) => Number.isFinite(bs[g]) && bs[g] >= 0)) lv.blockStart = Object.fromEntries(TOOLS.classes.map((g) => [g, bs[g]]));
   if (Array.isArray(L.tools) && L.tools.length === 3) lv.tools = L.tools.map((t) => Math.min(8, Math.floor(num(t))));
@@ -2068,6 +2128,8 @@ function validate(d) {
 }
 
 
+// The gems of a saved level.star (0 when missing or bad).
+function starGemsOf(st) { return st && typeof st === 'object' && Number.isInteger(st.gems) && st.gems > 0 ? st.gems : 0; }
 // Save helpers. like(def, val): val with the shape of def. A field that def has keeps def's
 // type (else def's value is used); a field that def lacks is kept as it is.
 function like(def, val) {

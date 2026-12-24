@@ -14,6 +14,9 @@ const PER_FACE_LIFE = 36;                   // small life per face: kept low on 
 // takes the next slots and overwrites the oldest when full, so many breaks at once never cost more
 // than FX_N points and nothing is allocated per break or per frame.
 const FX_N = 144;
+// X2 rare-scene glows (design-r7 item 14): GLOW_N fixed slots after the fx ring, one soft glow point
+// per lantern (≤ 30) and one for the star block. life.js writes them each frame (glowBegin, glow).
+export const GLOW_N = 32;
 const FX_BURSTS_PER_SEC = 12;               // more breaks than this in a second: the rest show no burst
 // Which materials break with their own look. Visual only: keyed by material name (data.js MATERIALS),
 // never by block id. n: points per burst (≤ 20, design-r7 item 4 budget); low quality halves it.
@@ -106,7 +109,9 @@ export class Ambient {
     this.time = 0;
     // Points: weather + life in one draw call.
     this.FX0 = PER_FACE_WEATHER * 6 + PER_FACE_LIFE * 6; // first soft-block fx slot
-    this.N = this.FX0 + FX_N;
+    this.GLOW0 = this.FX0 + FX_N;    // first rare-scene glow slot (X2)
+    this.N = this.GLOW0 + GLOW_N;
+    this.glowN = 0;
     const geo = new THREE.BufferGeometry();
     this.pos = new Float32Array(this.N * 3);
     this.size = new Float32Array(this.N);
@@ -585,6 +590,21 @@ export class Ambient {
     }
     this.fxLive = live;
     this.fxDirty = live > 0; // one more pass after the last burst ends clears its slots
+  }
+  // X2: rare-scene glows. glowBegin hides last frame's; glow(i, p, color, size, alpha) shows slot i
+  // at p (planet space). No allocation.
+  glowBegin() {
+    const o = this.GLOW0;
+    for (let i = 0; i < this.glowN; i++) { this.size[o + i] = 0; this.col[(o + i) * 4 + 3] = 0; }
+    this.glowN = 0;
+  }
+  glow(i, p, color, size, alpha) {
+    if (i < 0 || i >= GLOW_N) return;
+    const k = this.GLOW0 + i;
+    this.pos[k * 3] = p.x; this.pos[k * 3 + 1] = p.y; this.pos[k * 3 + 2] = p.z;
+    this.col[k * 4] = color.r; this.col[k * 4 + 1] = color.g; this.col[k * 4 + 2] = color.b; this.col[k * 4 + 3] = alpha;
+    this.size[k] = size;
+    if (i >= this.glowN) this.glowN = i + 1;
   }
   clearSoftFx() { if (this.fx) { this.fx.kind.fill(0); this.fxLive = 0; this.fxDirty = true; } }
 

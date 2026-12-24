@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { ModelPool, CREW_LOOKS, PUCHU_LOOK, guardLook, speciesModel, speciesPalette, baseMatrix, resolveModel } from './models.js';
 import { cubeDist, CEIL_H, WORK_MAX } from './render.js';
+import { GLOW_N } from './ambient.js';
 import { CREW, RARITY, VARIANTS, VARIANT_WEIGHTS, GAME, BUFFS } from './content.js';
 import { COMPANIONS, COMPANION_COLORS, VARIANT_TINTS, FAMILIES, MATERIALS } from './data.js';
 import { isDiggable, NEIGHBORS6 } from './world.js';
@@ -17,8 +18,20 @@ const V = () => new THREE.Vector3();
 const DRAGON_TURN = 0.35; // a visiting dragon's turn rate around the planet, radians a second
 const LANTERN_GROUP_R = 5; // lanterns that start this close (blocks) are watched as one group
 const RARE_MIN_S = 45; // every rare scene shows at least this long (design-r7 item 14)
-const MIN_TAP_PX = { chest: 36, guard: 32, wild: 28, door: 28, dragon: 28, bird: 24 };
-const TAP_PRIORITY = { chest: 0, guard: 0, door: 1, wild: 1, dragon: 1, bird: 2, cloud: 3 };
+// X2 (design-r7 item 14). Lantern Night: one lantern rises from each crew unit (LANTERN_MAX at
+// most; a few from the ground with no crew), the first to the last within LANTERN_SPREAD s, rising
+// LANTERN_RISE blocks a second to the cloud line, each with a soft glow point (ambient glow slots).
+// The sky warms while it lasts. Reduce motion: they all hang still LANTERN_STILL_H blocks up.
+// Star Shower: STAR_STREAKS shooting stars (render.js meteor); the star falls for STAR_FALL s and
+// lands at STAR_LAND s, a glowing block (lantern + halo parts and a glow point) that stays until
+// tapped (sim level.star: it pays once). Reduce motion: no streaks, the star just appears.
+// Both: pooled parts and points only (no new draw call), skipped off screen, no allocation a frame.
+const LANTERN_MAX = 30, LANTERN_SPREAD = 10, LANTERN_RISE = 0.45, LANTERN_STILL_H = 3.5, LANTERN_SCALE = 3.6;
+const STAR_STREAKS = 12, STAR_LAND = 4, STAR_FALL = 1.5;
+const LANTERN_GLOW = new THREE.Color('#ffb347').multiplyScalar(1.4), STAR_GLOW = new THREE.Color('#fff2b0').multiplyScalar(1.6);
+const _fxPose = { t: 0, walk: 0, swing: -1, seed: 0 }, _drawPose = { t: 0, walk: 1, swing: -1, seed: 0.3 }, _gp = new THREE.Vector3(), _sp = new THREE.Vector3(), _su = new THREE.Vector3(), _sf = new THREE.Vector3();
+const MIN_TAP_PX = { chest: 36, guard: 32, wild: 28, door: 28, dragon: 28, bird: 24, star: 36 };
+const TAP_PRIORITY = { chest: 0, guard: 0, star: 0, door: 1, wild: 1, dragon: 1, lantern: 1, bird: 2, cloud: 3 };
 const CHEST_SCALE = 2.0; // the chest model is half a block: drawn one block big
 const tmpM = new THREE.Matrix4();
 const MARK_S = 30, MARK_NEAR = 3, MARK_PX = 60; // place marker: seconds, tap radius in blocks, height on screen
@@ -166,6 +179,8 @@ export class Life {
     this.birds = [];
     this.hearts = [];         // { pos, up, t }
     this.fx = [];             // rare event visuals: { kind, t, dur, ... }
+    this.starPick = { kind: 'star', pos: V(), radius: 0.7 }; // X2: the star block's tap target (one, reused)
+    this.skyTint = 0;         // X2: Lantern Night's sky warmth this frame (render.js uTint)
     this.pickables = [];
     this.chestVis = new Map();
     this.landings = [];       // P1: { pos, up, cell, crew } figures that just landed (main.js plays the cue)
@@ -467,33 +482,88 @@ export class Life {
     const fx = { kind: ev.id, scene: ev.scene, t: 0, dur };
     if (ev.id === 'lanterns') {
       fx.items = [];
-      const L = this.state.level;
-      for (let k = 0; k < 14; k++) {
-        const u = L.units[k % Math.max(1, L.units.length)];
+      const us = this.state.level.units, n = us.length;
+      const count = n ? Math.min(LANTERN_MAX, n) : 8;
+      const gap = Math.min(0.8, LANTERN_SPREAD / count);
+      for (let k = 0; k < count; k++) {
+        const u = n ? us[Math.floor((k * n) / count)] : null; // more crew than lanterns: spread over them
         const cell = u ? u.pos : this.surfaceSpot();
         if (cell < 0) continue;
         const up = this.upFor(cell);
-        fx.items.push({ start: this.feet(cell, up), up, delay: k * 0.8, drift: V().randomDirection().multiplyScalar(0.4) });
+        const it = { start: this.feet(cell, up), up, side: V().set(up.y, up.z, up.x), delay: k * gap, drift: V().randomDirection().multiplyScalar(0.4), p: V(), popped: false };
+        it.pick = { kind: 'lantern', item: it, pos: it.p, radius: 0.45, direct: true }; // reused every frame; direct: no enlarged radius
+        fx.items.push(it);
       }
     }
     if (ev.id === 'wanderer') { const c = this.surfaceSpot(); fx.cell = c; fx.up = c >= 0 ? this.upFor(c) : V().set(0, 1, 0); }
     if (ev.id === 'dragon') { fx.dir = V().randomDirection(); fx.axis = V().randomDirection(); if (ev.scene === 1) fx.nap = this.surfaceSpot(); } // the nap spot is known now, for Watch
-    if (ev.id === 'stars') { this.r.setWeather('starfall'); fx.restore = true; fx.landed = this.surfaceSpot(); } // lands at 4 s; the spot is known now, for Watch
+    if (ev.id === 'stars') {
+      // The sim chose where the star lands (level.star); it lands at STAR_LAND s. Known now, for Watch.
+      const st = this.state.level.star;
+      fx.landed = st && st.cell >= 0 ? st.cell : -1;
+      if (!this._isStill()) { this.r.setWeather('starfall'); fx.restore = true; if (this.r.meteorShower) this.r.meteorShower(STAR_STREAKS); }
+    }
     this.fx.push(fx);
     return fx;
   }
 
   // A lantern's position at scene time t (as drawn by _drawFx).
+  // Reduce motion: still, LANTERN_STILL_H blocks over its crew unit.
   _lanternAt(it, t, out = V()) {
+    if (this._isStill()) return out.copy(it.start).addScaledVector(it.up, LANTERN_STILL_H);
     const k = Math.max(0, t - it.delay);
-    return out.copy(it.start).addScaledVector(it.up, Math.min(CEIL_H - 1, k * 0.45)).addScaledVector(it.drift, Math.sin(k * 0.7));
+    return out.copy(it.start).addScaledVector(it.up, Math.min(CEIL_H - 1, k * LANTERN_RISE)).addScaledVector(it.drift, Math.sin(k * 0.7));
   }
+  // A lantern is in the sky: risen (all at once with reduce motion) and not popped.
+  _lanternUp(it, t, still = this._isStill()) { return !it.popped && (t > it.delay || still); }
+  _isStill() { return typeof document !== 'undefined' && document.body.classList.contains('reduce-motion'); }
+  // Drawn only on screen and not behind the planet (its inscribed ball, so nothing seen is hidden).
+  _shown(p) {
+    if (!this.r.camera) return true;
+    const cl = _camL.length();
+    if (cl > 1e-6) {
+      const along = (p.x * _camL.x + p.y * _camL.y + p.z * _camL.z) / cl;
+      if (along < 0 && p.lengthSq() - along * along < (GAME.planet / 2) ** 2) return false;
+    }
+    return !this.r.ambient || this.r.ambient._onScreen(p);
+  }
+  // Where the star block sits (on its cell's floor), or null if there is none to draw now.
+  // At STAR_LAND s of its scene it lands, falling for STAR_FALL s before (not with reduce motion).
+  _starAt(out) {
+    const st = this.state && this.state.level.star;
+    if (!st || !(st.cell >= 0)) return null;
+    const up = this.upFor(st.cell, _su);
+    this.r.cellPos(st.cell, out).addScaledVector(up, -0.5);
+    for (let i = 0; i < this.fx.length; i++) {
+      const fx = this.fx[i];
+      if (fx.kind !== 'stars' || fx.landed !== st.cell || fx.t >= STAR_LAND) continue;
+      if (this._isStill() || fx.t < STAR_LAND - STAR_FALL) return null;
+      out.addScaledVector(up, ((STAR_LAND - fx.t) / STAR_FALL) * (CEIL_H - 1));
+    }
+    return out;
+  }
+  _drawStar() {
+    const p = this._starAt(_sp);
+    if (!p || !this._shown(p)) return;
+    const up = _su, still = this._isStill();
+    baseMatrix(tmpM, p, up, _sf.set(up.y, up.z, up.x));
+    _fxPose.t = still ? 0 : this.time; _fxPose.seed = 1;
+    this.pool.push('lantern', tmpM, {}, _fxPose, 3.4, '#fff6c8');
+    baseMatrix(tmpM, _gp.copy(p).addScaledVector(up, 0.45), up, _sf);
+    this.pool.push('halo', tmpM, {}, _fxPose, 1.8);
+    if (this.r.ambient && this._glowI < GLOW_N) this.r.ambient.glow(this._glowI++, _gp.copy(p).addScaledVector(up, 0.35), STAR_GLOW, 1.6, still ? 0.7 : 0.55 + 0.2 * Math.sin(this.time * 3));
+    this.starPick.pos.copy(p).addScaledVector(up, 0.35);
+    this.pickables.push(this.starPick);
+  }
+  // The player tapped a lantern: it pops (main.js adds the sparkles).
+  popLantern(p) { if (p.item && !p.item.popped) { p.item.popped = true; return true; } return false; }
   // The biggest group of lanterns that rise close together (same face, starts within
   // LANTERN_GROUP_R blocks): one group the camera can show whole.
   _lanternGroup(fx) {
     let best = [];
-    for (const a of fx.items) {
-      const g = fx.items.filter((b) => b.up.equals(a.up) && b.start.distanceTo(a.start) <= LANTERN_GROUP_R);
+    const items = fx.items.filter((b) => !b.popped);
+    for (const a of items) {
+      const g = items.filter((b) => b.up.equals(a.up) && b.start.distanceTo(a.start) <= LANTERN_GROUP_R);
       if (g.length > best.length) best = g;
     }
     return best;
@@ -504,9 +574,9 @@ export class Life {
     if (!fx || fx.ended || !this.w) return [];
     switch (fx.kind) {
       case 'dragon': return fx.pos ? [fx.pos.clone()] : [];
-      case 'lanterns': return this._lanternGroup(fx).filter((it) => fx.t > it.delay).map((it) => this._lanternAt(it, fx.t));
+      case 'lanterns': return this._lanternGroup(fx).filter((it) => this._lanternUp(it, fx.t)).map((it) => this._lanternAt(it, fx.t));
       case 'wanderer': return fx.cell >= 0 ? [this.feet(fx.cell, fx.up).addScaledVector(fx.up, 0.8)] : [];
-      case 'stars': return fx.t > 4 && fx.landed >= 0 ? [this.feet(fx.landed, this.upFor(fx.landed))] : [];
+      case 'stars': return this._starAt(_sp) ? [_sp.clone()] : [];
       case 'pair': { const a = this.rareAnchor(fx); return a && this.pairAt ? [this.pairAt.clone().addScaledVector(a.up, 0.6)] : []; }
     }
     return [];
@@ -519,7 +589,12 @@ export class Life {
     const L = this.state.level, t = fx.t + lead;
     switch (fx.kind) {
       case 'wanderer': return fx.cell >= 0 ? { point: this.feet(fx.cell, fx.up).addScaledVector(fx.up, 0.8), up: fx.up.clone() } : null;
-      case 'stars': { if (!(fx.landed >= 0)) return null; const up = this.upFor(fx.landed); return { point: this.feet(fx.landed, up), up }; }
+      case 'stars': { // the star where it is now (the sim moves it if its ground goes), else where it landed
+        const st = L.star, c = st && st.cell >= 0 ? st.cell : fx.landed;
+        if (!(c >= 0)) return null;
+        const up = this.upFor(c);
+        return { point: this.r.cellPos(c).addScaledVector(up, -0.15), up };
+      }
       case 'pair': {
         const P = L.pair, home = P && P.structure >= 0 ? this.w.structures[P.structure] : null;
         const door = P ? (P.cell ?? (home && home.room[0])) : -1;
@@ -564,10 +639,12 @@ export class Life {
       const along = wp.clone().sub(ray.origin).dot(ray.direction);
       if (along <= 0) continue;
       const d2 = ray.distanceSqToPoint(wp);
-      const r = Math.max(p.radius, (p.minPx || MIN_TAP_PX[p.kind] || 0) * perPx * along);
+      const r = p.direct ? p.radius : Math.max(p.radius, (p.minPx || MIN_TAP_PX[p.kind] || 0) * perPx * along);
       if (d2 >= r * r) continue;
       const exact = d2 < p.radius * p.radius;
-      if (exact && along < nd) { nd = along; near = p; }
+      // A direct-only target (a sky lantern) never beats a target the finger took by its enlarged
+      // radius (a chest keeps its tap, C2): it only takes taps that hit it and nothing else.
+      if (exact && !p.direct && along < nd) { nd = along; near = p; }
       const pri = TAP_PRIORITY[p.kind] ?? 2;
       if (pri < bp || (pri === bp && along < bd)) { bp = pri; bd = along; best = p; bestExact = exact; }
     }
@@ -828,6 +905,8 @@ export class Life {
     });
 
     // --- Rare event visuals ---
+    this.skyTint = 0; this._glowI = 0;
+    if (this.r.ambient) this.r.ambient.glowBegin();
     this.fx = this.fx.filter((fx) => {
       fx.t += dt;
       this._drawFx(fx, dt);
@@ -837,6 +916,8 @@ export class Life {
       if (this.onRareEnd) this.onRareEnd(fx); // its notice says the scene ended
       return false;
     });
+    if (w) this._drawStar(); // X2: the landed star stays until tapped, also after a reload
+    if (this.r.setSkyTint) this.r.setSkyTint(this.skyTint);
 
     // --- Hearts ---
     this.hearts = this.hearts.filter((hh) => (hh.t += dt) < 2.2);
@@ -1171,7 +1252,8 @@ export class Life {
   }
 
   _drawFx(fx, dt) {
-    const half = GAME.planet / 2, pose = { t: this.time, walk: 1, swing: -1, seed: 0.3 };
+    const half = GAME.planet / 2, pose = _drawPose;
+    pose.t = this.time; pose.walk = 1; pose.swing = -1; pose.seed = 0.3;
     const fade = Math.min(1, fx.t / 2, (fx.dur - fx.t) / 2);
     if (fx.kind === 'dragon') {
       const [p, s] = DRAGON_COLORS[this.fam];
@@ -1192,11 +1274,18 @@ export class Life {
       this.pickables.push({ kind: 'dragon', pos: pos.clone(), radius: 2.2 });
       if (fx.scene === 4 && Math.random() < dt * 2) this.hearts.push({ pos: pos.clone(), up: up.clone(), t: 0 });
     } else if (fx.kind === 'lanterns') {
-      for (const it of fx.items) {
-        if (fx.t - it.delay <= 0) continue;
-        const p = this._lanternAt(it, fx.t);
-        baseMatrix(tmpM, p, it.up, V().set(it.up.y, it.up.z, it.up.x));
-        this.pool.push('lantern', tmpM, {}, { t: this.time, seed: it.delay }, fade);
+      this.skyTint = Math.max(this.skyTint, fade);
+      const A = this.r.ambient, still = this._isStill();
+      for (let i = 0; i < fx.items.length; i++) {
+        const it = fx.items[i];
+        if (!this._lanternUp(it, fx.t, still)) continue;
+        const p = this._lanternAt(it, fx.t, it.p);
+        if (!this._shown(p)) continue; // off screen or behind the planet: not drawn, not tappable
+        baseMatrix(tmpM, p, it.up, it.side);
+        _fxPose.t = still ? 0 : this.time; _fxPose.seed = it.delay;
+        this.pool.push('lantern', tmpM, {}, _fxPose, LANTERN_SCALE * fade, '#ffb347');
+        if (A && this._glowI < GLOW_N) A.glow(this._glowI++, _gp.copy(p).addScaledVector(it.up, 0.2), LANTERN_GLOW, 1.8, 0.5 * fade);
+        this.pickables.push(it.pick);
       }
     } else if (fx.kind === 'wanderer' && fx.cell >= 0) {
       const p = this.feet(fx.cell, fx.up);
@@ -1207,13 +1296,8 @@ export class Life {
         baseMatrix(tmpM, p.clone().addScaledVector(side, k * 0.9), fx.up, side.clone().cross(fx.up));
         this.pool.push('sp:Lama', tmpM, { p: '#e9dcc2', s: '#5a3a8a', k: '#1e1a22' }, { ...pose, walk: 0, seed: k }, fade); // the wanderer's llamas
       }
-    } else if (fx.kind === 'stars') {
-      if (fx.t > 4 && fx.landed >= 0) {
-        const up = this.upFor(fx.landed);
-        baseMatrix(tmpM, this.feet(fx.landed, up), up, V().set(up.y, up.z, up.x));
-        this.pool.push('lantern', tmpM, {}, { t: this.time, seed: 1 }, fade * 1.2, '#ffffff');
-      }
     }
+    // Star Shower: the streaks are render.js meteors; the star block is drawn from level.star (_drawStar).
   }
 }
 

@@ -117,11 +117,13 @@ export class Renderer {
     const geo = new THREE.SphereGeometry(500, 32, 16);
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false,
-      uniforms: { top: { value: new THREE.Color() }, bottom: { value: new THREE.Color() }, uRes: { value: new THREE.Vector2(1, 1) }, uNight: { value: 0 }, uTime: this.uniforms.uTime },
+      uniforms: { top: { value: new THREE.Color() }, bottom: { value: new THREE.Color() }, uRes: { value: new THREE.Vector2(1, 1) }, uNight: { value: 0 }, uTint: { value: 0 }, uTime: this.uniforms.uTime },
       vertexShader: 'void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       // Layers: gradient, a warm band near the bottom, soft haze bands, and the sun or moon
       // where the key light comes from (top left), so light and sky agree.
-      fragmentShader: `uniform vec3 top; uniform vec3 bottom; uniform vec2 uRes; uniform float uNight; uniform float uTime;
+      // uTint (0..1, X2 Lantern Night): the sky warms: darker, like a night sky, with an amber glow
+      // rising from the horizon.
+      fragmentShader: `uniform vec3 top; uniform vec3 bottom; uniform vec2 uRes; uniform float uNight; uniform float uTint; uniform float uTime;
         void main(){ vec2 q = gl_FragCoord.xy / uRes;
           // Deep space above, the biome's sky in the middle, a soft glow at the horizon.
           vec3 space = mix(vec3(0.006, 0.012, 0.045), vec3(0.002, 0.002, 0.015), uNight);
@@ -129,6 +131,8 @@ export class Renderer {
           c = mix(c, space, smoothstep(0.3, 0.95, q.y) * 0.94);
           float band = sin(q.y * 7.0 + sin(q.x * 2.5 + uTime * 0.015) * 0.8) * 0.5 + 0.5;
           c += mix(vec3(0.55, 0.45, 0.9), vec3(0.4, 0.3, 0.8), uNight) * band * 0.035 * smoothstep(0.2, 0.8, q.y);
+          vec3 warm = c * mix(0.35, 0.8, uNight) + vec3(1.0, 0.52, 0.18) * (0.3 * (1.0 - smoothstep(0.0, 0.7, q.y)) + 0.035);
+          c = mix(c, warm, uTint);
           gl_FragColor = vec4(c, 1.0); }`,
     });
     this.sky = new THREE.Mesh(geo, this.skyMat);
@@ -307,6 +311,7 @@ export class Renderer {
     this.meteor.position.z = -300;
     this.scene.add(this.meteor);
     this.meteorT = 6;
+    this.meteorBurst = 0;
   }
 
   _stepSkyExtras(dt) {
@@ -320,14 +325,22 @@ export class Renderer {
     this.dustPts.material.opacity = 0.45 + 0.25 * Math.sin(this.time * 0.7);
     this.dustPts.visible = this.quality !== 'low';
     this.meteorT -= dt;
-    const m = this.meteor;
-    if (this.night && this.meteorT <= 0) { this.meteorT = 9 + Math.random() * 14; m.userData = { t: 0, x: -150 + Math.random() * 300, y: 60 + Math.random() * 120 }; }
-    if (m.userData.t !== undefined && m.userData.t < 1.2) {
-      m.userData.t += dt;
-      const k = m.userData.t;
-      m.position.set(m.userData.x + k * 160, m.userData.y - k * 70, -300);
+    const m = this.meteor, M = m.userData;
+    const still = typeof document !== 'undefined' && document.body.classList.contains('reduce-motion');
+    if (still) { this.meteorBurst = 0; M.t = undefined; }
+    // A shower (X2): a streak every 0.8 s, each 0.7 s long and faster. Else one now and then at night.
+    const burst = this.meteorBurst > 0;
+    if ((burst || this.night) && !still && this.meteorT <= 0) {
+      if (burst) this.meteorBurst--;
+      this.meteorT = burst ? 0.8 : 9 + Math.random() * 14;
+      M.t = 0; M.dur = burst ? 0.7 : 1.2; M.x = -150 + Math.random() * 300; M.y = 60 + Math.random() * 120;
+    }
+    if (M.t !== undefined && M.t < M.dur) {
+      M.t += dt;
+      const k = M.t, v = 1.2 / M.dur;
+      m.position.set(M.x + k * 160 * v, M.y - k * 70 * v, -300);
       m.rotation.z = -0.41;
-      m.material.opacity = Math.sin(Math.min(1, k / 1.2) * Math.PI) * 0.9;
+      m.material.opacity = Math.sin(Math.min(1, k / M.dur) * Math.PI) * 0.9;
     } else m.material.opacity = 0;
   }
 
@@ -374,7 +387,8 @@ export class Renderer {
     this.skyMat.uniforms.top.value.set(n ? p[2] : p[0]);
     this.skyMat.uniforms.bottom.value.set(n ? p[3] : p[1]);
     this.stars.visible = true;
-    this.stars.material.opacity = n ? 0.9 : 0.35; // faint stars by day: the planet floats in space
+    this._starsBase = n ? 0.9 : 0.35; // faint stars by day: the planet floats in space
+    this.stars.material.opacity = this._starsBase + (0.9 - this._starsBase) * this.skyMat.uniforms.uTint.value;
     this.hemi.intensity = n ? 0.7 : 0.62;
     this.hemi.color.set(n ? 0xa8b4ff : 0xdfe8ff);
     this.hemi.groundColor.set(n ? 0x5a4a8a : 0x9a88b8);
@@ -391,6 +405,16 @@ export class Renderer {
   }
 
   setNight(n) { if (n !== this.night) { this.night = n; this.applySky(); } }
+  // X2 Lantern Night: warm the sky (k 0..1; life.js sets it every frame). The stars come out too.
+  setSkyTint(k) {
+    const u = this.skyMat.uniforms.uTint;
+    if (u.value === k) return;
+    u.value = k;
+    this.stars.material.opacity = (this._starsBase ?? 0.35) + (0.9 - (this._starsBase ?? 0.35)) * k;
+  }
+  // X2 Star Shower: n shooting stars, one after another at a faster rate (the same meteor mesh:
+  // no new draw call). still (reduce motion): none, and no ordinary meteors either.
+  meteorShower(n) { this.meteorBurst = n; this.meteorT = Math.min(this.meteorT, 0.3); }
 
   cellPos(i, out = new THREE.Vector3()) {
     const G = this.w.G;

@@ -155,6 +155,10 @@ export class UI {
   // Toasts that arrive together are spaced out; a burst of more than 3 ends in one "more" note.
   toast(title, sub = '', icon = '', opts = {}) {
     if (document.body.classList.contains('ambient')) return this.showToast(title, sub, icon, opts); // kept or dropped there
+    // A located notice (sticky: a rare scene, a chest, a cave) shows now: it never waits behind the
+    // spacing of other toasts, which could hold it for many seconds (X2: a rare scene's Watch came
+    // 7 s late behind a chest notice, a level-up and the pair's name toasts).
+    if (opts && opts.sticky) return this.showToast(title, sub, icon, opts);
     const now = performance.now();
     this.burst = this.burst || [];
     if (this.burstTimer || now - (this.lastToastAt || 0) < TOAST_GAP_MS) {
@@ -192,13 +196,17 @@ export class UI {
     }
     if ([...box.children].filter((c) => !c.classList.contains('out')).length >= TOAST_MAX) {
       const plain = [...box.children].find((c) => !c.dataset.imp && !c.classList.contains('out'));
+      // A located notice takes the place of an important plain toast if it must; that one waits
+      // (first in line) instead of the notice, so neither is lost.
+      const imp = !plain && opts.sticky && [...box.children].find((c) => !c.dataset.sticky && !c.classList.contains('out'));
       if (plain) plain.remove();
+      else if (imp) { if (imp._toast) this.toastQ.unshift(imp._toast); imp.remove(); }
       else if (important) { this.toastQ.push({ title, sub, icon, key, opts }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); return; }
       else return;
     }
     const t = el('div', `toast glass${important ? ' imp' : ''}`, `${icon}<div>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`);
     t.dataset.key = key;
-    if (important) t.dataset.imp = '1';
+    if (important) { t.dataset.imp = '1'; t._toast = { title, sub, icon, key, opts }; }
     if (opts.sticky) {
       // A located notice: stays until tapped (which goes there) or closed with its x.
       t.dataset.sticky = '1'; t.classList.add('sticky');

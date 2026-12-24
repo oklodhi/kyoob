@@ -33,7 +33,7 @@ export const GAME = {
 };
 
 // Shards: 1 per hit point dealt, times the material value.
-// Gems: from world clears, shard conversion and achievements.
+// Gems: from world clears, shard conversion, achievements and Star Shower's star.
 export const ECONOMY = {
   worldClearGems: (w) => 4 + Math.floor(w * 1.5),
   convertShare: 0.5,                         // share of banked shards that the convert reward uses
@@ -42,6 +42,9 @@ export const ECONOMY = {
   companionUnlock: [3, 8, 18, 40, 100],       // gems by rarity rank (B1, Product: ÷4 so companions pay back their price)
   companionDeploy: [0, 0, 0, 0, 0],          // B1 (Product): bringing an owned companion is free; unlocking is the price
   pairDeploy: 0,                             // free like any owned companion (B1)
+  // X2 (design-r7 item 14): Star Shower's star block pays these gems on a tap (S.claimStar), or at the
+  // world end if nobody taps it. Set when the event fires and saved in level.star.
+  starGems: (w) => 5 + w,
 };
 
 // Tools. Each hitter (the player and each crew type) owns one tool per class.
