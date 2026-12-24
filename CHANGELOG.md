@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.36](docs/releases/v0.6.36.md) | 2026-12-24 | Dragon Visit, The Wanderer and the Couple scenes are now easy to see, with new sounds. |
 | [v0.6.35](docs/releases/v0.6.35.md) | 2026-12-24 | Lantern Night and Star Shower are now clearly visible: glowing lanterns, a warm sky, falling meteors and a star you can tap for gems. |
 | [v0.6.34](docs/releases/v0.6.34.md) | 2026-12-24 | Rare scenes now stay on screen as a notice with a Watch button that moves the camera to the scene. |
 | [v0.6.33](docs/releases/v0.6.33.md) | 2026-12-24 | The Netheright Bore now lunges into each hole it digs, and the Void Engine swallows blocks into a purple vortex. |

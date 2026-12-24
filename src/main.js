@@ -275,6 +275,8 @@ function drain() {
         for (let i = life.fx.length - 1; i >= 0 && !fx; i--) if (life.fx[i].kind === ev.id) fx = life.fx[i];
         audio.duck();
         audio.ui('rare');
+        if (ev.id === 'dragon') audio.ui('roar'); // X3: the scene's own sound, after the sting
+        if (ev.id === 'wanderer') audio.ui('flute');
         ui.rarePulse();
         // A scene with a place gets a located notice; one with nothing to show (the pair with no
         // home) keeps the plain notice. When the scene ends, life.onRareEnd updates it.

@@ -8,6 +8,7 @@ import { CREW, RARITY, VARIANTS, VARIANT_WEIGHTS, GAME, BUFFS } from './content.
 import { COMPANIONS, COMPANION_COLORS, VARIANT_TINTS, FAMILIES, MATERIALS } from './data.js';
 import { isDiggable, NEIGHBORS6 } from './world.js';
 import * as S from './sim.js';
+import { DRAGON_LOW, DRAGON_SCALE, dragonFloor, floorAt } from './flight.js';
 
 // Each species has its own model (models.js speciesModel); its move type only picks the motion.
 const DRAGON_COLORS = [['#5cb85a', '#f5d23a'], ['#3a8a4a', '#c8a07a'], ['#e8a03a', '#ff5a3a'], ['#e8f4ff', '#8ac8ff'], ['#3a8ac8', '#bff4ff'],
@@ -29,6 +30,26 @@ const RARE_MIN_S = 45; // every rare scene shows at least this long (design-r7 i
 const LANTERN_MAX = 30, LANTERN_SPREAD = 10, LANTERN_RISE = 0.45, LANTERN_STILL_H = 3.5, LANTERN_SCALE = 3.6;
 const STAR_STREAKS = 12, STAR_LAND = 4, STAR_FALL = 1.5;
 const LANTERN_GLOW = new THREE.Color('#ffb347').multiplyScalar(1.4), STAR_GLOW = new THREE.Color('#fff2b0').multiplyScalar(1.6);
+// X3 (design-r7 item 14). Dragon Visit: the dragon circles the planet on a great circle, coming
+// down from DRAGON_HIGH to DRAGON_LOW blocks over the core in DRAGON_DESCEND s (and climbing back
+// at the end); its shadow (render.js uShadow, one uniform) is a soft dark blob straight under it,
+// darker and smaller the lower it flies; low, it slows to DRAGON_SLOW so Watch can come closer.
+// It never flies lower than the blocks under its path allow (flight.js dragonFloor, sampled once
+// when it comes: the sim only removes blocks, so the floor stays safe).
+// Reduce motion: it hovers still, low, wings still.
+// The Wanderr: a campfire beside the wanderer (lantern parts and a glow point) lights the blocks
+// around it (render.js uWarm); in "Snacks for companions" a snack lies before each llama and a
+// heart floats over it. Kuchu Puchu: COUPLE_HEARTS hearts burst from the home's roof and its
+// windows glow pink (glow points) for the scene. Reduce motion: no flicker, hearts hang still.
+// All: pooled parts and glow points (no new draw call), skipped off screen, no allocation a frame.
+const DRAGON_HIGH = CEIL_H - 1.5, DRAGON_DESCEND = 8, SHADOW_DARK = 0.7;
+const DRAGON_SLOW = 0.12; // its turn rate (rad/s) once low (DRAGON_TURN high up)
+const FIRE_R = 4.5, COUPLE_HEARTS = 10, HEART_RISE = 3.2, HEART_LOOP = 3;
+const SNACKS = ['#e8453c', '#ff9a2a', '#8ad04a'];
+const FIRE_GLOW = new THREE.Color('#ff8a2a').multiplyScalar(1.5), WINDOW_GLOW = new THREE.Color('#ff7ac0').multiplyScalar(1.5);
+const DRAGON_PALS = DRAGON_COLORS.map(([p, s]) => ({ p, s, k: '#111' })), NO_PAL = {};
+const WANDERER_PAL = { p: '#5a3a8a', s: '#3a2a5a', t: '#8a6440', h: '#8a6440', hair: '#e8e8e8', k: '#1e1a22' }, LAMA_PAL = { p: '#e9dcc2', s: '#5a3a8a', k: '#1e1a22' };
+const _shadow = new THREE.Vector4(), _warm = new THREE.Vector4(), _xa = new THREE.Vector3(), _xb = new THREE.Vector3();
 const _fxPose = { t: 0, walk: 0, swing: -1, seed: 0 }, _drawPose = { t: 0, walk: 1, swing: -1, seed: 0.3 }, _gp = new THREE.Vector3(), _sp = new THREE.Vector3(), _su = new THREE.Vector3(), _sf = new THREE.Vector3();
 const MIN_TAP_PX = { chest: 36, guard: 32, wild: 28, door: 28, dragon: 28, bird: 24, star: 36 };
 const TAP_PRIORITY = { chest: 0, guard: 0, star: 0, door: 1, wild: 1, dragon: 1, lantern: 1, bird: 2, cloud: 3 };
@@ -106,7 +127,7 @@ export function lungeAt(t, still) {
 }
 let voidCore = null; // the Void core's center (model units): read once from the voidEngine model
 const _vp = new THREE.Vector3();
-const _ao = new THREE.Vector3(), _ah = new THREE.Vector3(), _camL = new THREE.Vector3();
+const _ao = new THREE.Vector3(), _ah = new THREE.Vector3(), _camL = new THREE.Vector3(), _camU = new THREE.Vector3(0, 1, 0), _camQ = new THREE.Quaternion();
 const _aimPose = { t: 0, walk: 0, swing: -1, seed: 0, aim: null, ringT: -1, still: false };
 // Ray from o toward the cube center c (one axis): the fraction of the way where it enters the slab.
 const enterT = (o, c) => (Math.abs(c - o) > 1e-6 ? (c - Math.sign(c - o) * 0.5 - o) / (c - o) : 0);
@@ -328,7 +349,7 @@ export class Life {
   }
 
   // Feet position: on top of the first solid block below the cell, along -up (gravity).
-  feet(cell, up, maxDrop = 8) {
+  feet(cell, up, maxDrop = 8, out = undefined) {
     const w = this.w, G = w.G;
     let x = cell % G, y = ((cell / G) | 0) % G, z = (cell / (G * G)) | 0, drop = 0;
     for (let k = 0; k < maxDrop; k++) {
@@ -339,7 +360,7 @@ export class Life {
       x = nx; y = ny; z = nz; drop++;
       if (t !== 0) break; // stand on the water surface
     }
-    return this.r.cellPos(cell).addScaledVector(up, -0.5 - drop);
+    return this.r.cellPos(cell, out).addScaledVector(up, -0.5 - drop);
   }
 
   // A random air cell on the surface where something can stand.
@@ -495,8 +516,9 @@ export class Life {
         fx.items.push(it);
       }
     }
-    if (ev.id === 'wanderer') { const c = this.surfaceSpot(); fx.cell = c; fx.up = c >= 0 ? this.upFor(c) : V().set(0, 1, 0); }
-    if (ev.id === 'dragon') { fx.dir = V().randomDirection(); fx.axis = V().randomDirection(); if (ev.scene === 1) fx.nap = this.surfaceSpot(); } // the nap spot is known now, for Watch
+    if (ev.id === 'wanderer') this._startWanderer(fx);
+    if (ev.id === 'dragon') this._startDragon(fx);
+    if (ev.id === 'pair') this._startCouple(fx);
     if (ev.id === 'stars') {
       // The sim chose where the star lands (level.star); it lands at STAR_LAND s. Known now, for Watch.
       const st = this.state.level.star;
@@ -507,6 +529,101 @@ export class Life {
     return fx;
   }
 
+  // X3: the dragon flies a great circle (axis at right angles to its start direction); fx.ang is
+  // how far round it has come (it does not advance while it naps or with reduce motion). The nap
+  // spot is known now, for Watch.
+  _startDragon(fx) {
+    fx.dir = V().randomDirection();
+    fx.axis = V().randomDirection();
+    fx.axis.addScaledVector(fx.dir, -fx.axis.dot(fx.dir));
+    if (fx.axis.lengthSq() < 1e-6) fx.axis.set(fx.dir.y, fx.dir.z, fx.dir.x);
+    fx.axis.normalize();
+    fx.ang = 0; fx.pos = V(); fx.up = V(); fx.fw = V();
+    fx.floor = this.w ? dragonFloor(this.w, fx.dir, fx.axis) : null; // clear of every block on its path
+    fx.pick = { kind: 'dragon', pos: V(), radius: 2.2 * DRAGON_SCALE, direct: true }; // reused every frame; direct: no enlarged radius
+    if (fx.scene === 1) {
+      fx.nap = this.surfaceSpot();
+      if (fx.nap >= 0) { fx.napUp = this.upFor(fx.nap); fx.napAt = V(); this._napSpot(fx); }
+    }
+    this._dragonAt(fx, 0, 0, fx.pos, fx.up);
+  }
+  // Where it naps, on the ground as it is now (dug away: it lies lower; filled by sand or a liquid:
+  // it lies on top). Into fx.napAt, no allocation.
+  _napSpot(fx) {
+    const w = this.w, G = w.G, u = fx.napUp, step = u.x + G * (u.y + G * u.z);
+    let c = fx.nap;
+    for (let k = 0; k < 8 && w.type[c] !== 0; k++) { const n = c + step; if (n < 0 || n >= w.N) break; c = n; }
+    return this.feet(c, u, 8, fx.napAt);
+  }
+  // Blocks over the core the dragon flies at scene time t: down from DRAGON_HIGH to DRAGON_LOW and
+  // back up at the end. Reduce motion: low all the time (no climb or dive).
+  _dragonAlt(fx, t) {
+    if (this._isStill()) return DRAGON_LOW;
+    const k = Math.max(0, Math.min(1, t / DRAGON_DESCEND, (fx.dur - t) / DRAGON_DESCEND));
+    return DRAGON_HIGH + (DRAGON_LOW - DRAGON_HIGH) * k * k * (3 - 2 * k);
+  }
+  // How low it is (0 high up .. 1 low) for its speed: linear in time, so its angle has a closed
+  // form (_dragonTurned).
+  _dragonLowK(fx, t) { return Math.max(0, Math.min(1, t / DRAGON_DESCEND, (fx.dur - t) / DRAGON_DESCEND)); }
+  // Its turn rate at scene time t: DRAGON_TURN high up, DRAGON_SLOW low.
+  _dragonRate(fx, t) { return DRAGON_SLOW + (DRAGON_TURN - DRAGON_SLOW) * (1 - this._dragonLowK(fx, t)); }
+  // How far it turns from scene time 0 to t in flight: the integral of _dragonRate.
+  _dragonTurned(fx, t) {
+    const D = Math.min(DRAGON_DESCEND, fx.dur / 2), tt = Math.max(0, Math.min(fx.dur, t));
+    if (tt <= D) return dragonPart(tt, D);
+    if (tt <= fx.dur - D) return dragonPart(D, D) + DRAGON_SLOW * (tt - D);
+    return 2 * dragonPart(D, D) + DRAGON_SLOW * (fx.dur - 2 * D) - dragonPart(fx.dur - tt, D);
+  }
+  // The dragon in flight at angle ang and scene time t: its position and up (no allocation).
+  _dragonAt(fx, ang, t, pos, up) {
+    up.copy(fx.dir).applyAxisAngle(fx.axis, ang).normalize();
+    return pos.copy(up).multiplyScalar(Math.max(cubeDist(up, GAME.planet / 2) + this._dragonAlt(fx, t), floorAt(fx.floor, ang)));
+  }
+  // X3: the wanderer stands on its cell; the campfire goes on the open neighbor cell (on the side
+  // away from the llamas first) whose ground is at most a block higher or lower.
+  _startWanderer(fx) {
+    const c = this.surfaceSpot();
+    fx.cell = c; fx.up = c >= 0 ? this.upFor(c) : V().set(0, 1, 0);
+    if (c < 0) return;
+    const up = fx.up, w = this.w, G = w.G;
+    fx.at = this.feet(c, up);
+    fx.side = V().set(up.y, up.z, up.x);
+    fx.fw = V().crossVectors(fx.side, up);
+    fx.fire = null; fx.fireCell = -1;
+    for (const d of [fx.side.clone().negate(), fx.fw, fx.fw.clone().negate(), fx.side]) {
+      const n = c + d.x + G * (d.y + G * d.z);
+      if (n < 0 || n >= w.N || w.type[n] !== 0) continue;
+      const f = this.feet(n, up);
+      if (Math.abs(f.clone().sub(fx.at).dot(up)) <= 1.01) { fx.fire = f; fx.fireCell = n; break; }
+    }
+    if (!fx.fire) fx.fire = fx.at.clone().addScaledVector(fx.side, -1);
+  }
+  // X3: the couple's home: its roof top (the hearts burst from there) and its windows (they glow
+  // pink), from the structure as it is now. Nothing if the pair has no home.
+  _startCouple(fx) {
+    const P = this.state.level.pair, w = this.w;
+    const home = P && !P.homeless && P.structure >= 0 ? w.structures[P.structure] : null;
+    const door = P ? (P.cell ?? (home && home.room[0])) : -1;
+    if (!home || !(door >= 0) || !home.cells.length) return;
+    const up = this.upFor(door), c = V(), q = V();
+    for (const i of home.cells) c.add(this.r.cellPos(i, q));
+    c.multiplyScalar(1 / home.cells.length);
+    let top = -Infinity;
+    for (const i of home.cells) top = Math.max(top, this.r.cellPos(i, q).dot(up));
+    fx.home = home; fx.up = up;
+    fx.side = V().set(up.y, up.z, up.x); fx.fw = V().crossVectors(fx.side, up);
+    fx.top = c.clone().addScaledVector(up, top - c.dot(up) + 0.6);
+    fx.windows = [];
+    for (const i of home.cells) {
+      if (MATERIALS[w.type[i]].name !== 'glass') continue;
+      const p = this.r.cellPos(i), d = p.clone().sub(c);
+      d.addScaledVector(up, -d.dot(up));
+      const ax = Math.abs(d.x) >= Math.abs(d.y) && Math.abs(d.x) >= Math.abs(d.z) ? 0 : Math.abs(d.y) >= Math.abs(d.z) ? 1 : 2;
+      const out = V().setComponent(ax, Math.sign(d.getComponent(ax)) || 1);
+      fx.windows.push(p.addScaledVector(out, 0.56));
+    }
+    fx.hearts = Array.from({ length: COUPLE_HEARTS }, (_, k) => ({ phase: k / COUPLE_HEARTS, a: k * 2.39996, p: V() }));
+  }
   // A lantern's position at scene time t (as drawn by _drawFx).
   // Reduce motion: still, LANTERN_STILL_H blocks over its crew unit.
   _lanternAt(it, t, out = V()) {
@@ -575,9 +692,15 @@ export class Life {
     switch (fx.kind) {
       case 'dragon': return fx.pos ? [fx.pos.clone()] : [];
       case 'lanterns': return this._lanternGroup(fx).filter((it) => this._lanternUp(it, fx.t)).map((it) => this._lanternAt(it, fx.t));
-      case 'wanderer': return fx.cell >= 0 ? [this.feet(fx.cell, fx.up).addScaledVector(fx.up, 0.8)] : [];
+      case 'wanderer': return fx.cell >= 0 ? [fx.at.clone().addScaledVector(fx.up, 0.8), fx.fire.clone().addScaledVector(fx.up, 0.4)] : [];
       case 'stars': return this._starAt(_sp) ? [_sp.clone()] : [];
-      case 'pair': { const a = this.rareAnchor(fx); return a && this.pairAt ? [this.pairAt.clone().addScaledVector(a.up, 0.6)] : []; }
+      case 'pair': { // the couple at their door, and the hearts bursting over the roof
+        const a = this.rareAnchor(fx);
+        if (!a || !this.pairAt) return [];
+        const v = [this.pairAt.clone().addScaledVector(a.up, 0.6)];
+        if (fx.top) v.push(fx.top.clone().addScaledVector(fx.up, HEART_RISE / 2));
+        return v;
+      }
     }
     return [];
   }
@@ -588,7 +711,7 @@ export class Life {
     if (!fx || fx.ended || !this.w) return null;
     const L = this.state.level, t = fx.t + lead;
     switch (fx.kind) {
-      case 'wanderer': return fx.cell >= 0 ? { point: this.feet(fx.cell, fx.up).addScaledVector(fx.up, 0.8), up: fx.up.clone() } : null;
+      case 'wanderer': return fx.cell >= 0 ? { point: fx.at.clone().addScaledVector(fx.up, 0.8), up: fx.up.clone() } : null;
       case 'stars': { // the star where it is now (the sim moves it if its ground goes), else where it landed
         const st = L.star, c = st && st.cell >= 0 ? st.cell : fx.landed;
         if (!(c >= 0)) return null;
@@ -600,7 +723,8 @@ export class Life {
         const door = P ? (P.cell ?? (home && home.room[0])) : -1;
         if (!P || P.homeless || !(door >= 0)) return null;
         const up = this.upFor(door);
-        return { point: this.feet(door, up).addScaledVector(up, 0.6), up };
+        // X3: a little out, so the hearts over the roof are in view too.
+        return { point: this.feet(door, up).addScaledVector(up, 0.6), up, px: fx.top ? 30 : undefined };
       }
       case 'lanterns': { // the middle of the biggest group of lanterns, where they will be
         const g = this._lanternGroup(fx);
@@ -610,11 +734,15 @@ export class Life {
         return { point: c.multiplyScalar(1 / g.length), up: g[0].up.clone(), px: 26 };
       }
       case 'dragon': {
-        if (this._dragonNap(fx, t)) { const up = this.upFor(fx.nap); return { point: this.feet(fx.nap, up), up, px: 30 }; }
-        // It circles fast (about 12 blocks a second): show the whole near side, centered a little
-        // ahead of it, so it flies through the middle of the view for several seconds.
-        const half = GAME.planet / 2, d = fx.dir.clone().applyAxisAngle(fx.axis, DRAGON_TURN * (lead + 1)).normalize();
-        return { point: d.clone().multiplyScalar(cubeDist(d, half) + CEIL_H - 1.5), up: d, px: 6 };
+        if (this._dragonNap(fx, t)) return { point: this._napSpot(fx).clone(), up: fx.napUp.clone(), px: 30 };
+        // Centered a little ahead of it, so it flies through the middle of the view for several
+        // seconds. Reduce motion: it hovers where it is.
+        // Slow and low, come closer (px 16); fast high up, the whole near side (px 6).
+        const still = this._isStill(), up = V(), point = V();
+        const ahead = still ? 0 : this._dragonTurned(fx, t + 1) - this._dragonTurned(fx, fx.t);
+        this._dragonAt(fx, fx.ang + ahead, still ? fx.t : t + 1, point, up);
+        const rate = still ? DRAGON_SLOW : this._dragonRate(fx, t);
+        return { point, up, px: 6 + (10 * (DRAGON_TURN - rate)) / (DRAGON_TURN - DRAGON_SLOW) };
       }
     }
     return null;
@@ -674,7 +802,11 @@ export class Life {
     const up = V(), fw = V(), pos = V();
     const still = typeof document !== 'undefined' && document.body.classList.contains('reduce-motion');
     this.aimN = 0;
-    if (this.r.camera) { _camL.setFromMatrixPosition(this.r.camera.matrixWorld); this.r.planet.worldToLocal(_camL); }
+    if (this.r.camera) {
+      _camL.setFromMatrixPosition(this.r.camera.matrixWorld); this.r.planet.worldToLocal(_camL);
+      // X3: the screen's up in planet space, so hearts can face the camera upright.
+      _camU.setFromMatrixColumn(this.r.camera.matrixWorld, 1).applyQuaternion(this.r.planet.getWorldQuaternion(_camQ).invert()).normalize();
+    }
 
     // --- Crew ---
     const seen = new Set();
@@ -906,6 +1038,7 @@ export class Life {
 
     // --- Rare event visuals ---
     this.skyTint = 0; this._glowI = 0;
+    _shadow.set(0, 0, 0, 0); _warm.set(0, 0, 0, 0); // X3: the dragon's shadow, the campfire glow (none unless a scene sets them)
     if (this.r.ambient) this.r.ambient.glowBegin();
     this.fx = this.fx.filter((fx) => {
       fx.t += dt;
@@ -918,6 +1051,7 @@ export class Life {
     });
     if (w) this._drawStar(); // X2: the landed star stays until tapped, also after a reload
     if (this.r.setSkyTint) this.r.setSkyTint(this.skyTint);
+    if (this.r.setRareLight) this.r.setRareLight(_shadow, _warm);
 
     // --- Hearts ---
     this.hearts = this.hearts.filter((hh) => (hh.t += dt) < 2.2);
@@ -1251,27 +1385,114 @@ export class Life {
     if (Math.random() < dt * 0.4) this.hearts.push({ pos: p.clone(), up: up.clone(), t: 0 });
   }
 
+  // X3: the wanderer, its llamas, its campfire (and the snacks in "Snacks for companions").
+  // fx.drawn counts the parts drawn this frame (tests).
+  _drawWanderer(fx, fade) {
+    const up = fx.up, still = this._isStill(), A = this.r.ambient, t = this.time;
+    const flick = still ? 1 : 0.85 + 0.1 * Math.sin(t * 13) + 0.05 * Math.sin(t * 31);
+    fx.drawn = 0;
+    // On the ground as it is now (the crew may dig under them).
+    this.feet(fx.cell, up, 8, fx.at);
+    if (fx.fireCell >= 0) this.feet(fx.fireCell, up, 8, fx.fire);
+    _fxPose.t = still ? 0 : t; _fxPose.walk = 0; _fxPose.swing = -1; _fxPose.seed = 0.3;
+    // The campfire lights the blocks around it (a uniform, also just off screen: the glow reaches in).
+    _gp.copy(fx.fire).addScaledVector(up, 0.4);
+    _warm.set(_gp.x, _gp.y, _gp.z, FIRE_R * fade * (still ? 1 : 0.94 + 0.06 * flick));
+    if (this._shown(fx.at)) {
+      _fxPose.swing = fx.scene === 1 && !still ? t % 1 : -1;
+      baseMatrix(tmpM, fx.at, up, fx.fw);
+      this.pool.push('biped', tmpM, WANDERER_PAL, _fxPose, fade);
+      _fxPose.swing = -1;
+      fx.drawn++;
+      for (let k = 1; k <= 2; k++) {
+        _xa.copy(fx.at).addScaledVector(fx.side, k * 0.9);
+        baseMatrix(tmpM, _xa, up, fx.fw);
+        _fxPose.seed = k;
+        this.pool.push('sp:Lama', tmpM, LAMA_PAL, _fxPose, fade); // the wanderer's llamas
+        fx.drawn++;
+        if (fx.scene !== 3) continue;
+        // Snacks for companions: a snack before each llama, a heart over it.
+        _xb.copy(_xa).addScaledVector(fx.fw, 0.55);
+        baseMatrix(tmpM, _xb, up, fx.side);
+        this.pool.push('lantern', tmpM, NO_PAL, _fxPose, 1.1 * fade, SNACKS[k]);
+        _xb.copy(_xa).addScaledVector(up, 1.3 + (still ? 0 : 0.15 * Math.sin(t * 2 + k)));
+        baseMatrix(tmpM, _xb, _camU, _sf.copy(_camL).sub(_xb)); // faces the camera, upright on screen
+        this.pool.push('heart', tmpM, NO_PAL, _fxPose, 0.9 * fade);
+        fx.drawn += 2;
+      }
+      if (fx.scene === 3) { // and one in the wanderer's hand
+        _xb.copy(fx.at).addScaledVector(fx.side, 0.3).addScaledVector(up, 0.55).addScaledVector(fx.fw, 0.2);
+        baseMatrix(tmpM, _xb, up, fx.side);
+        this.pool.push('lantern', tmpM, NO_PAL, _fxPose, 0.9 * fade, SNACKS[0]);
+        fx.drawn++;
+      }
+    }
+    if (this._shown(_gp)) { // the fire: an orange flame with a yellow heart, and a soft glow
+      _fxPose.seed = 0.7;
+      baseMatrix(tmpM, fx.fire, up, fx.side);
+      this.pool.push('lantern', tmpM, NO_PAL, _fxPose, 2.4 * fade * flick, '#ff5a1a');
+      _xb.copy(fx.fire).addScaledVector(up, 0.12);
+      baseMatrix(tmpM, _xb, up, fx.fw);
+      this.pool.push('lantern', tmpM, NO_PAL, _fxPose, 1.4 * fade * (2 - flick), '#ffe04a');
+      if (A && this._glowI < GLOW_N) A.glow(this._glowI++, _gp, FIRE_GLOW, 2.6, 0.6 * fade * flick);
+      fx.drawn += 2;
+    }
+  }
+  // X3: Kuchu Puchu: hearts burst from the roof, rising and spreading on a HEART_LOOP s loop (with
+  // reduce motion they hang still around the roof), and the windows glow pink. Gone with the home.
+  _drawCouple(fx, fade) {
+    fx.drawn = fx.heartsDrawn = fx.windowsDrawn = 0; // parts drawn this frame (tests)
+    const L = this.state.level, P = L.pair;
+    if (!P || P.homeless || fx.home.damaged || this.w.structures[P.structure] !== fx.home) return;
+    const up = fx.up, still = this._isStill(), A = this.r.ambient, t = this.time;
+    _fxPose.t = still ? 0 : t; _fxPose.walk = 0; _fxPose.swing = -1;
+    for (let i = 0; i < fx.hearts.length; i++) {
+      const h = fx.hearts[i];
+      const u = still ? 0.25 + 0.5 * h.phase : (fx.t / HEART_LOOP + h.phase) % 1;
+      const r = 0.4 + 1.8 * u;
+      h.p.copy(fx.top).addScaledVector(up, 0.2 + u * HEART_RISE)
+        .addScaledVector(fx.side, Math.cos(h.a) * r).addScaledVector(fx.fw, Math.sin(h.a) * r);
+      if (!this._shown(h.p)) continue;
+      baseMatrix(tmpM, h.p, _camU, _sf.copy(_camL).sub(h.p)); // faces the camera, upright on screen
+      _fxPose.seed = h.phase;
+      this.pool.push('heart', tmpM, NO_PAL, _fxPose, (still ? 1.6 : 2.2 * Math.sin(u * Math.PI)) * fade);
+      fx.drawn++; fx.heartsDrawn++;
+    }
+    const pulse = still ? 0.75 : 0.65 + 0.15 * Math.sin(t * 2.5);
+    for (let i = 0; i < fx.windows.length; i++) {
+      const p = fx.windows[i];
+      if (!A || this._glowI >= GLOW_N || !this._shown(p)) continue;
+      A.glow(this._glowI++, p, WINDOW_GLOW, 1.7, pulse * fade);
+      fx.drawn++; fx.windowsDrawn++;
+    }
+  }
+
   _drawFx(fx, dt) {
-    const half = GAME.planet / 2, pose = _drawPose;
+    const pose = _drawPose;
     pose.t = this.time; pose.walk = 1; pose.swing = -1; pose.seed = 0.3;
     const fade = Math.min(1, fx.t / 2, (fx.dur - fx.t) / 2);
     if (fx.kind === 'dragon') {
-      const [p, s] = DRAGON_COLORS[this.fam];
-      let pos, up, fw;
-      if (fx.scene === 1 && fx.t > 10 && fx.t < 35) { // naps on a peak
-        if (fx.nap === undefined) fx.nap = this.surfaceSpot();
-        if (fx.nap >= 0) { up = this.upFor(fx.nap); pos = this.feet(fx.nap, up); fw = V().set(up.y, up.z, up.x); pose.walk = 0; }
+      const still = this._isStill(), pos = fx.pos, up = fx.up;
+      if (this._dragonNap(fx, fx.t)) { // naps on a peak: no shadow
+        pos.copy(this._napSpot(fx)); up.copy(fx.napUp); fx.fw.set(up.y, up.z, up.x); pose.walk = 0;
+      } else {
+        if (!still) fx.ang += this._dragonTurned(fx, fx.t) - this._dragonTurned(fx, fx.t - dt);
+        this._dragonAt(fx, fx.ang, fx.t, pos, up);
+        fx.fw.crossVectors(fx.axis, up);
+        // X3: its shadow straight under it: darker and tighter the lower it flies.
+        const low = (DRAGON_HIGH - this._dragonAlt(fx, fx.t)) / (DRAGON_HIGH - DRAGON_LOW);
+        const dark = SHADOW_DARK * (0.55 + 0.45 * low) * fade;
+        _shadow.set(up.x * dark, up.y * dark, up.z * dark, 7 - low);
       }
-      if (!pos) {
-        fx.dir.applyAxisAngle(fx.axis, dt * DRAGON_TURN).normalize();
-        pos = fx.dir.clone().multiplyScalar(cubeDist(fx.dir, half) + CEIL_H - 1.5);
-        up = fx.dir.clone();
-        fw = V().crossVectors(fx.axis, fx.dir);
+      fx.drawn = 0;
+      if (this._shown(pos)) { // off screen or behind the planet: not drawn, not tappable
+        if (still) pose.t = 0;
+        baseMatrix(tmpM, pos, up, fx.fw);
+        this.pool.push('dragon', tmpM, DRAGON_PALS[this.fam], pose, DRAGON_SCALE * fade);
+        fx.pick.pos.copy(pos);
+        this.pickables.push(fx.pick);
+        fx.drawn = 1;
       }
-      baseMatrix(tmpM, pos, up, fw);
-      fx.pos = (fx.pos || V()).copy(pos); // drawn spot (Watch tests)
-      this.pool.push('dragon', tmpM, { p, s, k: '#111' }, pose, fade);
-      this.pickables.push({ kind: 'dragon', pos: pos.clone(), radius: 2.2 });
       if (fx.scene === 4 && Math.random() < dt * 2) this.hearts.push({ pos: pos.clone(), up: up.clone(), t: 0 });
     } else if (fx.kind === 'lanterns') {
       this.skyTint = Math.max(this.skyTint, fade);
@@ -1288,14 +1509,9 @@ export class Life {
         this.pickables.push(it.pick);
       }
     } else if (fx.kind === 'wanderer' && fx.cell >= 0) {
-      const p = this.feet(fx.cell, fx.up);
-      const side = V().set(fx.up.y, fx.up.z, fx.up.x).normalize();
-      baseMatrix(tmpM, p, fx.up, side.clone().cross(fx.up));
-      this.pool.push('biped', tmpM, { p: '#5a3a8a', s: '#3a2a5a', t: '#8a6440', h: '#8a6440', hair: '#e8e8e8', k: '#1e1a22' }, { ...pose, walk: 0, swing: fx.scene === 1 ? (this.time % 1) : -1 }, fade);
-      for (const k of [1, 2]) {
-        baseMatrix(tmpM, p.clone().addScaledVector(side, k * 0.9), fx.up, side.clone().cross(fx.up));
-        this.pool.push('sp:Lama', tmpM, { p: '#e9dcc2', s: '#5a3a8a', k: '#1e1a22' }, { ...pose, walk: 0, seed: k }, fade); // the wanderer's llamas
-      }
+      this._drawWanderer(fx, fade);
+    } else if (fx.kind === 'pair' && fx.top) {
+      this._drawCouple(fx, fade);
     }
     // Star Shower: the streaks are render.js meteors; the star block is drawn from level.star (_drawStar).
   }
@@ -1307,4 +1523,6 @@ function faceOfDir(d) {
   const ax = Math.abs(d.x) >= Math.abs(d.y) ? (Math.abs(d.x) >= Math.abs(d.z) ? 0 : 2) : (Math.abs(d.y) >= Math.abs(d.z) ? 1 : 2);
   return ax * 2 + (d.getComponent(ax) > 0 ? 1 : 0);
 }
+// The dragon's turn over the first x <= D s of its scene (rate DRAGON_TURN down to DRAGON_SLOW).
+function dragonPart(x, D) { return DRAGON_SLOW * x + (DRAGON_TURN - DRAGON_SLOW) * (x - (x * x) / (2 * D)); }
 function easeOut(x) { return 1 - (1 - x) * (1 - x); }

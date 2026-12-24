@@ -94,6 +94,7 @@ export class Audio {
   _noise(t, dur, freq, q, gain, type = 'bandpass', dest = this.sfx) {
     const c = this.ctx, src = c.createBufferSource();
     src.buffer = this.noise;
+    src.loop = true; // the buffer is 1 s: a longer sound (the dragon's 2.2 s breath) loops it, never cut short
     src.playbackRate.value = 0.8 + Math.random() * 0.4;
     const f = c.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
     const g = c.createGain();
@@ -169,6 +170,10 @@ export class Audio {
       this.lastClink = t;
       this._tone(t, 0.32, 2637, 2600, 0.035, 'sine'); this._tone(t + 0.03, 0.22, 3951, 3900, 0.02, 'sine'); this._noise(t, 0.05, 6500, 2, 0.04, 'highpass');
     }
+    // X3 (design-r7 item 14): the dragon's roar (a low growl rising and falling, with breath), the
+    // wanderer's flute motif (a soft pentatonic phrase, after the rare sting).
+    else if (kind === 'roar') { this._tone(t + 1, 1.3, 90, 150, 0.18, 'sawtooth'); this._tone(t + 2.3, 0.9, 150, 70, 0.14, 'sawtooth'); this._noise(t + 1, 2.2, 380, 0.7, 0.16, 'lowpass'); }
+    else if (kind === 'flute') [784, 880, 1047, 880, 784, 659, 784].forEach((f, i) => this._tone(t + 1 + i * 0.32, i === 6 ? 0.9 : 0.36, f, f * 1.003, 0.05, 'triangle'));
     else if (kind === 'upgrade') { this._tone(t, 0.3, 330, 990, 0.1, 'triangle'); this._noise(t + 0.1, 0.2, 5000, 2, 0.06); }
   }
 

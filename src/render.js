@@ -84,7 +84,12 @@ export class Renderer {
     this.shadowDirty = true;
     this.lastShadow = 0;
     this.uniforms = { uTime: { value: 0 }, uGlow: { value: 0.4 }, uNight: { value: 0 },
-      uWorkN: { value: 0 }, uWork: { value: Array.from({ length: WORK_MAX }, () => new THREE.Vector4()) }, uWorkSwirl: { value: 1 } };
+      uWorkN: { value: 0 }, uWork: { value: Array.from({ length: WORK_MAX }, () => new THREE.Vector4()) }, uWorkSwirl: { value: 1 },
+      // X3 rare-scene light on the blocks (design-r7 item 14), set by life.js every frame (setRareLight):
+      // uShadow: the dragon's shadow, a soft dark blob straight under it (xyz: direction from the planet
+      // center, its length the darkness 0..1; w: radius in blocks). uWarm: a campfire glow (xyz: center,
+      // planet space; w: radius in blocks, 0 = off). Not real lights: no new draw call or light.
+      uShadow: { value: new THREE.Vector4() }, uWarm: { value: new THREE.Vector4() } };
     this._workN = 0;
     this._setupLights();
     this._setupSky();
@@ -156,10 +161,10 @@ export class Renderer {
         .replace('#include <common>', `#include <common>
           attribute vec2 aEdge; attribute float aAO; attribute vec3 aAccent; attribute float aSeed; attribute float aKind; attribute float aGlow; attribute float aPat;
           varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;
-          uniform int uWorkN; uniform vec4 uWork[${WORK_MAX}]; varying vec3 vWork;`)
+          uniform int uWorkN; uniform vec4 uWork[${WORK_MAX}]; varying vec3 vWork; varying vec3 vKyP;`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           vEdge = aEdge; vAO = aAO; vAccent = aAccent; vSeed = aSeed; vKind = aKind; vGlow = aGlow; vPat = aPat;
-          vWork = vec3(0.0);
+          vWork = vec3(0.0); vKyP = position;
           {
             // This face's cell center: the face plane half a block in, then back from the corner.
             vec3 kyN = abs(normal);
@@ -177,6 +182,7 @@ export class Renderer {
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           uniform float uTime; uniform float uGlow; uniform float uNight; uniform float uWorkSwirl;
+          uniform vec4 uShadow; uniform vec4 uWarm; varying vec3 vKyP;
           varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;
           varying vec3 vWork;
           float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
@@ -224,6 +230,15 @@ export class Renderer {
             diffuseColor.rgb += (1.0 - smoothstep(0.02, 0.06, e)) * 0.035;            // soft highlight on the rim
             diffuseColor.rgb *= vAO;
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012, 0.07, 0.085), vWork.x * 0.8); // drain: toward dark sculk teal
+            { // X3: the dragon's shadow, straight under it (along its direction from the planet center)
+              float kyS = length(uShadow.xyz);
+              if (kyS > 0.0 && uShadow.w > 0.0) {
+                vec3 kyD = uShadow.xyz / kyS;
+                float kyA = dot(vKyP, kyD);
+                float kyR = length(vKyP - kyD * kyA);
+                diffuseColor.rgb *= 1.0 - kyS * step(0.0, kyA) * (1.0 - smoothstep(uShadow.w * 0.45, uShadow.w, kyR));
+              }
+            }
             if (vWork.z > 0.0) {
               // Swallow: the shrinking block takes on purple; around it a dark vortex with spiral arms.
               vec2 kyP = vEdge - 0.5;
@@ -235,6 +250,10 @@ export class Renderer {
           }`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
           totalEmissiveRadiance += diffuseColor.rgb * vGlow * uGlow;
+          if (uWarm.w > 0.0) { // X3: a campfire's warm glow on the blocks around it
+            float kyW = 1.0 - smoothstep(0.0, uWarm.w, length(vKyP - uWarm.xyz));
+            totalEmissiveRadiance += (diffuseColor.rgb * 0.9 + vec3(0.5, 0.2, 0.04)) * vec3(1.0, 0.55, 0.22) * kyW * kyW;
+          }
           totalEmissiveRadiance += vec3(0.0, 0.1, 0.12) * vWork.x + (diffuseColor.rgb * 0.5 + vec3(0.1, 0.26, 0.3)) * vWork.y; // work cells: drain, glow
           totalEmissiveRadiance += (diffuseColor.rgb * 0.6 + vec3(0.05, 0.0, 0.1)) * kyVortex + vec3(0.06, 0.02, 0.12) * vWork.z; // swallow: the vortex glows
           ${liquid ? `{ totalEmissiveRadiance += diffuseColor.rgb * (0.1 - 0.04 * uNight); }` : ''}`);
@@ -404,6 +423,8 @@ export class Renderer {
     this.shadowDirty = true;
   }
 
+  // X3: the rare scenes' light on the blocks (see uShadow, uWarm). life.js sets both every frame.
+  setRareLight(shadow, warm) { this.uniforms.uShadow.value.copy(shadow); this.uniforms.uWarm.value.copy(warm); }
   setNight(n) { if (n !== this.night) { this.night = n; this.applySky(); } }
   // X2 Lantern Night: warm the sky (k 0..1; life.js sets it every frame). The stars come out too.
   setSkyTint(k) {
