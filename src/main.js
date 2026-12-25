@@ -101,8 +101,8 @@ const ui = new UI(document.body, {
     state = r.state; startWorld(); saveState(state); ui.toast('Save loaded');
   },
   newRun() { state = S.newRun(Math.random().toString(36).slice(2, 10)); state.meta.settings = settings; startWorld(); saveState(state); ui.toast('A new run begins'); },
-  // The "A chest!" toast: turn to the newest found chest that is still closed.
-  // The C3 edge arrow passes the index of the chest it points at.
+  // Turn to a found chest that is still closed: the one asked for (an "A chest!" notice passes
+  // its own chest, the C3 edge arrow the chest it points at), else the newest.
   focusChest(want) {
     const w = state._w;
     const only = typeof want === 'number' ? want : -1;

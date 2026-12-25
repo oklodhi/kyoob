@@ -16,6 +16,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { serve, launch, open, PHONE } from './harness.js';
+import { installGroundFixture } from './fixtures.js';
 
 const OUT = '/tmp/engB';
 const BEEKEN = 4, SCULK = 5, AIM_MAX = 40;
@@ -25,6 +26,7 @@ const browser = await launch();
 let fail = null;
 try {
   const { page, errors } = await open(browser, url + '/', PHONE);
+  await installGroundFixture(page);
   await page.evaluate(() => { const K = window.__kyoob; K.setLastInput(performance.now()); setInterval(() => K.setLastInput(performance.now()), 1000); });
 
   await page.evaluate(() => {
@@ -128,7 +130,9 @@ try {
     const toasts = document.getElementById('toasts'); if (toasts) toasts.hidden = true;
     s.persist.shards += 1e9;
     const above = (c) => { const up = K.life.upFor(c); return c + up.x + G * (up.y + G * up.z); };
-    const ok = (c) => w.type[c] && !M[w.type[c]].liquid && w.type[above(c)] === 0 && w.reach[above(c)];
+    // Ground spots only (fixtures.js, as b7-anim): not a tree top, roof or pillar, and no liquid near.
+    const ground = window.__fixture.ground;
+    const ok = (c) => w.type[c] && !M[w.type[c]].liquid && w.type[above(c)] === 0 && w.reach[above(c)] && ground(c);
     const front = [...w.frontier].filter(ok);
     let pair = null;
     for (const a of front.slice(0, 300)) {
@@ -300,7 +304,7 @@ try {
     const above = (c) => { const up = life.upFor(c); return c + up.x + G * (up.y + G * up.z); };
     const ub = life.upFor(T.pair[0]), p0 = R.cellPos(T.pair[0]);
     const taken = new Set(s.level.units.map((u) => u.pos));
-    const spots = [...w.frontier].filter((c) => w.type[c] && !M[w.type[c]].liquid && life.upFor(c).equals(ub) && w.type[above(c)] === 0 && w.reach[above(c)] && !taken.has(above(c)))
+    const spots = [...w.frontier].filter((c) => w.type[c] && !M[w.type[c]].liquid && life.upFor(c).equals(ub) && w.type[above(c)] === 0 && w.reach[above(c)] && !taken.has(above(c)) && window.__fixture.ground(c))
       .sort((a, b) => R.cellPos(a).distanceTo(p0) - R.cellPos(b).distanceTo(p0)).slice(0, 50);
     const ids = [];
     const why = {};

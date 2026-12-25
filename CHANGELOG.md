@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.42](docs/releases/v0.6.42.md) | 2026-12-25 | Tapping a chest notice now turns the camera to that chest, not to the newest one. The last unreliable test is fixed too. |
 | [v0.6.41](docs/releases/v0.6.41.md) | 2026-12-25 | The rare scene name now reads "The Wanderer" instead of "The Wanderr". |
 | [v0.6.40](docs/releases/v0.6.40.md) | 2026-12-25 | Rain storms now bring rare lightning that breaks one block, and you get its shards. It never hits crew, companions or treasure. |
 | [v0.6.39](docs/releases/v0.6.39.md) | 2026-12-24 | Weather now shows on the planet. Snow piles up, rain makes blocks wet, and ash, dust and other weather settle on the blocks. |
