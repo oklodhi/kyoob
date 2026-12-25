@@ -112,7 +112,7 @@ export class UI {
       <div id="effects"></div>
       <div id="placing" class="glass" hidden><span id="placeText"></span><button id="placeCancel">Done</button></div>
       <nav id="dock" class="glass">
-        <div class="dprog" aria-label="World progress"><i><b id="dBar"></b><u style="left:${GAME.gate * 100}%"></u></i><span id="dPct">0%</span></div>
+        <div class="dprog" aria-label="World progress"><i><b id="dBar"></b><u style="left:${GAME.gate * 100}%"></u></i><span id="dPct">0%</span><em id="dGoal" hidden></em></div>
         <button id="dCrew">${badge('crew', '#4a8ef0', 26)}<span>Crew</span></button>
         <button id="dTools">${badge('pick', '#8f949c', 26, { tier: 2 })}<span>Tools</span></button>
         <button id="dDisc">${badge('spark', '#ffb02a', 26)}<span>Discovery</span></button>
@@ -123,7 +123,7 @@ export class UI {
       <div id="hint" class="glass" hidden>${tapWord()} blocks to dig. Open Crew to add helpers.</div>
       <div id="banner" hidden aria-live="polite"></div>
       <div id="reward" class="glass" hidden role="status" aria-live="polite"></div>
-      <div id="ambient" hidden><div class="vignette"></div><div class="clockwrap" id="aClockWrap"><div class="clock" id="aClock"></div><div class="date" id="aDate"></div></div><div class="afoot"><div class="bar"><i id="aBar"></i></div><div class="aworld" id="aWorld"></div></div></div>`);
+      <div id="ambient" hidden><div class="vignette"></div><div class="clockwrap" id="aClockWrap"><div class="clock" id="aClock"></div><div class="date" id="aDate"></div></div><div class="afoot"><div class="bar"><i id="aBar"></i></div><div class="aworld"><span id="aWorld"></span><span id="aPct"></span></div></div></div>`);
     const $ = (id) => document.getElementById(id);
     this.$ = $;
     $('gear').onclick = () => this.toggleSheet('settings');
@@ -443,11 +443,14 @@ export class UI {
     this.shownWorld = state.world;
     const L = state.level, P = state.persist;
     const pr = S.shownProgress(state);
-    this.$('aBar').style.width = `${Math.min(100, pr * 100)}%`;
-    // Dock header: the real world progress, the same number as Settings and ambient mode.
-    // The next world opens at the 90% mark; the line glows from there.
-    const gt = this.pctText();
-    if (this.$('dPct').textContent !== gt) { this.$('dPct').textContent = gt; this.$('dBar').style.width = `${Math.min(100, pr * 100).toFixed(1)}%`; this.$('dock').classList.toggle('ready', pr >= GAME.gate); }
+    // Dock header: the real world progress, the same number and bar width as Settings and ambient
+    // mode. The next world opens at the 90% mark; the line glows from there.
+    // Q14: under 1% the number has two decimals and a near goal sits beside it.
+    const gt = this.pctText(), bw = this.barWidth();
+    if (this.$('dPct').textContent !== gt) { this.$('dPct').textContent = gt; this.$('aPct').textContent = gt; this.$('dock').classList.toggle('ready', pr >= GAME.gate); }
+    if (this.$('dBar').style.width !== bw) { this.$('dBar').style.width = bw; this.$('aBar').style.width = bw; }
+    const goal = pr < 0.01 ? this.nearGoal(state) : '';
+    if (this.goalHTML !== goal) { this.goalHTML = goal; const g = this.$('dGoal'); g.innerHTML = goal; g.hidden = !goal; }
     // Tools: a dot when an upgrade can be bought now.
     const canTool = this.toolAffordable(state);
     const dt = this.$('dTools');
@@ -556,7 +559,27 @@ export class UI {
   }
   hideHint() { this.$('hint').hidden = true; if (this.state) this.state.persist.hintShown = 1; }
 
-  pctText() { const p = S.shownProgress(this.state) * 100; return `${p.toFixed(p < 10 ? 1 : 0)}%`; }
+  // One progress number for the dock, Settings, ambient mode and the Next bubble (Q14: two
+  // decimals under 1%), and one bar width for every progress bar.
+  pctText() { const p = S.shownProgress(this.state) * 100; return `${p.toFixed(p < 1 ? 2 : p < 10 ? 1 : 0)}%`; }
+  barWidth() { return `${Math.min(100, S.shownProgress(this.state) * 100).toFixed(2)}%`; }
+  // Q14: the nearest goal not yet in reach: the next crew type the player does not have yet
+  // (shards), or the next tool tier (gems and blocks). Nearest = the larger share of its price.
+  nearGoal(s) {
+    if (!s._w) return '';
+    const L = s.level, P = s.persist;
+    let best = null;
+    const k = CREW.types.findIndex((c, i) => !L.bought[i] && S.crewCost(s, i) > P.shards);
+    if (k >= 0) { const cost = S.crewCost(s, k); best = { f: P.shards / cost, html: `next crew type at ${SHARD_SVG}${fmt(cost)}` }; }
+    const max = TOOLS.maxTier(s._w.family);
+    TOOLS.classes.forEach((c, ci) => {
+      if (L.tools[ci] + 1 > max) return;
+      const cost = S.toolCost(s, ci);
+      const f = Math.min(cost.gems ? P.gems / cost.gems : 1, cost.blocks ? S.groupBalance(s, ci) / cost.blocks : 1);
+      if (f < 1 && (!best || f > best.f)) best = { f, html: `next tool: ${esc(TOOLS.tierNames[L.tools[ci] + 1])} ${CLASS_NAMES[ci]}` };
+    });
+    return best ? best.html : '';
+  }
 
   setPlacing(text) {
     this.$('placing').hidden = !text;
@@ -828,8 +851,7 @@ export class UI {
     const seg = (key, opts) => `<div class="seg">${opts.map(([v, l]) => `<button data-act="set" data-k="${key}" data-v="${v}" class="${String(st[key]) === String(v) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
     const tog = (key) => `<button class="toggle ${st[key] ? 'on' : ''}" data-act="toggle" data-k="${key}" role="switch" aria-checked="${!!st[key]}"></button>`;
     const row = (name, ctl, sub = '') => `<div class="row"><div class="tx"><b>${name}</b>${sub ? `<span>${sub}</span>` : ''}</div>${ctl}</div>`;
-    const pr = Math.min(100, S.shownProgress(s) * 100);
-    const eot = `<div class="eot"><div class="lbl"><b>End of Time</b><span>${this.pctText()}</span></div><div class="bar"><i style="width:${pr.toFixed(1)}%"></i><b></b></div><span>World ${s.world} · the next world opens at 90%</span></div>`;
+    const eot = `<div class="eot"><div class="lbl"><b>End of Time</b><span>${this.pctText()}</span></div><div class="bar"><i style="width:${this.barWidth()}"></i><b></b></div><span>World ${s.world} · the next world opens at 90%</span></div>`;
     return eot
       + row('Ambient mode', '<button class="btn soft" data-act="set" data-k="ambientNow" data-v="1">Start</button>', 'A living wallpaper. Touch to return')
       + row('Sky', seg('sky', [['auto', 'Auto'], ['day', 'Day'], ['night', 'Night']]), 'Auto follows your clock')

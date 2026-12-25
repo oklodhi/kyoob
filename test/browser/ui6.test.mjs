@@ -167,12 +167,19 @@ for (const [dname, dev, gap] of [['phone', PHONE, 6], ['desktop', DESKTOP, 12]])
     assert(await page.locator('#sheetBody [data-act="tool"]').count() === 0, 'no tools in the Crew sheet');
     await clickSel(page, '#sheetClose');
   });
+  // Q14: one number (two decimals under 1%, with a near goal in the dock) and one bar width.
   await t(`${dname}: one progress number in the dock, Settings and ambient`, async () => {
     const r = await page.evaluate(() => {
       const k = window.__kyoob; k.ui.update(k.state);
-      return { dock: document.getElementById('dPct').textContent, set: k.ui.pctText(), raw: k.S.progress(k.state), w: document.getElementById('dBar').style.width, aw: document.getElementById('aBar').style.width };
+      const set = document.createElement('div'); set.innerHTML = k.ui.settingsHTML(k.state);
+      return { dock: document.getElementById('dPct').textContent, set: set.querySelector('.eot .lbl span').textContent, amb: document.getElementById('aPct').textContent,
+        raw: k.S.shownProgress(k.state), w: document.getElementById('dBar').style.width, aw: document.getElementById('aBar').style.width, sw: set.querySelector('.eot .bar i').style.width,
+        goal: document.getElementById('dGoal').hidden ? '' : document.getElementById('dGoal').textContent };
     });
-    assert(r.dock === r.set && parseFloat(r.w) === parseFloat(r.aw), JSON.stringify(r));
+    assert(r.dock === r.set && r.dock === r.amb, `number: ${JSON.stringify(r)}`);
+    assert(r.w === r.aw && r.w === r.sw && Math.abs(parseFloat(r.w) - r.raw * 100) < 0.01, `bar width: ${JSON.stringify(r)}`);
+    if (r.raw < 0.01) assert(/^\d\.\d\d%$/.test(r.dock) && /^next (crew type at|tool:)/.test(r.goal), `under 1%: ${JSON.stringify(r)}`);
+    else assert(r.goal === '', `no goal from 1%: ${JSON.stringify(r)}`);
   });
   await t(`${dname}: companion buff line; important toasts wait through ambient mode`, async () => {
     await clickSel(page, '#dDisc');
