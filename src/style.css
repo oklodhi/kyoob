@@ -387,3 +387,18 @@ body.ambient #banner { opacity: 0; }
 #chestArrow .pt svg { display: block; transform: translateX(0); }
 body.ambient #chestArrow, body.sheet-open #chestArrow { display: none; }
 @keyframes arrowPulse { 0%, 100% { box-shadow: 0 0 0 2px rgba(255, 210, 58, 0.8); } 50% { box-shadow: 0 0 0 5px rgba(255, 210, 58, 0.35); } }
+
+/* Q9: on touch screens every control's hit area is at least 44 x 44 px. Where the look can stay,
+   an invisible ::before grows the hit area (it is part of the element for taps); it never reaches
+   a neighbor control. The chips have no room for it (they clip their gauge), so they grow, and so
+   do the narrowest Settings segments. */
+@media (pointer: coarse) {
+  .chip { height: 44px; border-radius: 22px; }
+  .seg button { min-width: 44px; }
+  .btn, .tabs button, .close, .tclaim, .seg button, .toggle, .toastGo, .toastX, #placing button { position: relative; }
+  .btn::before, .tabs button::before, .close::before, .tclaim::before, .seg button::before, .toggle::before, .toastGo::before, #placing button::before {
+    content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%);
+  }
+  /* The notice x sits 2 px right of Watch: its area grows to the right and up and down, not left. */
+  .toastX::before { content: ''; position: absolute; left: -1px; top: 50%; width: 44px; height: 44px; transform: translateY(-50%); }
+}
