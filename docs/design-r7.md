@@ -358,7 +358,7 @@ The tester could not find a chest in 12 hours. With the badge and the arrow, a f
   - **Lantern Night:** the sky warms (night sky + amber tint, 45 s). One lantern rises from each crew unit (max 30), drifting up to the cloud line, glowing. Tapping a lantern pops it into sparkles.
   - **Star Shower:** 12 shooting stars streak across the sky (existing shooting-star code, faster rate); one lands as a glowing star block on the surface; tapping it gives the event gems (the gems move from the event to the tap, so the player does something).
   - **Dragon Visit:** the dragon's shadow sweeps across the faces (a dark soft blob on the block shader, 1 uniform), the dragon circles closer and lower, roar sound.
-  - **The Wanderr:** a campfire glow next to the wanderer (warm point light through the block shader uniform, not a real light), a flute motif.
+  - **The Wanderer:** a campfire glow next to the wanderer (warm point light through the block shader uniform, not a real light), a flute motif.
   - **Kuchu Puchu:** hearts burst from the home, the home's windows glow pink for the scene.
 - Discovery > Achievements already lists scenes; the scene card says what happened ("Lanterns rise · 30 lanterns").
 
@@ -453,7 +453,7 @@ Each line is one release: one engineer, ≤ ~30 minutes. The TL;DR is the releas
 | 23 | A4 Bore lunge, Void swallow | 2 | Netheright Bore drills and lunges; Void Engine swallows blocks into a vortex. |
 | 24 | X1 rare scene notice + Watch | 14 | Rare scenes stay on screen with a Watch button and a gold flash. |
 | 25 | X2 lanterns + star shower | 14 | Lantern Night fills the sky with lanterns; a landed star gives gems on tap. |
-| 26 | X3 dragon, wanderer, pair | 14 | The dragon's shadow sweeps the planet; the Wanderr lights a campfire; the couple's windows glow. |
+| 26 | X3 dragon, wanderer, pair | 14 | The dragon's shadow sweeps the planet; the Wanderer lights a campfire; the couple's windows glow. |
 | 27 | S1 planet skies | 11 | Every planet gets a space sky that matches its colors. |
 | 28 | W1 weather in the sim | 18 | Weather is now part of the game rules (same look; groundwork). |
 | 29 | W2 weather on blocks | 18 | Snow piles up, rain makes blocks wet, ash and dust settle on the planet. |

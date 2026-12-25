@@ -147,7 +147,7 @@ export const RARE_EVENTS = [
     scenes: ['Lanterns rise', 'Crew circle', 'A lantern lands on a cloud', 'Firefly catch', 'Bow to the moon'] },
   { id: 'dragon', name: 'Dragon Visit', needs: 'none',
     scenes: ['Dragon circles the planet', 'Dragon naps on a peak', 'Dragon lights the lamps', 'Dragon gives a ride', 'Dragon drops a scale'] },
-  { id: 'wanderer', name: 'The Wanderr', needs: 'crew1',
+  { id: 'wanderer', name: 'The Wanderer', needs: 'crew1',
     scenes: ['A story by the fire', 'A flute song', 'A new sapling', 'Snacks for companions', 'Goodbye from a cloud'] },
   { id: 'stars', name: 'Star Shower', needs: 'night', rate: 2, // night only: twice the chance
     scenes: ['A star lands', 'Stardust harvest', 'Spark chase', 'Sky writing', 'Aurora wrap'] },

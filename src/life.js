@@ -37,7 +37,7 @@ const LANTERN_GLOW = new THREE.Color('#ffb347').multiplyScalar(1.4), STAR_GLOW =
 // It never flies lower than the blocks under its path allow (flight.js dragonFloor, sampled once
 // when it comes: the sim only removes blocks, so the floor stays safe).
 // Reduce motion: it hovers still, low, wings still.
-// The Wanderr: a campfire beside the wanderer (lantern parts and a glow point) lights the blocks
+// The Wanderer: a campfire beside the wanderer (lantern parts and a glow point) lights the blocks
 // around it (render.js uWarm); in "Snacks for companions" a snack lies before each llama and a
 // heart floats over it. Kuchu Puchu: COUPLE_HEARTS hearts burst from the home's roof and its
 // windows glow pink (glow points) for the scene. Reduce motion: no flicker, hearts hang still.

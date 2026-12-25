@@ -1,4 +1,4 @@
-// X3: Dragon Visit, The Wanderr and Kuchu Puchu are seen on the planet (design-r7 item 14).
+// X3: Dragon Visit, The Wanderer and Kuchu Puchu are seen on the planet (design-r7 item 14).
 // Events are fired with the dev hook (S.fireEvent, as the dev panel does); the player's part is real
 // input: tap Watch. Checks, per scene:
 //  - dragon: it is drawn and its shadow uniform (render.js uShadow) is on; it is a direct-only tap
@@ -168,7 +168,7 @@ try {
   out.dragonEnd = await view('dragon').catch(() => null);
   assert.equal(await page.evaluate(() => window.__kyoob.renderer.uniforms.uShadow.value.length()), 0, 'no shadow after the scene');
 
-  // 2. The Wanderr ("Snacks for companions").
+  // 2. The Wanderer ("Snacks for companions").
   await away();
   const W = await fire('wanderer', 3);
   assert.ok(W.dur >= 45 && W.scene === 3, `wanderer fired: ${JSON.stringify(W)}`);
