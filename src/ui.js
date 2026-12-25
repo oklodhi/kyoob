@@ -777,8 +777,11 @@ export class UI {
     if (this.tab === 'wait' && !wait) this.tab = 'ach';
     if (this.tab !== 'ach') this.markSeen(s, this.tab); else this.freshView = null;
     const n = this.counts(s);
-    const tab = (k, label, c) => `<button data-act="tab" data-k="${k}" class="${this.tab === k ? 'on' : ''}">${label}${c ? `<i class="tabdot">${c > 9 ? '9+' : c}</i>` : ''}</button>`;
-    let h = `<div class="tabs${wait ? ' four' : ''}">${tab('ach', 'Achievements', n.ach)}${tab('comp', 'Companions', n.comp)}${tab('blocks', 'Blocks', n.blocks)}${wait ? tab('wait', 'Waiting', wait) : ''}</div>`;
+    // Q21: short labels ("Awards", "Friends"), the same with 3 or 4 tabs, and the badge in line after
+    // the label, so no label runs into its neighbor or its badge on a 360 px phone. The full name
+    // stays as the accessible name.
+    const tab = (k, label, short, c) => `<button data-act="tab" data-k="${k}" class="${this.tab === k ? 'on' : ''}" aria-label="${label}${c ? `, ${c} new` : ''}"><span class="tl">${short}</span>${c ? `<i class="tabdot" aria-hidden="true">${c > 9 ? '9+' : c}</i>` : ''}</button>`;
+    let h = `<div class="tabs${wait ? ' four' : ''}">${tab('ach', 'Achievements', 'Awards', n.ach)}${tab('comp', 'Companions', 'Friends', n.comp)}${tab('blocks', 'Blocks', 'Blocks', n.blocks)}${wait ? tab('wait', 'Waiting', 'Waiting', wait) : ''}</div>`;
     return h + (this.tab === 'wait' ? this.missedHTML() : this.tab === 'ach' ? this.achHTML(s) : this.tab === 'comp' ? this.compHTML(s) : this.blocksHTML(s));
   }
 
