@@ -173,6 +173,7 @@ function startWorld() {
   audio.setFamily(state._w.family);
   ui.blocksThisWorld = state.level.blocks || 0;
   placing = null; ui.setPlacing(null);
+  ui.resetWorldEnd(); // a prompt for the old world must not stay up (another tab may have moved on)
   ambientFx.setWorld(state._w);
   updateSky(true);
   ui.update(state);

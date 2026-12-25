@@ -744,7 +744,10 @@ export class UI {
     const s = this.state, L = s.level;
     if (!L.endOffered) return;
     this.closeSheet();
-    this.pick = L.rewardTaken ? L.offer.findIndex((r) => r.kind === L.rewardTaken.kind && (r.biome ?? r.type) === (L.rewardTaken.biome ?? L.rewardTaken.type)) : 0;
+    // Q2: the default is the first free card (left to right). The convert card is never
+    // pre-selected: trading shards takes its own tap on it. With no free card, nothing is
+    // selected and "Take and go" waits for a pick.
+    this.pick = L.rewardTaken ? L.offer.findIndex((r) => r.kind === L.rewardTaken.kind && (r.biome ?? r.type) === (L.rewardTaken.biome ?? L.rewardTaken.type)) : L.offer.findIndex((r) => r.kind !== 'convert');
     this.modalKind = 'end';
     this.renderModal();
     this.$('modal').hidden = false;
@@ -783,7 +786,7 @@ export class UI {
     };
     this.$('modalBox').innerHTML = `<h2>World ${s.world} complete</h2><p>${taken ? 'Reward taken. Ready when you are.' : 'Pick one reward.'} The rest of this planet stays behind.</p>
       <div class="rewards">${L.offer.map(card).join('')}</div>
-      <div class="actions"><button class="btn soft" data-act="stay">Keep digging</button><button class="btn" data-act="go" id="goNext">${taken ? 'Next world' : 'Take and go'}</button></div>`;
+      <div class="actions"><button class="btn soft" data-act="stay">Keep digging</button><button class="btn" data-act="go" id="goNext"${!taken && this.pick < 0 ? ' disabled' : ''}>${taken ? 'Next world' : 'Take and go'}</button></div>`;
   }
 
   onModalClick(e) {
@@ -792,9 +795,16 @@ export class UI {
     if (b.dataset.act === 'notnow') { this.hideModal(); return; }
     if (b.dataset.act === 'pick') { this.pick = Number(b.dataset.k); this.renderModal(); }
     if (b.dataset.act === 'stay') this.hideModal();
-    if (b.dataset.act === 'go') { this.h.takeAndGo(this.pick); this.hideModal(); }
+    if (b.dataset.act === 'go') {
+      const L = this.state.level;
+      if (!L.endOffered || !L.offer) { this.hideModal(); return; } // a stale prompt: this world has no offer (anymore)
+      if (b.disabled || (!L.rewardTaken && !L.offer[this.pick])) return;
+      this.h.takeAndGo(this.pick); this.hideModal();
+    }
   }
   hideModal() { this.$('modal').hidden = true; this.modalKind = null; this.h.sheetChanged(false); }
+  // A new world (or a loaded save, or another tab's): the old world-end prompt and its pick go.
+  resetWorldEnd() { this.pick = -1; if (this.modalKind === 'end' && !this.$('modal').hidden) this.hideModal(); }
 
   // ---------- Chests ----------
   // A chest shows in the world when its block breaks. Only the player's tap opens it.
