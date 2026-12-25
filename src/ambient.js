@@ -3,7 +3,7 @@
 // Gravity on a face points into that face: everything falls along -normal.
 import * as THREE from 'three';
 import { GAME } from './content.js';
-import { MATERIALS, MAT, MAT_COLORS, WEATHER, CLOUD_TINTS } from './data.js';
+import { MATERIALS, MAT, MAT_COLORS, CLOUD_TINTS } from './data.js';
 import { FACES, chimneyCell, structureLive } from './world.js';
 
 const HALF = GAME.planet / 2;
@@ -126,8 +126,11 @@ export class Ambient {
     this.group.add(this.points);
     this.wp = Array.from({ length: PER_FACE_WEATHER * 6 }, (_, i) => ({ f: Math.floor(i / PER_FACE_WEATHER), a: 0, b: 0, h: Math.random() * CEIL_H, s: Math.random() }));
     this.lp = Array.from({ length: PER_FACE_LIFE * 6 }, (_, i) => ({ f: Math.floor(i / PER_FACE_LIFE), kind: null, t: Math.random() * 5, life: 0 }));
-    this.faceWeather = Array(6).fill('clear');
-    this.faceTimer = Array.from({ length: 6 }, (_, f) => 5 + f * 40); // staggered so faces change at different times
+    this.faceWeather = Array(6).fill('clear'); // what each face shows: the sim's weather (W1), or an override
+    // W1: the weather is part of the sim (sim.js weatherAt, staggered per face). main sets
+    // weatherSource to a function returning the sim's 6 kinds; read every frame (an array read).
+    this.weatherSource = null;
+    this.weatherOverride = null; // a rare event (or dev) shows one kind on every face until cleared
     this.night = false;
     this._setupDebris();
     this._setupSoftFx();
@@ -145,7 +148,7 @@ export class Ambient {
     this.fam = w.family;
     this.clearSoftFx(); // a new world: no bursts from the old one
     for (const p of this.wp) { this._discSpot(p); p.h = Math.random() * CEIL_H; }
-    for (let f = 0; f < 6; f++) this.rollFace(f);
+    this.weatherOverride = null; this._readWeather(); // a new world shows its own weather (as the old re-roll did)
     this._vibeT = 0; this._readVibe();
     this._buildEmitters();
     this._buildClouds();
@@ -157,16 +160,18 @@ export class Ambient {
     p.a = Math.cos(a) * r; p.b = Math.sin(a) * r;
   }
 
-  rollFace(f) {
-    const list = WEATHER[this.fam];
-    const tot = list.reduce((a, [, x]) => a + x, 0);
-    let r = Math.random() * tot, pick = 'clear';
-    for (const [k, x] of list) { if ((r -= x) < 0) { pick = k; break; } }
-    if (pick === 'fireflies' && !this.night) pick = 'clear';
-    this.faceWeather[f] = pick;
-    this.faceTimer[f] = GAME.weatherSec + Math.random() * 20;
+  // The shown weather per face: the override (shown as is, day or night), else the sim's kind.
+  // The sim's fireflies show only at night (the view's day/night; the sim's kind stays 'fireflies').
+  _readWeather() {
+    const src = this.weatherSource ? this.weatherSource() : null;
+    for (let f = 0; f < 6; f++) {
+      if (this.weatherOverride) { this.faceWeather[f] = this.weatherOverride; continue; }
+      const k = (src && src[f]) || 'clear';
+      this.faceWeather[f] = k === 'fireflies' && !this.night ? 'clear' : k;
+    }
   }
-  setFaceWeatherAll(kind) { this.faceWeather.fill(kind); }
+  setFaceWeatherAll(kind) { this.weatherOverride = kind; this._readWeather(); }
+  clearWeatherOverride() { this.weatherOverride = null; this._readWeather(); }
 
   // Ground height (above the core surface) under tangent coords a, b on face f.
   groundAt(f, a, b) {
@@ -616,8 +621,8 @@ export class Ambient {
     const pos = this.pos, size = this.size, col = this.col;
     const tmp = _v2;
     const c = new THREE.Color();
-    // Weather per face, changing every few minutes.
-    for (let f = 0; f < 6; f++) { this.faceTimer[f] -= dt; if (this.faceTimer[f] <= 0) this.rollFace(f); }
+    // Weather per face, from the sim (changes every few minutes, faces staggered).
+    this._readWeather();
     this._vibeT -= dt;
     if (this._vibeT <= 0) { this._vibeT = 1; this._readVibe(); }
     const vibe = this.faceVibe;

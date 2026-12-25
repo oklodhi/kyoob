@@ -1,0 +1,42 @@
+{
+ "steps": {
+  "minutes": [
+   3737293151366122,
+   7454050343683299,
+   5048792895582107,
+   7174265820642328,
+   7254270790083259,
+   3844830608847539,
+   2354312954280390,
+   8604228502658050,
+   1538588556311626,
+   2093041701988514
+  ],
+  "rng": [
+   1591503431,
+   -1816855842,
+   -1254761245,
+   3639
+  ],
+  "dealt": 4561.460791,
+  "shards": 1000000003943.6584,
+  "gems": 0,
+  "stats": "{\"taps\":0,\"blocks\":1271,\"dealt\":4561.460790991783,\"shardsLife\":4583.652180075645,\"worlds\":0,\"fullClears\":0,\"crewPlaced\":5,\"crewByType\":[2,2,1,0,0,0,0,0],\"crewLost\":0,\"guards\":0,\"chests\":0,\"chestByScenario\":{\"potion\":0,\"collectible\":0,\"guarded\":0},\"potions\":0,\"potionByKind\":{},\"deploys\":0,\"ambientSec\":0,\"playSec\":600,\"matBlocks\":{\"leaves\":43,\"grass\":552,\"dirt\":446,\"stone\":189,\"log\":6,\"coal ore\":5,\"sand\":29,\"clay\":1},\"caves\":0,\"structuresCleared\":0,\"villagers\":{\"m\":1,\"f\":1},\"crumbled\":59,\"flowMoves\":99}",
+  "units": 5,
+  "next1000": 6473208776473509
+ },
+ "catchUp": {
+  "rng": [
+   897033439,
+   1041390260,
+   1079650926,
+   30205
+  ],
+  "dealt": 143808.411454,
+  "shards": 1000000152664.6318,
+  "gems": 0,
+  "stats": "{\"taps\":0,\"blocks\":30760,\"dealt\":143812.41145384312,\"shardsLife\":153304.55637571812,\"worlds\":0,\"fullClears\":0,\"crewPlaced\":5,\"crewByType\":[2,2,1,0,0,0,0,0],\"crewLost\":0,\"guards\":0,\"chests\":0,\"chestByScenario\":{\"potion\":0,\"collectible\":0,\"guarded\":0},\"potions\":0,\"potionByKind\":{},\"deploys\":0,\"ambientSec\":0,\"playSec\":21600,\"matBlocks\":{\"stone\":8633,\"leaves\":245,\"grass\":4460,\"dirt\":15598,\"coal ore\":203,\"log\":54,\"sand\":362,\"clay\":363,\"cobble\":306,\"glass\":18,\"planks\":86,\"iron ore\":326,\"emerald\":104,\"deepslate\":2},\"caves\":5,\"structuresCleared\":6,\"villagers\":{\"m\":1,\"f\":1},\"crumbled\":1010,\"flowMoves\":10843,\"healsSeen\":2,\"fallMoves\":2}",
+  "units": 3,
+  "events": 3034030908005979
+ }
+}

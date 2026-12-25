@@ -1055,10 +1055,10 @@ export class Renderer {
   }
 
   setQuality(q) { if (q !== this.quality) { this.quality = q; this.shadowDirty = true; } }
-  // Weather on every face at once (rare events). 'restore' gives each face its own weather again.
+  // Weather on every face at once (rare events). 'restore' gives each face its own (sim) weather again.
   setWeather(kind) {
     if (!this.ambient) return;
-    if (kind === 'restore') for (let f = 0; f < 6; f++) this.ambient.rollFace(f);
+    if (kind === 'restore') this.ambient.clearWeatherOverride();
     else this.ambient.setFaceWeatherAll(kind);
     this.weather = kind;
   }

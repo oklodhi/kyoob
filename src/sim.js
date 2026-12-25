@@ -1,7 +1,7 @@
 // Kyoob: game rules. Pure and deterministic. No page, no clock, no storage.
 // The caller passes time (dt in seconds) and the real date (now, in ms) for records only.
 import { GAME, ECONOMY, TOOLS, CREW, CHESTS, POTIONS, RARE_EVENTS, RARITY, VARIANTS, VARIANT_WEIGHTS, REWARDS, BUFFS } from './content.js';
-import { MATERIALS, MAT, FAMILIES, BIOMES, COMPANIONS, CREW_QUIRKS, KEEPSAKES, ACH_TIERS, ACH_WORDS } from './data.js';
+import { MATERIALS, MAT, FAMILIES, BIOMES, COMPANIONS, CREW_QUIRKS, KEEPSAKES, ACH_TIERS, ACH_WORDS, WEATHER } from './data.js';
 import { makeRng, cyrb53 } from './rng.js';
 import { generateWorld, floodReach, isDiggable, coords, NEIGHBORS6, snapshotWorld, worldFromSnapshot, fromB64 } from './world.js';
 
@@ -121,6 +121,38 @@ function attachWorld(state, w) {
   w.groupCount = groupCounts(w.orig.type);             // tool block prices (derived, never saved)
   buildFrontier(w);
   buildVibe(w);
+  Object.defineProperty(state, 'weather', { value: Array(6).fill('clear'), writable: true, enumerable: false, configurable: true });
+  Object.defineProperty(state, '_wxPeriod', { value: Array(6).fill(NaN), writable: true, enumerable: false, configurable: true });
+  updateWeather(state);
+}
+
+// ---------- Weather (W1) ----------
+// Each face has its own weather, which changes every GAME.weatherSec of world time (level.time).
+// Faces are staggered by weatherSec / 6, so they change at different times. The kind is a pure
+// function of (seed, world, face, period) through WEATHER[family] weights, drawn from its own
+// rng stream (`seed:weather:world:face:period`): no other stream moves, nothing is saved, and the
+// 1 s steps and the coarse catch-up give the same timeline. No gameplay effect yet (W2/W3 build on it).
+// state.weather (6 kinds, never saved) is the current weather; the view reads it.
+export function weatherPeriod(face, time) { return Math.floor((time + face * GAME.weatherSec / 6) / GAME.weatherSec); }
+export function weatherKind(state, face, period) {
+  const list = WEATHER[state._w.family] || WEATHER[0];
+  const r = makeRng(`${state.seed}:weather:${state.world}:${face}:${period}`)();
+  return list[rngPickWeighted(list, r)][0];
+}
+function rngPickWeighted(list, r) {
+  const tot = list.reduce((a, [, x]) => a + x, 0);
+  let left = r * tot;
+  for (let i = 0; i < list.length; i++) { left -= list[i][1]; if (left < 0) return i; }
+  return list.length - 1;
+}
+export function weatherAt(state, face, time) { return weatherKind(state, face, weatherPeriod(face, time)); }
+// Refresh state.weather for level.time; draws a new kind only when a face's period changes.
+function updateWeather(state) {
+  const t = state.level.time;
+  for (let f = 0; f < 6; f++) {
+    const p = weatherPeriod(f, t);
+    if (p !== state._wxPeriod[f]) { state._wxPeriod[f] = p; state.weather[f] = weatherKind(state, f, p); }
+  }
 }
 
 // Face vibe: each face's top 3 ground layers and its structure blocks. As they break, the
@@ -1683,6 +1715,7 @@ export function step(state, dt, env = {}) {
   }
   seatStar(state); // X2: never floating or buried
   checkGate(state);
+  updateWeather(state); // W1: a pure function of level.time (no effect on the rules yet)
   L.rng = state._rng.state();
 }
 
@@ -1957,6 +1990,7 @@ export function deserialize(text) {
   if (data.v > SAVE_VERSION) return { ok: false, reason: 'newer' };
   const state = validate(data);
   if (!state) return { ok: false, reason: 'invalid' };
+  updateWeather(state); // W1: weather is derived from level.time (old saves have no weather fields)
   return { ok: true, state };
 }
 

@@ -61,6 +61,7 @@ if (settings.ambient === undefined) settings.ambient = '2';
 const renderer = new Renderer(canvas, { preserve: DEV });
 const ambientFx = new Ambient(renderer);
 ambientFx.vibeSource = () => S.faceVibe(state); // read once a second by the ambient layer
+ambientFx.weatherSource = () => state.weather;   // W1: the sim's weather per face, read each frame
 renderer.ambient = ambientFx;
 const life = new Life(renderer);
 const audio = new Audio();
