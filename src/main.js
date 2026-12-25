@@ -243,7 +243,9 @@ const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deploy
 function drain() {
   const evs = state.events.splice(0);
   if (evs.some((e) => SAVE_ON.has(e.kind))) requestSave();
-  if (evs.some((e) => e.kind === 'newWorld')) ui.beginArrival(); // Q12: the banner first and alone
+  // Q12: the banner first and alone; Q13: after time away (a summary in this drain, or a catch-up
+  // still running), Welcome back first, then the banner.
+  if (evs.some((e) => e.kind === 'newWorld')) ui.beginArrival(evs.some((e) => e.kind === 'away') || !!catching);
   let puffs = 0, softN = 0;
   const toolUps = new Map(); // Q10: tool tiers bought in this drain, per tool: one toast each (Q11 may buy several)
   for (const ev of evs) {
@@ -370,8 +372,8 @@ function drain() {
       case 'away':
         window.__lastAway = ev;
         if (ui.awaySummary) ui.awaySummary(ev);
-        else if (ev.short) ui.toast(`${ev.achievements} new achievement${ev.achievements > 1 ? 's' : ''} to claim`, 'See Discovery', badge('crown', '#f5c83a', 32), { important: true });
-        else ui.toast(`Welcome back · ${awayTime(ev.seconds)} away`, awayText(ev), badge('shard', '#b07aff', 32), { important: true });
+        else if (ev.short) ui.toast(`${ev.achievements} new achievement${ev.achievements > 1 ? 's' : ''} to claim`, 'See Discovery', badge('crown', '#f5c83a', 32), { important: true, lead: true });
+        else ui.toast(`Welcome back · ${awayTime(ev.seconds)} away`, awayText(ev), badge('shard', '#b07aff', 32), { important: true, lead: true }); // lead: first, also after a world's arrival banner (Q12)
         break;
       case 'saveFailed': if (ui.saveFailed) ui.saveFailed(ev); else ui.toast('Could not save', 'Storage on this device is full. Free some space to keep your progress.', badge('shield', '#e8463c', 32)); break;
       case 'saveBlocked': ui.toast('Saving paused', 'A newer Kyoob saved here. Close this and open Kyoob again.'); break;
@@ -562,7 +564,8 @@ function catchUp(sec) {
   const away = sec > 0 ? sec : (Date.now() - (state.meta.lastSeen || Date.now())) / 1000;
   if (away < 5) return;
   ui.chestArrow(null); // no arrow while catching up
-  catching = { total: Math.min(away, GAME.maxOfflineSec), done: 0, track: {}, blocks0: state.persist.stats.blocks, world0: state.world, t0: now() };
+  // Q13: achievement toasts still waiting to show are folded into the summary (counted there).
+  catching = { total: Math.min(away, GAME.maxOfflineSec), done: 0, track: {}, blocks0: state.persist.stats.blocks, world0: state.world, t0: now(), preAch: ui.takeWaitingAchievements() };
   if (!stepCatchUp(60)) catchUpTick();
 }
 // Slices of 25 ms on a timer, not only in frames: a slow or busy renderer must not stretch
@@ -575,21 +578,24 @@ function stepCatchUp(budgetMs) {
   do c.done += S.catchUp(state, c.total - c.done, { night: isNight(), now: Date.now() }, { maxSteps: 1, track: c.track });
   while (!c.track.finished && now() - t0 < budgetMs);
   if (!c.track.finished) {
-    if (!c.shown && now() - c.t0 > 400) { c.shown = true; ui.toast(`Catching up on ${awayTime(c.total)} away`, 'Your summary comes in a moment'); }
+    // Q13: a progress line, not a toast: the Welcome back summary is the first notice.
+    if (!c.shown && now() - c.t0 > 400) { c.shown = true; ui.catchNote(`Catching up on ${awayTime(c.total)} away · your summary comes in a moment`); }
     return false;
   }
   catching = null;
+  ui.catchNote(null);
   state.events = collapseAway(state.events.splice(0), c);
   if (state.persist.stats.blocks !== c.blocks0 || state.world !== c.world0) renderer.setWorld(state);
   state.meta.lastSeen = Date.now();
   drain();
+  ui.catchUpDone(); // Q13: an arrival that waited for a summary that did not come goes on
   return true;
 }
 // Time away gives one summary, not a toast per event: achievements, new blocks, chests and rare
 // scenes are counted into the 'away' event. World end and level up still speak for themselves.
 const AWAY_KEEP = new Set(['worldEnd', 'newWorld', 'levelUp', 'saveFailed', 'saveBlocked', 'tabYield']);
 function collapseAway(evs, c) {
-  const n = { achievements: 0, newBlocks: 0, chestsFound: 0, rare: 0, caves: 0 };
+  const n = { achievements: c.preAch || 0, newBlocks: 0, chestsFound: 0, rare: 0, caves: 0 };
   const keep = [];
   let away = null;
   for (const e of evs) {

@@ -7,6 +7,9 @@ import { COMPANIONS, MATERIALS, BIOMES, CREW_QUIRKS, KEEPSAKES, FAMILIES } from 
 import * as Art from './art.js';
 import { SHARD_SVG, GEM_SVG, BLOCK_SVG, GEAR_SVG } from './art.js';
 
+// A toast's key (as showToast makes it).
+const key0 = (title, sub, opts) => (opts && opts.key) || title + (sub || '');
+
 // Q7: one word for the player's pointer. A mouse or trackpad (a fine pointer and no coarse one)
 // clicks; touch taps. tapWord() is for text written here; say() changes the word in instruction
 // text from elsewhere (achievement lines, main.js notices). Names never change ("Tap Dancer" is a
@@ -173,7 +176,12 @@ export class UI {
   // A short note at the top. opts.important: never pushed out; waits while ambient mode is on.
   // Toasts that arrive together are spaced out; a burst of more than 3 ends in one "more" note.
   toast(title, sub = '', icon = '', opts = {}) {
-    if (this.arrival) { this.arrival.held.push([title, sub, icon, opts]); return; } // Q12: the new-world banner shows alone first
+    if (this.arrival) {
+      // Q13: after time away that crossed a world, Welcome back shows first, and alone; the banner
+      // waits for it to leave (worldBanner, dropToast).
+      if (opts && opts.lead && this.arrival.waitLead && !this.arrival.lead) { this.arrival.lead = key0(title, sub, opts); this.showToast(title, sub, icon, opts); return; }
+      this.arrival.held.push([title, sub, icon, opts]); return; // Q12: the new-world banner shows alone first
+    }
     if (document.body.classList.contains('ambient')) return this.showToast(title, sub, icon, opts); // kept or dropped there
     // A located notice (sticky: a rare scene, a chest, a cave) shows now: it never waits behind the
     // spacing of other toasts, which could hold it for many seconds (X2: a rare scene's Watch came
@@ -183,7 +191,7 @@ export class UI {
     this.burst = this.burst || [];
     if (this.burstTimer || now - (this.lastToastAt || 0) < TOAST_GAP_MS) {
       if (this.burst.length < 2 || (opts && opts.important)) this.burst.push([title, sub, icon, opts]);
-      else this.burstMore = (this.burstMore || 0) + 1;
+      else { this.burstMore = (this.burstMore || 0) + 1; if (opts && opts.arrive === 'ach') this.burstMoreAch = (this.burstMoreAch || 0) + 1; }
       if (!this.burstTimer) this.burstTimer = setTimeout(() => this.drainBurst(), TOAST_GAP_MS);
       return;
     }
@@ -194,7 +202,7 @@ export class UI {
     this.burstTimer = null;
     const next = this.burst.shift();
     if (next) { this.lastToastAt = performance.now(); this.showToast(...next); }
-    else if (this.burstMore) { const n = this.burstMore; this.burstMore = 0; this.lastToastAt = performance.now(); this.showToast(n > 9 ? 'And more' : `And ${n} more`, 'See Discovery'); }
+    else if (this.burstMore) { const n = this.burstMore; this.burstMore = 0; this.burstMoreAch = 0; this.lastToastAt = performance.now(); this.showToast(n > 9 ? 'And more' : `And ${n} more`, 'See Discovery'); }
     if (this.burst.length || this.burstMore) this.burstTimer = setTimeout(() => this.drainBurst(), TOAST_GAP_MS);
   }
   showToast(title, sub = '', icon = '', opts = {}) {
@@ -415,7 +423,7 @@ export class UI {
   dropToast(t) {
     if (t.classList.contains('out')) return;
     t.classList.add('out');
-    setTimeout(() => { t.remove(); this.fitToasts(); this.flushToasts(); }, 320);
+    setTimeout(() => { t.remove(); if (this.arrival && this.arrival.lead && t.dataset.key === this.arrival.lead) this.leadDone(); this.fitToasts(); this.flushToasts(); }, 320);
   }
   // Show waiting important toasts, one at a time.
   flushToasts() {
@@ -477,15 +485,43 @@ export class UI {
     }
   }
 
+  // Q13: achievement toasts not shown yet (spaced out, queued, held for a banner) leave; the
+  // Welcome back summary counts them. Returns how many.
+  takeWaitingAchievements() {
+    const isAch = (o) => !!(o && o.arrive === 'ach');
+    let n = 0;
+    if (this.burst) { const k = this.burst.length; this.burst = this.burst.filter((b) => !isAch(b[3])); n += k - this.burst.length; }
+    if (this.burstMoreAch) { n += this.burstMoreAch; this.burstMore = Math.max(0, (this.burstMore || 0) - this.burstMoreAch); this.burstMoreAch = 0; } // counted in an "And N more" note
+    if (this.toastQ) { const k = this.toastQ.length; this.toastQ = this.toastQ.filter((q) => !isAch(q.opts)); n += k - this.toastQ.length; }
+    if (this.arrival) { const k = this.arrival.held.length; this.arrival.held = this.arrival.held.filter((h) => !isAch(h[3])); n += k - this.arrival.held.length; }
+    return n;
+  }
+  // Q13: the catch-up progress line, in the toast column but not a toast (null removes it).
+  catchNote(text) {
+    let el = this.$('toasts').querySelector('.catchnote');
+    if (!text) { if (el) el.remove(); return; }
+    if (!el) { el = document.createElement('div'); el.className = 'catchnote glass'; el.setAttribute('role', 'status'); this.$('toasts').prepend(el); }
+    el.textContent = text;
+  }
   // Q12: arriving on a new world. The banner shows alone for BANNER_MS; notices that come meanwhile
   // wait. Then one card sums them up ("Arrived: 3 achievements, 1 chest · Level 4"); located
   // notices (chests: one Q4 card) and anything else follow in order. Nothing is dropped but the
   // achievement and level toasts the card names (the achievements wait in Discovery).
-  beginArrival() {
-    if (this.arrival) return;
-    this.arrival = { held: [] };
+  // waitLead: a Welcome back summary comes in this drain or when the catch-up ends: it goes first.
+  beginArrival(waitLead = false) {
+    if (this.arrival) { if (waitLead) this.arrival.waitLead = true; return; }
+    this.arrival = { held: [], waitLead };
     clearTimeout(this.arrivalTimer);
     this.arrivalTimer = setTimeout(() => this.endArrival(), BANNER_MS); // worldBanner restarts it when the banner shows
+  }
+  catchUpDone() { if (this.arrival && this.arrival.waitLead && !this.arrival.lead) this.leadDone(); }
+  // Q13: Welcome back left (or none came): now the banner, then the arrival card (Q12).
+  leadDone() {
+    const a = this.arrival;
+    if (!a || !a.waitLead || a.leadDone) return;
+    a.leadDone = true;
+    if (a.banner) this.worldBanner(...a.banner);
+    else { clearTimeout(this.arrivalTimer); this.arrivalTimer = setTimeout(() => this.endArrival(), BANNER_MS); }
   }
   endArrival() {
     const a = this.arrival;
@@ -497,22 +533,26 @@ export class UI {
     const parts = [ach && `${ach} achievement${ach > 1 ? 's' : ''}`, chests && `${chests} chest${chests > 1 ? 's' : ''}`].filter(Boolean);
     const level = levels.length ? Math.max(...levels) : 0;
     const summed = parts.length > 0;
+    for (const h of a.held) if (h[3] && h[3].lead) this.toast(...h); // Q13: Welcome back comes first
     if (summed) this.toast(`Arrived: ${parts.join(', ')}${level ? ` · Level ${level}` : ''}`, ach ? 'See Discovery' : '', badge('globe', '#4a8ef0', 32), { important: true });
     for (const h of a.held) {
       const k = h[3] && h[3].arrive;
-      if (summed && (k === 'ach' || k === 'level')) continue;
+      if ((h[3] && h[3].lead) || (summed && (k === 'ach' || k === 'level'))) continue;
       this.toast(...h);
     }
   }
   worldBanner(n, name = '') {
+    // Q13: Welcome back is up (or still to come from the catch-up): the banner comes after it.
+    if (this.arrival && this.arrival.waitLead && !this.arrival.leadDone) { this.arrival.banner = [n, name]; clearTimeout(this.arrivalTimer); return; }
     const b = this.$('banner');
     b.innerHTML = `<b>World ${n}</b>${name ? `<span>${esc(name)}</span>` : ''}`;
     b.hidden = false; b.classList.remove('show'); void b.offsetWidth; b.classList.add('show');
     // Q12: the notices wait as long as the banner shows, counted from now: building the new planet
     // (before this, in the same drain) can take a while on a slow device.
-    if (this.arrival) { clearTimeout(this.arrivalTimer); this.arrivalTimer = setTimeout(() => this.endArrival(), BANNER_MS); }
     clearTimeout(this.bannerTimer);
     this.bannerTimer = setTimeout(() => { b.hidden = true; }, BANNER_MS);
+    // (set after the banner's own timer, so at the same moment the banner goes first)
+    if (this.arrival) { clearTimeout(this.arrivalTimer); this.arrivalTimer = setTimeout(() => this.endArrival(), BANNER_MS); }
   }
   hideHint() { this.$('hint').hidden = true; if (this.state) this.state.persist.hintShown = 1; }
 

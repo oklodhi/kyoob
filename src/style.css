@@ -56,6 +56,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* Q4: located notices hide while a sheet or the world-end prompt is open (they come back after);
    a plain toast with no room above the open layer waits tucked (ui.js fitToasts). */
 body.sheet-open #toasts .toast.sticky, body.modal-open #toasts .toast.sticky, #toasts .toast.tuck { display: none; }
+#toasts .catchnote { padding: 6px 14px; border-radius: 14px; font-size: 13px; font-weight: 600; color: var(--text-2); max-width: 100%; } /* Q13: catch-up progress, not a notice */
 .toast.sticky { padding-right: 6px; box-shadow: 0 0 0 1.5px rgba(255, 210, 58, 0.55); }
 .toastX { flex: none; width: 28px; height: 28px; margin-left: 2px; border: 0; border-radius: 50%; background: rgba(0, 0, 0, 0.18); color: inherit; font: 700 17px/1 system-ui, sans-serif; cursor: pointer; pointer-events: auto; }
 .toast.out .toastX { pointer-events: none; }

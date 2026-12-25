@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.55](docs/releases/v0.6.55.md) | 2026-12-25 | When you come back, the Welcome back summary now shows first, and it includes the achievements you earned while away. |
 | [v0.6.54](docs/releases/v0.6.54.md) | 2026-12-25 | Arriving on a new world is calmer: the world banner shows alone, then one card sums up what you earned. |
 | [v0.6.53](docs/releases/v0.6.53.md) | 2026-12-25 | Tools now has an Upgrade max button that buys every tier you can afford in one tap, at the same prices. |
 | [v0.6.52](docs/releases/v0.6.52.md) | 2026-12-25 | Upgrading a tool now shows what you got, for example Stoan Pick · ×1 → ×1.4. |
