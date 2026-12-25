@@ -75,7 +75,7 @@ try {
     assert.equal(after.claims, 0, '0 Claim buttons');
     assert.equal(after.claimAll, false, 'Claim all hidden when nothing is unclaimed');
     // gems += the sum of the 45 rewards plus the gem/level tiers those gems earned (claimed in the same tap).
-    const m = /^\+💎(\d+) · (\d+) claimed · Level (\d+)$/.exec(after.toasts[0] || '');
+    const m = /^\+💎(\d+) · (\d+) claimed · Level (\d+)(: .+)?$/.exec(after.toasts[0] || '');
     assert.ok(m, `summary toast: ${after.toasts}`);
     out.chain = { gems: +m[1], k: +m[2] };
     assert.equal(after.gems - before.gems, +m[1], 'gems += the toast sum');
@@ -126,7 +126,13 @@ try {
       await new Promise((ok) => setTimeout(ok, 1200));
       const still = document.activeElement === h && h.isConnected;
       K.S.ACHIEVEMENTS.filter((a) => !P.ach[a.id] && a.id !== 'complete').slice(0, 2).forEach((a) => { P.ach[a.id] = Date.now(); });
-      await new Promise((ok) => setTimeout(ok, 1200));
+      // The sheet redraws on a frame (at most every 500 ms). On the software GPU one frame can take
+      // over a second, so a fixed 1.2 s wait sometimes ended before the redraw (flaky: the button
+      // came 1.4-1.8 s later). Wait for the redraw itself, then for one more, then check focus.
+      const t0 = performance.now();
+      while (document.querySelector('.claimall').hidden && performance.now() - t0 < 8000) await new Promise((ok) => setTimeout(ok, 20));
+      const d0 = K.ui.lastSheetDraw;
+      while (K.ui.lastSheetDraw === d0 && performance.now() - t0 < 10000) await new Promise((ok) => setTimeout(ok, 20));
       return { still, back: !document.querySelector('.claimall').hidden, same: document.activeElement === h && h.isConnected };
     });
     assert.deepEqual(out.kb2, { still: true, back: true, same: true }, 'heading keeps focus through redraws and Claim all returning');

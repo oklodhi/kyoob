@@ -96,7 +96,7 @@ const ui = new UI(document.body, {
     const ups = state.events.splice(from).filter((e) => { if (folded(e)) return e.kind === 'levelUp'; state.events.push(e); return false; });
     if (r.ok) {
       audio.ui(ups.length ? 'achievement' : 'claim'); haptic(14); requestSave();
-      ui.toast(`+💎${r.gems} · ${r.k} claimed${ups.length ? ` · Level ${ups[ups.length - 1].level}` : ''}`, '', '', { important: true });
+      ui.toast(`+💎${r.gems} · ${r.k} claimed${ups.length ? ui.levelShort(ups[0].from ?? ups[0].level - 1, ups[ups.length - 1].level) : ''}`, '', '', { important: true });
     }
     drain(); return r;
   },
@@ -343,7 +343,7 @@ function drain() {
       case 'pairLeaves': ui.toast('The couple moved out', 'Their home is gone'); break;
       case 'worldEnd': audio.ui('reward'); ui.toast('End of Time reached', 'Next world is ready', badge('globe', '#8a7aff', 32), { important: true }); setTimeout(() => ui.showWorldEnd(), 900); break;
       case 'newWorld': startWorld(); if (!ui.worldBanner) ui.toast(`World ${ev.world}`, FAMILIES[state._w.family].name, badge('globe', '#4a8ef0', 32)); break; // A's banner names the world
-      case 'levelUp': audio.ui('achievement'); ui.toast(`Level ${ev.level}`, 'Your collection grows', badge('crown', '#f5c83a', 32), { important: true, arrive: 'level', level: ev.level }); break;
+      case 'levelUp': audio.ui('achievement'); ui.toast(`Level ${ev.level}`, ui.levelSub(ev.from, ev.level), badge('crown', '#f5c83a', 32), { important: true, arrive: 'level', level: ev.level, from: ev.from ?? ev.level - 1 }); break;
       case 'achievement': {
         const a = S.ACHIEVEMENTS.find((x) => x.id === ev.id);
         audio.ui('achievement');

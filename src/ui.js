@@ -533,11 +533,12 @@ export class UI {
     const ach = a.held.filter((h) => h[3] && h[3].arrive === 'ach').length;
     const chests = a.held.filter((h) => h[3] && h[3].arrive === 'chest').length;
     const levels = a.held.filter((h) => h[3] && h[3].arrive === 'level').map((h) => h[3].level);
+    const froms = a.held.filter((h) => h[3] && h[3].arrive === 'level').map((h) => h[3].from ?? h[3].level - 1);
     const parts = [ach && `${ach} achievement${ach > 1 ? 's' : ''}`, chests && `${chests} chest${chests > 1 ? 's' : ''}`].filter(Boolean);
     const level = levels.length ? Math.max(...levels) : 0;
     const summed = parts.length > 0;
     for (const h of a.held) if (h[3] && h[3].lead) this.toast(...h); // Q13: Welcome back comes first
-    if (summed) this.toast(`Arrived: ${parts.join(', ')}${level ? ` · Level ${level}` : ''}`, ach ? 'See Discovery' : '', badge('globe', '#4a8ef0', 32), { important: true });
+    if (summed) this.toast(`Arrived: ${parts.join(', ')}${level ? this.levelShort(Math.min(...froms), level) : ''}`, ach ? 'See Discovery' : '', badge('globe', '#4a8ef0', 32), { important: true });
     for (const h of a.held) {
       const k = h[3] && h[3].arrive;
       if ((h[3] && h[3].lead) || (summed && (k === 'ach' || k === 'level'))) continue;
@@ -556,6 +557,18 @@ export class UI {
     this.bannerTimer = setTimeout(() => { b.hidden = true; }, BANNER_MS);
     // (set after the banner's own timer, so at the same moment the banner goes first)
     if (this.arrival) { clearTimeout(this.arrivalTimer); this.arrivalTimer = setTimeout(() => this.endArrival(), BANNER_MS); }
+  }
+  // Q19: what a level-up gives, in words (sim.levelRewards: the level achievements; a level gives
+  // no other reward). levelSub: the toast line. levelShort: " · Level N" plus what it opened, for
+  // the one-line summaries (Claim all, the arrival card).
+  levelSub(from, to) {
+    const r = S.levelRewards(from ?? to - 1, to);
+    if (r.got.length) return `Opens ${r.got.map((g) => `${g.name} · 💎${g.gems}`).join(', ')} in Discovery`;
+    return r.next ? `Next: ${r.next.name} at level ${r.next.at} · 💎${r.next.gems}` : 'Every level achievement opened';
+  }
+  levelShort(from, to) {
+    const r = S.levelRewards(from ?? to - 1, to);
+    return ` · Level ${to}${r.got.length ? `: ${r.got.map((g) => g.name).join(', ')}` : ''}`;
   }
   hideHint() { this.$('hint').hidden = true; if (this.state) this.state.persist.hintShown = 1; }
 

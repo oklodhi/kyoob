@@ -91,7 +91,7 @@ try {
     assert.ok(bOn > wb && L[bOn].t >= L[wb].t + 3000, `then the banner, after Welcome back left: ${JSON.stringify(L)}`);
     assert.ok(bOff > bOn && card > bOff - 1 && L[card].t >= L[bOn].t + 1700, `then the arrival card, after the banner: ${JSON.stringify(L)}`);
     assert.equal(L.filter((x) => x.what === 'toast').slice(0, 2).map((x) => x.title.split(':')[0].split(' ·')[0]).join(' | '), 'Welcome back | Arrived', 'nothing else in between');
-    assert.match(L[card].title, new RegExp(`^Arrived: ${out.cross.ach} achievements?, 2 chests · Level \\d+$`), `the card keeps the level-up and counts: ${L[card].title}`);
+    assert.match(L[card].title, new RegExp(`^Arrived: ${out.cross.ach} achievements?, 2 chests · Level \\d+(: .+)?$`), `the card keeps the level-up and counts: ${L[card].title}`);
     assert.ok(L.some((x) => x.what === 'toast' && /^2 chests waiting|^A chest!/.test(x.title)), 'the chests keep their located notice');
     assert.deepEqual(errors, []);
     await ctx.close();

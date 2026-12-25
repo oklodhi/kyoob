@@ -1815,7 +1815,7 @@ export function addGems(state, n) {
   P.gems += n;
   P.lifetimeGems += n;
   const after = playerLevel(P.lifetimeGems);
-  if (after > before) state.events.push({ kind: 'levelUp', level: after });
+  if (after > before) state.events.push({ kind: 'levelUp', level: after, from: before });
 }
 
 // ---------- Step ----------
@@ -1973,6 +1973,16 @@ function stepCrewCoarse(state, dt) {
 // the knock on their home and the dragon tap.
 const SECRET_IDS = new Set(['kuchu', 'puchu', 'kuchupuchu', 'knock-home', 'dragonpet-0']);
 export const ACHIEVEMENTS = buildAchievements();
+
+// Q19: what reaching a level gives, from the real data: the level achievements (ACH_TIERS.level)
+// whose level lies in (from, to], and the next one after `to` (null past the last tier).
+// A level gives nothing else (no bonus): the toast names these and nothing more.
+export function levelRewards(from, to) {
+  const tiers = ACH_TIERS.level.map((at, k) => ({ at, ach: ACHIEVEMENTS.find((a) => a.id === `level-${k}`) })).filter((t) => t.ach);
+  const pick = (t) => ({ id: t.ach.id, name: t.ach.name, gems: t.ach.gems, at: t.at });
+  const next = tiers.find((t) => t.at > to);
+  return { got: tiers.filter((t) => t.at > from && t.at <= to).map(pick), next: next ? pick(next) : null };
+}
 
 function buildAchievements() {
   const list = [];

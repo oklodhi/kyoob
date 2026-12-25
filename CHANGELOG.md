@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.61](docs/releases/v0.6.61.md) | 2026-12-25 | The level-up notice now names the achievements that the new level completes. |
 | [v0.6.60](docs/releases/v0.6.60.md) | 2026-12-25 | Crew rows now say how many more shards you need, and their text fits on a phone. |
 | [v0.6.59](docs/releases/v0.6.59.md) | 2026-12-25 | Companion cards now use clear words: Found, then Unlock 💎N, then Place. |
 | [v0.6.58](docs/releases/v0.6.58.md) | 2026-12-25 | The new-world banner now uses normal capitals, for example World 2 · Wildwoods. |
