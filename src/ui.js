@@ -30,6 +30,8 @@ const badge = cached(Art.badge, 'b'), achievementIcon = cached(Art.achievementIc
 const companionIcon = cached(Art.companionIcon, 'p'), blockIcon = cached(Art.blockIcon, 'k');
 
 export const full = (n) => Math.floor(n).toLocaleString('en-US');
+// Q20: the version from package.json, put in by build.js (empty when run without the build).
+const VERSION = typeof __VERSION__ !== 'undefined' ? __VERSION__ : '';
 export const fmt = (n) => {
   n = Math.floor(n);
   if (n < 1000) return String(n);
@@ -884,7 +886,7 @@ export class UI {
       + row('Export', '<button class="btn soft" data-act="export">Copy</button>', 'Copies your save as text')
       + row('Import', '<button class="btn soft" data-act="import">Paste</button>', 'Loads a save from text')
       + row('New run', '<button class="btn soft" data-act="newrun">Start</button>', 'Starts again from world 1')
-      + `<div class="empty" style="font-size:12px">Kyoob 1.1 · offline · no tracking</div>`;
+      + `<div class="empty" id="version" style="font-size:12px">Kyoob ${VERSION} · offline · no tracking</div>`;
   }
 
   statsHTML(s) {

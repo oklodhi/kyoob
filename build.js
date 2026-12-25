@@ -24,12 +24,15 @@ const shell = fs.readFileSync('src/shell.html', 'utf8');
 const hashDir = (h, dir) => { for (const f of fs.readdirSync(dir).sort()) { const p = path.join(dir, f); if (fs.statSync(p).isDirectory()) hashDir(h, p); else h.update(p).update(fs.readFileSync(p)); } };
 const buildHash = crypto.createHash('sha256');
 hashDir(buildHash, 'src'); if (fs.existsSync('assets')) hashDir(buildHash, 'assets'); buildHash.update(fs.readFileSync('build.js'));
+buildHash.update(fs.readFileSync('package.json')); // a version bump is a new release
 const BUILD = buildHash.digest('hex').slice(0, 12);
+// Q20: one version number. package.json is the source; the Settings label shows it (__VERSION__).
+const VERSION = JSON.parse(fs.readFileSync('package.json', 'utf8')).version;
 
 async function bundle(entry, dev) {
   const r = await esbuild.build({
     entryPoints: [entry], bundle: true, format: 'iife', minify: !dev, write: false, target: ['es2020', 'safari16'],
-    define: { __DEV__: dev ? 'true' : 'false', __BUILD__: JSON.stringify(BUILD) }, legalComments: 'none', sourcemap: dev ? 'inline' : false,
+    define: { __DEV__: dev ? 'true' : 'false', __BUILD__: JSON.stringify(BUILD), __VERSION__: JSON.stringify(VERSION) }, legalComments: 'none', sourcemap: dev ? 'inline' : false,
   });
   return r.outputFiles[0].text;
 }
