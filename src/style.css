@@ -315,6 +315,8 @@ body.ambient #reward { opacity: 0; pointer-events: none; }
 /* Day sky: the HUD glass is a bit denser and the digits darker, so they read on a bright sky. */
 body:not(.night) #top .chip, body:not(.night) #top .round, body:not(.night) #dock { background: rgba(255, 255, 255, 0.72); border-color: rgba(30, 30, 60, 0.16); }
 body:not(.night) .chip > span { color: #14122a; }
+/* S1: the planet skies tint the dock glass by day; the dock % keeps >= 4.5:1 on any of them. */
+body:not(.night) #dock .dprog span { color: rgba(29, 27, 43, 0.76); }
 .chip > span { font-weight: 750; text-shadow: 0 1px 0 rgba(255, 255, 255, 0.35); }
 .night .chip > span { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.35); }
 #dock button.locked { opacity: 0.6; }

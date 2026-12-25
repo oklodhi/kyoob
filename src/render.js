@@ -9,6 +9,7 @@ import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { MATERIALS, MAT_COLORS, MAT_GLOW, SKIES } from './data.js';
+import { skyFor, liquidShare } from './sky.js';
 import { CEIL_H } from './ambient.js';
 import { GAME } from './content.js';
 import { isDiggable } from './world.js';
@@ -122,20 +123,29 @@ export class Renderer {
     const geo = new THREE.SphereGeometry(500, 32, 16);
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false,
-      uniforms: { top: { value: new THREE.Color() }, bottom: { value: new THREE.Color() }, uRes: { value: new THREE.Vector2(1, 1) }, uNight: { value: 0 }, uTint: { value: 0 }, uTime: this.uniforms.uTime },
+      uniforms: { top: { value: new THREE.Color() }, bottom: { value: new THREE.Color() }, uRes: { value: new THREE.Vector2(1, 1) }, uNight: { value: 0 }, uTint: { value: 0 }, uNeb: { value: new THREE.Color('#8a72e6') }, uTime: { value: 0 } },
       vertexShader: 'void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       // Layers: gradient, a warm band near the bottom, soft haze bands, and the sun or moon
       // where the key light comes from (top left), so light and sky agree.
       // uTint (0..1, X2 Lantern Night): the sky warms: darker, like a night sky, with an amber glow
       // rising from the horizon.
-      fragmentShader: `uniform vec3 top; uniform vec3 bottom; uniform vec2 uRes; uniform float uNight; uniform float uTint; uniform float uTime;
+      // S1: top, bottom and uNeb come from the planet's own blocks (sky.js). The nebula is a soft,
+      // still band in screen space (aspect-corrected, so a phone and a 4K screen show the same shape),
+      // faded out under the top HUD; the haze bands take its color. Deep space above is the planet's
+      // hue too (top at full saturation, kept dark: brightest channel 0.045 by day, 0.016 by night).
+      // uTime is the sky's own clock: it stops with reduce motion (frame()).
+      fragmentShader: `uniform vec3 top; uniform vec3 bottom; uniform vec2 uRes; uniform float uNight; uniform float uTint; uniform float uTime; uniform vec3 uNeb;
         void main(){ vec2 q = gl_FragCoord.xy / uRes;
           // Deep space above, the biome's sky in the middle, a soft glow at the horizon.
-          vec3 space = mix(vec3(0.006, 0.012, 0.045), vec3(0.002, 0.002, 0.015), uNight);
+          vec3 space = top / max(max(top.r, top.g), max(top.b, 1e-5)) * mix(0.045, 0.016, uNight);
           vec3 c = mix(bottom, top, smoothstep(0.0, 0.45, q.y));
           c = mix(c, space, smoothstep(0.3, 0.95, q.y) * 0.94);
           float band = sin(q.y * 7.0 + sin(q.x * 2.5 + uTime * 0.015) * 0.8) * 0.5 + 0.5;
-          c += mix(vec3(0.55, 0.45, 0.9), vec3(0.4, 0.3, 0.8), uNight) * band * 0.035 * smoothstep(0.2, 0.8, q.y);
+          c += uNeb * band * 0.035 * smoothstep(0.2, 0.8, q.y);
+          vec2 p = (gl_FragCoord.xy - 0.5 * uRes) / uRes.y;
+          float d = p.y - 0.16 - p.x * 0.35;
+          float neb = exp(-d * d * 22.0) * (0.55 + 0.45 * sin(p.x * 7.0 + p.y * 11.0) * sin(p.x * 3.0 - p.y * 5.0));
+          c += uNeb * neb * (1.0 - smoothstep(0.82, 0.97, q.y)) * mix(0.05, 0.13, uNight);
           vec3 warm = c * mix(0.35, 0.8, uNight) + vec3(1.0, 0.52, 0.18) * (0.3 * (1.0 - smoothstep(0.0, 0.7, q.y)) + 0.035);
           c = mix(c, warm, uTint);
           gl_FragColor = vec4(c, 1.0); }`,
@@ -333,7 +343,12 @@ export class Renderer {
     this.meteorBurst = 0;
   }
 
-  _stepSkyExtras(dt) {
+  _stepSkyExtras(dt, still) {
+    this.dustPts.visible = this.quality !== 'low';
+    if (!still) this._stepDust(dt);
+    this._stepMeteor(dt, still);
+  }
+  _stepDust(dt) {
     const dp = this.dustPts.geometry.getAttribute('position');
     this.dust.forEach((p, i) => {
       p.d.applyAxisAngle(_axisY, dt * 0.01 * (0.5 + p.s));
@@ -342,10 +357,10 @@ export class Renderer {
     });
     dp.needsUpdate = true;
     this.dustPts.material.opacity = 0.45 + 0.25 * Math.sin(this.time * 0.7);
-    this.dustPts.visible = this.quality !== 'low';
+  }
+  _stepMeteor(dt, still) {
     this.meteorT -= dt;
     const m = this.meteor, M = m.userData;
-    const still = typeof document !== 'undefined' && document.body.classList.contains('reduce-motion');
     if (still) { this.meteorBurst = 0; M.t = undefined; }
     // A shower (X2): a streak every 0.8 s, each 0.7 s long and faster. Else one now and then at night.
     const burst = this.meteorBurst > 0;
@@ -395,16 +410,21 @@ export class Renderer {
     this.rebuild(Infinity);
     this.clearWork(); // marks belong to the old world
     const fam = w.family;
+    // S1: the sky from the planet's own blocks; SKIES stays as the fallback (no biome id).
+    this.skyCols = w.biomeId != null ? skyFor(w.biomeId, liquidShare(w)) : null;
     this.palette = SKIES[fam];
     this.applySky();
     this.shadowDirty = true;
   }
 
   applySky() {
-    const p = this.palette || SKIES[0];
+    const p = this.palette || SKIES[0], S = this.skyCols;
     const n = this.night;
-    this.skyMat.uniforms.top.value.set(n ? p[2] : p[0]);
-    this.skyMat.uniforms.bottom.value.set(n ? p[3] : p[1]);
+    const g = S ? (n ? S.night : S.day) : (n ? [p[2], p[3]] : [p[0], p[1]]);
+    this.skyMat.uniforms.top.value.set(g[0]);
+    this.skyMat.uniforms.bottom.value.set(g[1]);
+    this.skyMat.uniforms.uNeb.value.set(S ? S.nebula : '#8a72e6');
+    this.stars.material.color.set(S ? S.stars : 0xffffff);
     this.stars.visible = true;
     this._starsBase = n ? 0.9 : 0.35; // faint stars by day: the planet floats in space
     this.stars.material.opacity = this._starsBase + (0.9 - this._starsBase) * this.skyMat.uniforms.uTint.value;
@@ -417,9 +437,9 @@ export class Renderer {
     this.uniforms.uGlow.value = n ? 1.4 : 0.35;
     this.uniforms.uNight.value = n ? 1 : 0;
     this.skyMat.uniforms.uNight.value = n ? 1 : 0;
-    const halo = this.palette ? (n ? this.palette[3] : this.palette[0]) : '#9ad0ff';
-    this.halo.material.uniforms.uColor.value.set(halo).lerp(new THREE.Color(n ? '#b8a8ff' : '#cfe6ff'), 0.5);
-    this.shadowDirty = true;
+    const halo = S ? g[n ? 1 : 0] : this.palette ? (n ? this.palette[3] : this.palette[0]) : '#9ad0ff';
+    // The halo: the sky's color, half way to the planet's light (its star tint).
+    this.halo.material.uniforms.uColor.value.set(halo).lerp(_haloC.set(S ? S.stars : n ? '#b8a8ff' : '#cfe6ff'), 0.5);
     this.shadowDirty = true;
   }
 
@@ -1049,8 +1069,11 @@ export class Renderer {
     this.rebuild(this.quality === 'low' ? 2 : 6);
     if (this.ambient) this.ambient.update(dt, this.night);
     this._stepPops(dt);
-    this._stepSkyExtras(dt);
-    this.stars.rotation.y += dt * 0.004;
+    // Reduce motion: the sky holds still (its clock, the stars, the dust; no meteors).
+    const still = typeof document !== 'undefined' && document.body.classList.contains('reduce-motion');
+    if (!still) this.skyMat.uniforms.uTime.value = this.time;
+    this._stepSkyExtras(dt, still);
+    if (!still) this.stars.rotation.y += dt * 0.004;
     this.planet.updateMatrixWorld();
     this._stepCamera(dt);
     // Shadows: whenever something changed, else 20 (high) or 10 (mid) times a second for drifting
@@ -1075,4 +1098,5 @@ export class Renderer {
   }
 }
 const _axisY = new THREE.Vector3(0, 1, 0);
+const _haloC = new THREE.Color();
 const _tmpV = new THREE.Vector3();

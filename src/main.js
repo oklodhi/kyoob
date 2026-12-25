@@ -177,8 +177,8 @@ function updateSky(force) {
     renderer.setNight(n);
     life.night = n;
   }
-  // Dark skies (night, or the Nethr, Ashlands, End and Void worlds) use the dark UI.
-  document.body.classList.toggle('night', n || state._w.family >= 5);
+  // Dark skies (night, or a planet whose seas glow: Nethr, Ashlands, End, Void; sky.js) use the dark UI.
+  document.body.classList.toggle('night', n || !!(renderer.skyCols ? renderer.skyCols.dark : state._w.family >= 5));
 }
 
 // L4: a soft block broke. Points only (the ambient fx ring, capped); none with reduce motion, like
