@@ -13,7 +13,10 @@ export function modelIcon(key, variant = null) { try { return modelIconFn ? mode
 
 // 7x7 pixel glyphs. '#' = main color, '+' = light, '.' = empty.
 const G = {
-  pick: ['.####..', '#..+#..', '...#...', '..#....', '.#.....', '#......', '.......'],
+  // Q8: a pick like the emoji: a curved head (white) over the top right, its two points turned
+  // in, and a light handle down to the bottom left. The old one, a hook on a slanted stem with
+  // one point, read as "?" or "7".
+  pick: ['..###..', '.#..##.', '....+##', '...+..#', '..+...#', '.+...#.', '+......'],
   block: ['.......', '.#####.', '.#+++#.', '.#+#+#.', '.#+++#.', '.#####.', '.......'],
   tap: ['..#....', '..#....', '..###..', '.######', '.######', '..####.', '..###..'],
   shard: ['...#...', '..#+#..', '.#++##.', '.#+###.', '.#+###.', '..###..', '...#...'],
@@ -118,6 +121,11 @@ export function badge(glyph, color = '#7fa8ff', size = 48, opts = {}) {
 
 // A block as an isometric voxel with its own colors and a pixel pattern.
 export function blockIcon(name, size = 48, locked = false) {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="${size}" height="${size}">${blockCube(name, locked, `k${++uid}`)}
+    ${locked ? '<text x="24" y="33" text-anchor="middle" font-size="14" font-weight="800" fill="#fff" font-family="system-ui">?</text>' : ''}</svg>`;
+}
+// The block voxel itself (48 x 48 units), shared by blockIcon and the block achievements (Q8).
+function blockCube(name, locked, id) {
   const [a, b] = MAT_COLORS[name] || ['#999999', '#777777'];
   const base = locked ? '#9aa0b0' : a, acc = locked ? '#8a90a0' : b;
   let dots = '';
@@ -127,17 +135,14 @@ export function blockIcon(name, size = 48, locked = false) {
     const u = rnd(), v = rnd();
     dots += `<path d="M${24 + (u - v) * 13} ${12 + (u + v) * 6.5} l2.2 1.1 l-2.2 1.1 l-2.2 -1.1z" fill="${acc}" opacity="0.9"/>`;
   }
-  const id = `k${++uid}`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="${size}" height="${size}">
-    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
+  return `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.35"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient></defs>
     <path d="M24 5 L42 14 L24 23 L6 14 Z" fill="${shade(base, 1.15)}"/>
     ${dots}
     <path d="M6 14 L24 23 L24 44 L6 35 Z" fill="${shade(base, 0.85)}"/>
     <path d="M42 14 L24 23 L24 44 L42 35 Z" fill="${shade(base, 0.68)}"/>
     <path d="M10 22 l4 2 v4 l-4 -2z M17 30 l3 1.5 v3 l-3 -1.5z M32 25 l3 -1.5 v3 l-3 1.5z M36 31 l3 -1.5 v3 l-3 1.5z" fill="${shade(acc, 0.8)}" opacity="0.8"/>
     <path d="M24 5 L42 14 L24 23 L6 14 Z" fill="url(#${id})"/>
-    <path d="M24 5 L42 14 L42 35 L24 44 L6 35 L6 14 Z" fill="none" stroke="${shade(base, 0.45)}" stroke-width="1" stroke-linejoin="round" opacity="0.5"/>
-    ${locked ? '<text x="24" y="33" text-anchor="middle" font-size="14" font-weight="800" fill="#fff" font-family="system-ui">?</text>' : ''}</svg>`;
+    <path d="M24 5 L42 14 L42 35 L24 44 L6 35 L6 14 Z" fill="none" stroke="${shade(base, 0.45)}" stroke-width="1" stroke-linejoin="round" opacity="0.5"/>`;
 }
 
 // Achievement icon from its id prefix.
@@ -168,6 +173,14 @@ export function achievementIcon(id, size = 40, locked = false) {
   if (id.endsWith('-shadow')) color = '#6a5a8a';
   if (key === 'sp') { const sp = Number(id.split('-')[1]); const cc = COMPANION_COLORS[COMPANIONS[sp]?.name]; if (cc && !id.endsWith('-gold') && !id.endsWith('-shadow')) color = cc[0] === '#ffffff' || cc[0] === '#f4f4f4' ? cc[1] : cc[0]; }
   if (['kuchu', 'puchu', 'kuchupuchu'].includes(key)) { glyph = key === 'kuchu' ? 'crew' : 'heart'; color = key === 'kuchu' ? '#4a8ef0' : '#ff7ab0'; }
+  // Q8: a block achievement ("Break 1K granite blocks") shows that block's own voxel in the tile.
+  if (key === 'mat') {
+    const name = id.split('-').slice(1, -1).join('-');
+    if (MAT_COLORS[name]) {
+      const bid = `a${++uid}`;
+      return tile(bid, `<g transform="translate(24 25.5) scale(0.74) translate(-24 -24.5)">${blockCube(name, locked, `${bid}k`)}</g>`, achTier(id), locked, size).replace('<svg ', `<svg data-block="${name}" `);
+    }
+  }
   return badge(glyph, color, size, { tier: achTier(id), locked, model: subjectModel(id) });
 }
 
