@@ -243,6 +243,7 @@ function drain() {
   const evs = state.events.splice(0);
   if (evs.some((e) => SAVE_ON.has(e.kind))) requestSave();
   let puffs = 0, softN = 0;
+  const toolUps = new Map(); // Q10: tool tiers bought in this drain, per tool: one toast each (Q11 may buy several)
   for (const ev of evs) {
     life.onEvent(ev);
     switch (ev.kind) {
@@ -373,8 +374,10 @@ function drain() {
       case 'saveFailed': if (ui.saveFailed) ui.saveFailed(ev); else ui.toast('Could not save', 'Storage on this device is full. Free some space to keep your progress.', badge('shield', '#e8463c', 32)); break;
       case 'saveBlocked': ui.toast('Saving paused', 'A newer Kyoob saved here. Close this and open Kyoob again.'); break;
       case 'tabYield': ui.toast('Kyoob is open in another tab', 'This tab no longer saves. Come back here to take over.'); break;
+      case 'tool': { const u = toolUps.get(ev.cls); toolUps.set(ev.cls, { from: Math.min(u ? u.from : ev.tier - 1, ev.tier - 1), to: Math.max(u ? u.to : ev.tier, ev.tier) }); break; }
     }
   }
+  for (const [cls, u] of toolUps) ui.toolUpgrade(cls, u.from, u.to);
 }
 
 // ---------- Input ----------

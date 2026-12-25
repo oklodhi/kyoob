@@ -952,6 +952,14 @@ export class UI {
     }
     if (el.hidden) el.hidden = false;
   }
+  // Q10: a tool upgrade names the tool the player now has and its speed before and after:
+  // "Copr Pick · ×1.4 → ×1.8". Several tiers bought at once (Q11) show one toast, first to last.
+  // Shown at once (no toast spacing): it answers the player's own tap.
+  toolUpgrade(cls, from, to) {
+    const n = to - from;
+    this.showToast(`${TOOLS.tierNames[to]} ${CLASS_NAMES[cls]} · ×${TOOLS.mult[from]} → ×${TOOLS.mult[to]}`, n > 1 ? `${n} upgrades` : '',
+      badge(['shovel', 'pick', 'axe'][cls], ['#c79b63', '#8f949c', '#8a6440'][cls], 32, { tier: to }), { important: true, key: `tool${cls}:${to}` });
+  }
   chestFound(ev) {
     this.toast('A chest!', `${tapWord()} it to open`, badge('chest', '#c8883a', 32), { important: true, sticky: true, key: `chest${ev.idx}`, onTap: () => this.h.focusChest && this.h.focusChest(ev.idx),
       group: 'chest', groupTitle: (n) => `${n} chests waiting`, alive: () => { const c = this.state && this.state._w && this.state._w.chests[ev.idx]; return !!c && !c.opened; } });

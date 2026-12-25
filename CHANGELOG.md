@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.52](docs/releases/v0.6.52.md) | 2026-12-25 | Upgrading a tool now shows what you got, for example Stoan Pick · ×1 → ×1.4. |
 | [v0.6.51](docs/releases/v0.6.51.md) | 2026-12-25 | On phones, every button and tab is now at least 44 px to tap, so taps miss less often. |
 | [v0.6.50](docs/releases/v0.6.50.md) | 2026-12-25 | The Tools icon now looks like a pickaxe instead of a ?, and block achievements show their own block. |
 | [v0.6.49](docs/releases/v0.6.49.md) | 2026-12-25 | On a computer the game now says Click, and on a phone or tablet it says Tap, in every instruction. |
