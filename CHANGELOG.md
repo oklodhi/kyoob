@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.59](docs/releases/v0.6.59.md) | 2026-12-25 | Companion cards now use clear words: Found, then Unlock 💎N, then Place. |
 | [v0.6.58](docs/releases/v0.6.58.md) | 2026-12-25 | The new-world banner now uses normal capitals, for example World 2 · Wildwoods. |
 | [v0.6.57](docs/releases/v0.6.57.md) | 2026-12-25 | The Next world bubble now says plainly when the next world opens, for example Opens at 90% dug · now 42%. |
 | [v0.6.56](docs/releases/v0.6.56.md) | 2026-12-25 | The dock no longer shows 0.0% for a long time at the start of a world. Below 1% it shows two decimals and the next goal. |

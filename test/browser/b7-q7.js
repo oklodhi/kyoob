@@ -91,7 +91,7 @@ try {
   // The sweep saw the words it changes (it is not empty): the hint, place bar, chest, guard, Bring.
   for (const [dev, word] of [['desktop', 'Click'], ['phone', 'Tap']]) {
     const g = out[dev].good.join(' | ');
-    for (const want of [`${word} blocks to dig`, `${word} the planet to place`, `${word} it to open`, `${word} to go to the first one`, `${word} again`, `${word} Bring to visit`, `${word} to go there`]) assert.ok(g.includes(want), `${dev}: saw "${want}" (${g})`);
+    for (const want of [`${word} blocks to dig`, `${word} the planet to place`, `${word} it to open`, `${word} to go to the first one`, `${word} again`, `${word} Place to add`, `${word} to go there`]) assert.ok(g.includes(want), `${dev}: saw "${want}" (${g})`);
   }
 } catch (e) { fail = e; } finally {
   await browser.close();

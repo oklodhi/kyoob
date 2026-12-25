@@ -791,10 +791,10 @@ export class UI {
     let h = `<h3>${known.length + (P.special.pair ? 1 : 0)} of ${COMPANIONS.length + 1} found</h3>`;
     // What the companions on this planet give the whole crew.
     const tot = this.buffTotals(s), parts = Object.keys(BUFF_NAME).filter((k) => tot[k]).map((k) => `<b>+${tot[k]}%</b> ${BUFF_NAME[k]}${tot.capped[k] ? ' (max)' : ''}`);
-    h += `<div class="buffs">${parts.length ? `Crew now: ${parts.join(' · ')} within ${BUFF_R} blocks · ${WALK}` : 'Bring a friend to the planet: each one helps your crew.'}</div><div class="grid">`;
+    h += `<div class="buffs">${parts.length ? `Crew now: ${parts.join(' · ')} within ${BUFF_R} blocks · ${WALK}` : 'Place a friend on the planet: each one helps your crew.'}</div><div class="grid">`;
     if (P.special.pair) {
       const pairBtn = L.pair && !L.pair.homeless ? '<button class="btn soft" disabled>On planet</button>'
-        : `<button class="btn" data-act="pair" ${P.gems < ECONOMY.pairDeploy ? 'disabled' : ''}>Bring${ECONOMY.pairDeploy ? ` ${GEM_SVG}${ECONOMY.pairDeploy}` : ''}</button>`;
+        : '<button class="btn" data-act="pair">Place</button>'; // Q17: placing is free (B1): no price
       h += `<div class="card special${this.isFresh('pair') ? ' new' : ''}">${this.isFresh('pair') ? '<i class="newdot" aria-label="New"></i>' : ''}<div class="model big pair">${this.model(() => this.h.icons.crew(0), '', 52)}${this.model(() => this.h.icons.crew(0, true), '', 52)}</div><b>Kuchu Puchu</b><span class="rar">One pair per planet</span>${C.BUFFS && C.BUFFS.pair ? `<span class="buff bt-${C.BUFFS.pair[0]}">${buffText({ type: C.BUFFS.pair[0], pct: C.BUFFS.pair[1] })}${reach(PAIR_R)}</span><span class="buff">${WALK}</span>` : ''}${pairBtn}</div>`;
     }
     for (const i of known) {
@@ -809,10 +809,11 @@ export class UI {
       const bf = buffOf(c), capped = bf && tot.capped[bf.type] && !L.deployed[i];
       const bline = bf ? `<span class="buff ${capped ? 'max' : `bt-${bf.type}`}">${buffText(bf)}${capped ? ' · max reached' : reach(BUFF_R)}</span><span class="buff">${WALK}</span>` : '';
       const bsmall = bf ? `<small>${esc(buffText(bf).split(' ')[0])}</small>` : '';
+      // Q17: one verb per state: Found (not yours yet) → Unlock 💎N → Place (free since B1, no price).
       let btn;
-      if (!P.unlocked[i]) btn = `<button class="btn gem" data-act="unlock" data-k="${i}" ${P.gems < S.companionUnlockCost(i) ? 'disabled' : ''}>Unlock ${GEM_SVG}${S.companionUnlockCost(i)}</button>`;
+      if (!P.unlocked[i]) btn = `<span class="cstate">Found</span><button class="btn gem" data-act="unlock" data-k="${i}" ${P.gems < S.companionUnlockCost(i) ? 'disabled' : ''}>Unlock ${GEM_SVG}${S.companionUnlockCost(i)}</button>`;
       else if (L.deployed[i]) btn = '<button class="btn soft" disabled>On planet</button>';
-      else btn = `<button class="btn" data-act="deploy" data-k="${i}" ${P.gems < S.companionDeployCost(i) ? 'disabled' : ''}>Bring${S.companionDeployCost(i) ? ` ${GEM_SVG}${S.companionDeployCost(i)}` : ''}${bsmall}</button>`;
+      else btn = `<button class="btn" data-act="deploy" data-k="${i}">Place${bsmall}</button>`;
       const isNew = VARIANTS.some((v, k) => this.isFresh(`${i}:${k}`));
       h += `<div class="card${isNew ? ' new' : ''}" data-sp="${i}">${isNew ? '<i class="newdot" aria-label="New"></i>' : ''}<div class="model big">${this.model(() => this.h.icons.companion(i, first), companionIcon(i, 56), 64)}</div><b>${esc(c.name)}</b><span class="rar">${RARITY.names[c.rarity]} · ${nLooks} of 6 looks</span>${bline}<div class="looks">${looks}</div>${btn}</div>`;
     }

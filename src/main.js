@@ -80,12 +80,12 @@ const ui = new UI(document.body, {
     placing = { kind, id };
     ui.closeSheet();
     const name = kind === 'crew' ? CREW.types[id].name : kind === 'pair' ? 'Kuchu Puchu' : COMPANIONS[id].name;
-    ui.setPlacing(kind === 'crew' ? `${tapWord()} the planet to place a ${name}` : `${tapWord()} the planet to bring ${name}`);
+    ui.setPlacing(kind === 'crew' ? `${tapWord()} the planet to place a ${name}` : `${tapWord()} the planet to place ${name}`);
   },
   cancelPlace() { placing = null; ui.setPlacing(null); },
   buyTool(cls) { const r = S.buyTool(state, cls); audio.ui(r.ok ? 'upgrade' : 'deny'); drain(); },
   buyToolMax(cls) { const r = S.buyToolMax(state, cls); audio.ui(r.ok ? 'upgrade' : 'deny'); drain(); }, // Q11: one Q10 toast, first to last
-  unlock(sp) { const r = S.unlockCompanion(state, sp); audio.ui(r.ok ? 'reward' : 'deny'); if (r.ok) requestSave(); if (r.ok) ui.toast(`${COMPANIONS[sp].name} joined your friends`, `${tapWord()} Bring to visit a planet`, companionIcon(sp, 32)); drain(); },
+  unlock(sp) { const r = S.unlockCompanion(state, sp); audio.ui(r.ok ? 'reward' : 'deny'); if (r.ok) requestSave(); if (r.ok) ui.toast(`${COMPANIONS[sp].name} joined your friends`, `${tapWord()} Place to add them to the planet`, companionIcon(sp, 32)); drain(); },
   setting(k, v) { applySetting(k, v); },
   claim(id) { const r = S.claimAchievement(state, id); if (r.ok) { audio.ui('claim'); haptic(14); requestSave(); } drain(); return r; },
   // Q1: one summary toast. The level-ups these claims earned fold into it ("· Level 7"), and so do
@@ -351,7 +351,7 @@ function drain() {
         break;
       }
       case 'special': {
-        const t = { kuchu: ['Kuchu', 'A villager earned his name'], puchu: ['Puchu', 'A villager earned her name'], pair: ['Kuchu Puchu', 'Now in Discovery: bring them to any planet'] }[ev.id];
+        const t = { kuchu: ['Kuchu', 'A villager earned his name'], puchu: ['Puchu', 'A villager earned her name'], pair: ['Kuchu Puchu', 'Now in Discovery: place them on any planet'] }[ev.id];
         ui.toast(t[0], t[1], badge('heart', '#ff7ab0', 32));
         break;
       }

@@ -152,6 +152,7 @@ h3 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
 .card { padding: 10px; border-radius: 18px; background: rgba(120, 110, 180, 0.1); display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
 .card b { font-weight: 650; font-size: 14px; }
+.card .cstate { font-size: 11px; font-weight: 700; color: var(--text-2); }
 .card .rar { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-2); }
 .dots { display: flex; gap: 4px; margin: 2px 0 4px; }
 .dots i { width: 9px; height: 9px; border-radius: 50%; background: rgba(120, 110, 180, 0.25); }

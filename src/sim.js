@@ -1995,7 +1995,7 @@ function buildAchievements() {
   fam('potions', (s) => st(s).potions, (t, n) => `Drink ${t} ${pl(n, 'potion', 'potions')}.`);
   fam('species', (s) => Object.keys(s.persist.discovered).length, (t, n) => `Discover ${t} ${pl(n, 'kind of companion', 'kinds of companions')}.`);
   fam('variants', (s) => Object.values(s.persist.discovered).reduce((a, m) => a + popcount(m), 0), (t, n) => `Discover ${t} ${pl(n, 'companion look', 'companion looks')}.`);
-  fam('deploys', (s) => st(s).deploys, (t, n) => (n === 1 ? 'Bring a companion to a planet.' : `Bring companions to a planet ${t} times.`));
+  fam('deploys', (s) => st(s).deploys, (t, n) => (n === 1 ? 'Place a companion on a planet.' : `Place companions on a planet ${t} times.`));
   fam('scenes', (s) => Object.values(s.persist.scenes).reduce((a, m) => a + popcount(m), 0), (t, n) => `See ${t} ${pl(n, 'rare scene', 'rare scenes')}.`);
   fam('quirks', (s) => Object.values(s.persist.quirks).reduce((a, m) => a + popcount(m), 0), (t, n) => `Unlock ${t} ${pl(n, 'crew habit', 'crew habits')}.`);
   fam('keepsakes', (s) => Object.keys(s.persist.keepsakes).length, (t, n) => `Keep ${t} ${pl(n, 'keepsake', 'keepsakes')}.`);
