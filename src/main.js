@@ -6,7 +6,7 @@ import { Life } from './life.js';
 import { Ambient, FRAMES, softFxOf } from './ambient.js';
 import { IconStudio } from './icons3d.js';
 import { Audio } from './audio.js';
-import { UI, fmt } from './ui.js';
+import { UI, fmt, tapWord, say } from './ui.js';
 import { FlyLayer } from './fly.js';
 import { Input } from './input.js';
 import { createSaves, createTabLock } from './saves.js';
@@ -80,11 +80,11 @@ const ui = new UI(document.body, {
     placing = { kind, id };
     ui.closeSheet();
     const name = kind === 'crew' ? CREW.types[id].name : kind === 'pair' ? 'Kuchu Puchu' : COMPANIONS[id].name;
-    ui.setPlacing(kind === 'crew' ? `Tap the planet to place a ${name}` : `Tap the planet to bring ${name}`);
+    ui.setPlacing(kind === 'crew' ? `${tapWord()} the planet to place a ${name}` : `${tapWord()} the planet to bring ${name}`);
   },
   cancelPlace() { placing = null; ui.setPlacing(null); },
   buyTool(cls) { const r = S.buyTool(state, cls); audio.ui(r.ok ? 'upgrade' : 'deny'); drain(); },
-  unlock(sp) { const r = S.unlockCompanion(state, sp); audio.ui(r.ok ? 'reward' : 'deny'); if (r.ok) requestSave(); if (r.ok) ui.toast(`${COMPANIONS[sp].name} joined your friends`, 'Tap Bring to visit a planet', companionIcon(sp, 32)); drain(); },
+  unlock(sp) { const r = S.unlockCompanion(state, sp); audio.ui(r.ok ? 'reward' : 'deny'); if (r.ok) requestSave(); if (r.ok) ui.toast(`${COMPANIONS[sp].name} joined your friends`, `${tapWord()} Bring to visit a planet`, companionIcon(sp, 32)); drain(); },
   setting(k, v) { applySetting(k, v); },
   claim(id) { const r = S.claimAchievement(state, id); if (r.ok) { audio.ui('claim'); haptic(14); requestSave(); } drain(); return r; },
   // Q1: one summary toast. The level-ups these claims earned fold into it ("· Level 7"), and so do
@@ -288,7 +288,7 @@ function drain() {
         // A cave chest (K2) comes with its cave's notice: no second sticky notice (the cap is 3);
         // its badge and edge arrow show it.
         if (ev.cave !== undefined) break;
-        if (ui.chestFound) ui.chestFound(ev); else ui.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32));
+        if (ui.chestFound) ui.chestFound(ev); else ui.toast('A chest!', `${tapWord()} it to open`, badge('chest', '#c8883a', 32));
         break;
       case 'chest': {
         audio.ui('chest');
@@ -306,7 +306,7 @@ function drain() {
         const k = POTIONS.kinds.find((x) => x.id === ev.potion) || { name: ev.potion, desc: 'Your crew feels it' };
         ui.toast(`${k.name} potion`, `${k.desc} · ${ev.seconds} s`, badge('potion', '#ff6fa8', 32)); break; }
       case 'collectible': if (ev.fromChest) break; ui.toast(`${VARIANTS[ev.variant] === 'normal' ? '' : cap(VARIANTS[ev.variant]) + ' '}${COMPANIONS[ev.species].name} found`, 'See Discovery', companionIcon(ev.species, 32, true, VARIANTS[ev.variant])); break;
-      case 'guard': audio.ui('guard'); haptic(30); if (!ui.chestReward) ui.toast(`A ${ev.name} wakes up`, 'Tap it before it reaches your crew', badge('shield', '#e8463c', 32)); break; // the chest card already warns
+      case 'guard': audio.ui('guard'); haptic(30); if (!ui.chestReward) ui.toast(`A ${ev.name} wakes up`, `${tapWord()} it before it reaches your crew`, badge('shield', '#e8463c', 32)); break; // the chest card already warns
       case 'guardDefeated': audio.ui('reward'); ui.toast('Guard stopped', 'The chest gives two treasures', badge('shield', '#2bb866', 32)); break;
       case 'guardLeaves': ui.toast('The guard wandered off'); break;
       case 'crewLost': ui.toast(`A ${CREW.types[ev.type].name} was lost`, 'Gone for this world', crewIcon(ev.type, 32)); break;
@@ -326,7 +326,7 @@ function drain() {
         const located = !!life.rareAnchor(fx);
         // X2: the notice says what to look for: how many lanterns rise, the star's gems.
         const star = ev.id === 'stars' && state.level.star && state.level.star.cell >= 0 ? state.level.star : null;
-        const what = ev.id === 'lanterns' && fx && fx.items ? ` · ${fx.items.length} ${fx.items.length === 1 ? 'lantern' : 'lanterns'}` : star ? ` · tap the star for ${star.gems} gems` : '';
+        const what = ev.id === 'lanterns' && fx && fx.items ? ` · ${fx.items.length} ${fx.items.length === 1 ? 'lantern' : 'lanterns'}` : star ? ` · ${tapWord(true)} the star for ${star.gems} gems` : '';
         ui.toast(`${def.name}`, `${def.scenes[ev.scene]}${what}${ev.isNew ? ' · new scene' : ''}`, badge('spark', '#ffb02a', 32),
           located ? { important: true, sticky: true, key: `rare:${ev.id}`, action: 'Watch', fx, onTap: () => ui.h.watchRare(fx) } : { important: true });
         break;
@@ -342,7 +342,7 @@ function drain() {
       case 'achievement': {
         const a = S.ACHIEVEMENTS.find((x) => x.id === ev.id);
         audio.ui('achievement');
-        ui.toast(a.name, `${a.desc} Claim ${a.gems} gems in Discovery.`, achievementIcon(a.id, 32));
+        ui.toast(a.name, `${say(a.desc)} Claim ${a.gems} gems in Discovery.`, achievementIcon(a.id, 32), { name: true }); // a name: never reworded
         break;
       }
       case 'special': {
@@ -608,7 +608,7 @@ function awayText(ev) {
   if (!ev.short) part.push(`${fmt(ev.blocks)} blocks dug`, `+${fmt(ev.shards)} shards`);
   if (ev.gems > 0) part.push(`+${fmt(ev.gems)} gems`);
   if (ev.caves) part.push(`${ev.caves} cave${ev.caves > 1 ? 's' : ''} opened`);
-  if (ev.chestsWaiting) part.push(`${ev.chestsWaiting} chest${ev.chestsWaiting > 1 ? 's' : ''} waiting to be tapped`);
+  if (ev.chestsWaiting) part.push(`${ev.chestsWaiting} chest${ev.chestsWaiting > 1 ? 's' : ''} waiting to be ${say('tapped')}`);
   if (ev.achievements) part.push(`${ev.achievements} new achievement${ev.achievements > 1 ? 's' : ''} to claim`);
   if (ev.crewLost) part.push(`${ev.crewLost} crew lost`);
   if (ev.worldEnd) part.push('End of Time reached');

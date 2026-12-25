@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.49](docs/releases/v0.6.49.md) | 2026-12-25 | On a computer the game now says Click, and on a phone or tablet it says Tap, in every instruction. |
 | [v0.6.48](docs/releases/v0.6.48.md) | 2026-12-25 | Tool upgrades that cost no blocks no longer show an empty / 0 block line. |
 | [v0.6.47](docs/releases/v0.6.47.md) | 2026-12-25 | When a tool upgrade needs more gems and you have unclaimed achievement gems that cover them, Tools now tells you where they are. |
 | [v0.6.46](docs/releases/v0.6.46.md) | 2026-12-25 | Notices of the same kind now group into one card, and no notice covers an open panel or the world-end window. |

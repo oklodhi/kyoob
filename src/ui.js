@@ -7,6 +7,18 @@ import { COMPANIONS, MATERIALS, BIOMES, CREW_QUIRKS, KEEPSAKES, FAMILIES } from 
 import * as Art from './art.js';
 import { SHARD_SVG, GEM_SVG, BLOCK_SVG, GEAR_SVG } from './art.js';
 
+// Q7: one word for the player's pointer. A mouse or trackpad (a fine pointer and no coarse one)
+// clicks; touch taps. tapWord() is for text written here; say() changes the word in instruction
+// text from elsewhere (achievement lines, main.js notices). Names never change ("Tap Dancer" is a
+// pun): they are marked data-name.
+export const clicks = () => typeof matchMedia === 'function' && matchMedia('(pointer: fine)').matches && !matchMedia('(pointer: coarse)').matches;
+export function tapWord(lower = false) { const w = clicks() ? 'Click' : 'Tap'; return lower ? w.toLowerCase() : w; }
+const CLICK_FORMS = { tap: 'click', taps: 'clicks', tapped: 'clicked', tapping: 'clicking' };
+export function say(text) {
+  if (!clicks()) return text;
+  return String(text).replace(/\b(tap|taps|tapped|tapping)\b/gi, (w) => { const c = CLICK_FORMS[w.toLowerCase()]; return w[0] === 'T' ? c[0].toUpperCase() + c.slice(1) : c; });
+}
+
 // Icons are cached by their arguments. art.js gives each SVG a fresh gradient id, so without
 // the cache every sheet redraw (every 500 ms) made new HTML and re-patched hundreds of icons.
 const iconCache = new Map();
@@ -105,7 +117,7 @@ export class UI {
       </nav>
       <section id="sheet" class="glass" hidden role="dialog" aria-modal="false"><header><h2 id="sheetTitle"></h2><button class="close" id="sheetClose" aria-label="Close">✕</button></header><div class="body" id="sheetBody"></div></section>
       <div id="modal" hidden><div class="box glass" id="modalBox"></div></div>
-      <div id="hint" class="glass" hidden>${matchMedia('(pointer: fine)').matches && !matchMedia('(pointer: coarse)').matches ? 'Click' : 'Tap'} blocks to dig. Open Crew to add helpers.</div>
+      <div id="hint" class="glass" hidden>${tapWord()} blocks to dig. Open Crew to add helpers.</div>
       <div id="banner" hidden aria-live="polite"></div>
       <div id="reward" class="glass" hidden role="status" aria-live="polite"></div>
       <div id="ambient" hidden><div class="vignette"></div><div class="clockwrap" id="aClockWrap"><div class="clock" id="aClock"></div><div class="date" id="aDate"></div></div><div class="afoot"><div class="bar"><i id="aBar"></i></div><div class="aworld" id="aWorld"></div></div></div>`);
@@ -219,7 +231,7 @@ export class UI {
     }
     const own = opts;
     if (opts.sticky && opts.group) opts = { ...opts, onTap: () => this.groupTap(t) }; // the card goes to its first member
-    const t = el('div', `toast glass${important ? ' imp' : ''}`, `${icon}<div>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`);
+    const t = el('div', `toast glass${important ? ' imp' : ''}`, `${icon}<div>${opts.name ? `<span data-name>${esc(title)}</span>` : esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`);
     t.dataset.key = key;
     if (opts.sticky && opts.group) { t._group = opts.group; t._members = [{ title, sub, icon, key, opts: own }]; t.dataset.keys = key; }
     if (important) { t.dataset.imp = '1'; t._toast = { title, sub, icon, key, opts: own }; }
@@ -292,7 +304,7 @@ export class UI {
     const ms = t._members, n = ms.length, m = ms[0];
     if (!m) return;
     const title = n > 1 && m.opts.groupTitle ? m.opts.groupTitle(n) : m.title;
-    const sub = n > 1 ? 'Tap to go to the first one' : m.sub;
+    const sub = n > 1 ? `${tapWord()} to go to the first one` : m.sub;
     const box = t.querySelector(':scope > div');
     if (box) box.innerHTML = `${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}`;
     t.dataset.key = m.key;
@@ -341,7 +353,7 @@ export class UI {
   }
   missedHTML() {
     if (!this.missed || !this.missed.length) return '';
-    return `<p class="lead">Notices that left the screen. Tap to go there.</p><div class="missed">${this.missed.map((m, i) => `<div class="row missedRow"><div class="ic">${m.icon || ''}</div><div class="tx"><b>${esc(m.title)}</b>${m.sub ? `<span>${esc(m.sub)}</span>` : ''}</div>${m.opts.onTap ? `<button class="btn" data-act="missed" data-k="${i}">${esc(m.opts.action || 'Go')}</button>` : ''}</div>`).join('')}</div>`;
+    return `<p class="lead">Notices that left the screen. ${tapWord()} to go there.</p><div class="missed">${this.missed.map((m, i) => `<div class="row missedRow"><div class="ic">${m.icon || ''}</div><div class="tx"><b>${esc(m.title)}</b>${m.sub ? `<span>${esc(m.sub)}</span>` : ''}</div>${m.opts.onTap ? `<button class="btn" data-act="missed" data-k="${i}">${esc(m.opts.action || 'Go')}</button>` : ''}</div>`).join('')}</div>`;
   }
   // A rare scene ended: its notice says so and loses Watch (the x still closes it); one waiting
   // in Discovery or in a queue expires or changes the same way. Nothing points at an empty spot.
@@ -666,9 +678,9 @@ export class UI {
     h += `<h3 id="achCount" tabindex="-1">${got.length} of ${S.ACHIEVEMENTS.length}</h3>`;
     h += got.map((x) => {
       const btn = P.claimed[x.id] ? `<span class="got">${GEM_SVG}${x.gems}</span>` : `<button class="btn gem claim" data-act="claim" data-k="${x.id}">Claim ${GEM_SVG}${x.gems}</button>`;
-      return `<div class="row ach"><div class="ic">${achievementIcon(x.id, 44)}</div><div class="tx"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></div>${btn}</div>`;
+      return `<div class="row ach"><div class="ic">${achievementIcon(x.id, 44)}</div><div class="tx"><b data-name>${esc(x.name)}</b><span>${esc(say(x.desc))}</span></div>${btn}</div>`;
     }).join('');
-    h += locked.map((x) => `<div class="row ach locked"><div class="ic">${achievementIcon(x.id, 44, true)}</div><div class="tx"><b>${x.secret ? '???' : esc(x.name)}</b><span>${x.secret ? 'A secret. Keep watching your planet.' : esc(x.desc)}</span></div><span class="got">${GEM_SVG}${x.gems}</span></div>`).join('');
+    h += locked.map((x) => `<div class="row ach locked"><div class="ic">${achievementIcon(x.id, 44, true)}</div><div class="tx"><b data-name>${x.secret ? '???' : esc(x.name)}</b><span>${x.secret ? 'A secret. Keep watching your planet.' : esc(say(x.desc))}</span></div><span class="got">${GEM_SVG}${x.gems}</span></div>`).join('');
     return h;
   }
 
@@ -717,7 +729,7 @@ export class UI {
     const P = s.persist;
     const all = MATERIALS.filter((m) => !m.air && !m.core);
     const nGot = all.filter((m) => P.blocksFound[m.name]).length;
-    let h = `<h3>${nGot} of ${all.length} collected · break one with a tap</h3>`;
+    let h = `<h3>${nGot} of ${all.length} collected · break one with a ${tapWord(true)}</h3>`;
     const groups = [['shovel', 'Soft', 'Shovel'], ['pick', 'Rock', 'Pick'], ['axe', 'Wood', 'Axe'], ['liquid', 'Liquid', '']];
     for (const [key, name, tool] of groups) {
       const ms = all.filter((m) => (m.liquid ? 'liquid' : m.tool) === key);
@@ -768,7 +780,7 @@ export class UI {
     const hours = st.playSec / 3600;
     const stats = [
       [`Level ${lvl}`, `${fmt(P.lifetimeGems - a)} / ${fmt(b - a)} gems to next`],
-      [fmt(st.blocks), 'Lifetime blocks'], [fmt(st.taps), 'Taps'], [fmt(st.shardsLife), 'Shards found'],
+      [fmt(st.blocks), 'Lifetime blocks'], [fmt(st.taps), say('Taps')], [fmt(st.shardsLife), 'Shards found'],
       [String(st.worlds), 'Worlds finished'], [fav ? cap(fav[0]) : '—', 'Favorite block'],
       [String(st.chests), 'Chests opened'], [String(st.guards), 'Guards stopped'], [String(st.caves), 'Caves opened'],
       [String(st.cloudsPoofed || 0), 'Clouds poofed'], [`${scenes} / 25`, 'Rare scenes'],
@@ -819,7 +831,7 @@ export class UI {
   confirmNewRun(b) {
     if (b.dataset.armed) { this.h.newRun(); this.closeSheet(); return; }
     b.dataset.armed = '1';
-    b.textContent = 'Tap again';
+    b.textContent = `${tapWord()} again`;
     setTimeout(() => { delete b.dataset.armed; b.textContent = 'Start'; }, 3000);
   }
 
@@ -870,8 +882,8 @@ export class UI {
     this.$('modalBox').innerHTML = `<h2>Get the Kyoob app</h2>
       <p>Add Kyoob to your Home Screen. It opens like an app, full screen, and your saves stay with the app.</p>
       <ol class="steps">
-        <li><span class="sic">${SHARE_SVG}</span><span>Tap <b>Share</b> in the browser bar</span></li>
-        <li><span class="sic">${ADDHOME_SVG}</span><span>Tap <b>Add to Home Screen</b></span></li>
+        <li><span class="sic">${SHARE_SVG}</span><span>${tapWord()} <b>Share</b> in the browser bar</span></li>
+        <li><span class="sic">${ADDHOME_SVG}</span><span>${tapWord()} <b>Add to Home Screen</b></span></li>
       </ol>
       <p class="fine">The app keeps its own saves, apart from this browser.</p>
       <div class="actions"><button class="btn soft" data-act="notnow" id="installClose">Not now</button></div>`;
@@ -941,11 +953,11 @@ export class UI {
     if (el.hidden) el.hidden = false;
   }
   chestFound(ev) {
-    this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true, sticky: true, key: `chest${ev.idx}`, onTap: () => this.h.focusChest && this.h.focusChest(ev.idx),
+    this.toast('A chest!', `${tapWord()} it to open`, badge('chest', '#c8883a', 32), { important: true, sticky: true, key: `chest${ev.idx}`, onTap: () => this.h.focusChest && this.h.focusChest(ev.idx),
       group: 'chest', groupTitle: (n) => `${n} chests waiting`, alive: () => { const c = this.state && this.state._w && this.state._w.chests[ev.idx]; return !!c && !c.opened; } });
   }
   // A real cave opened: a located notice; tapping it turns to the cave mouth and marks it.
-  caveFound(ev) { this.toast(ev.n && ev.of ? `Hidden cave ${ev.n} of ${ev.of}` : 'A hidden cave opens', 'A chest waits inside · tap to see where', badge('cave', '#6a6a7a', 32), { important: true, sticky: true, key: `cave${ev.id}`, onTap: () => this.h.focusPlace && this.h.focusPlace(ev.mouth, { cave: ev.id }), group: 'cave', groupTitle: (n) => `${n} hidden caves open` }); }
+  caveFound(ev) { this.toast(ev.n && ev.of ? `Hidden cave ${ev.n} of ${ev.of}` : 'A hidden cave opens', `A chest waits inside · ${tapWord(true)} to see where`, badge('cave', '#6a6a7a', 32), { important: true, sticky: true, key: `cave${ev.id}`, onTap: () => this.h.focusPlace && this.h.focusPlace(ev.mouth, { cave: ev.id }), group: 'cave', groupTitle: (n) => `${n} hidden caves open` }); }
 
   // What came out of a chest: a small card in the middle that goes away by itself or on a tap.
   chestReward(ev) {
@@ -965,7 +977,7 @@ export class UI {
     } else if (r.kind === 'guard' || ev.scenario === 'guarded') {
       icon = this.model(() => this.h.icons.guard(), badge('shield', '#e8463c', 48), 56);
       title = 'A guard wakes up';
-      sub = 'Tap it before it reaches your crew.';
+      sub = `${tapWord()} it before it reaches your crew.`;
       cls = 'warn';
     } else return;
     this.rewards.push({ icon, title, sub, cls });
