@@ -381,7 +381,8 @@ body.ambient #hint, body.sheet-open #hint { opacity: 0; }
 /* New world banner: centered, never blocks taps. */
 #banner { position: fixed; z-index: 7; left: 50%; top: 38%; transform: translate(-50%, -50%); text-align: center; color: #fff; pointer-events: none; text-shadow: 0 2px 16px rgba(20, 10, 60, 0.7); }
 #banner b { display: block; font-size: clamp(34px, 9vw, 64px); font-weight: 800; letter-spacing: -0.02em; line-height: 1.05; }
-#banner span { display: block; margin-top: 6px; font-size: 14px; font-weight: 750; letter-spacing: 0.22em; text-transform: uppercase; opacity: 0.9; }
+/* Q16: the world name in title case as written ("World 6" over "Nethr"), no upper-case transform. */
+#banner span { display: block; margin-top: 6px; font-size: 16px; font-weight: 750; letter-spacing: 0.04em; opacity: 0.9; }
 #banner.show { animation: bannerIn 1.8s ease both; }
 @keyframes bannerIn { 0% { opacity: 0; transform: translate(-50%, -40%) scale(0.92); } 15%, 75% { opacity: 1; transform: translate(-50%, -50%); } 100% { opacity: 0; transform: translate(-50%, -54%); } }
 body.ambient #banner { opacity: 0; }
