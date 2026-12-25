@@ -28,6 +28,11 @@ try {
   out.setup = await page.evaluate(() => {
     const K = window.__kyoob, s = K.state;
     for (const cl of K.renderer.ambient.clouds) cl.gone = 999; // a cloud may drift over the view; not what we test
+    // The villagers dig while the test runs and can open a cave or find a chest. Their located
+    // notices are real and take one of the 3 places, which moves a different notice to Waiting than
+    // the checks below expect (a run saw "cave2" there before the lanterns). Not what we test:
+    // silence those two notices (main.js calls ui.caveFound / ui.chestFound when they exist).
+    K.ui.caveFound = K.ui.chestFound = () => {};
     K.setLastInput(performance.now()); setInterval(() => K.setLastInput(performance.now()), 1000); // no idle ambient mode mid-test
     // The pair needs a male and a female villager and an undamaged home: place villagers.
     s.persist.shards += 1e9;
@@ -144,9 +149,10 @@ try {
   await tapOn(page.locator('#dDisc'));
   const waitTab = page.locator('[data-act="tab"][data-k="wait"]');
   await waitTab.waitFor({ state: 'visible', timeout: 5000 });
-  assert.match(await waitTab.textContent(), /Waiting\s*1/, 'Discovery has a Waiting tab with 1');
+  const waiting = await page.evaluate(() => (window.__kyoob.ui.missed || []).map((m) => m.key));
+  assert.match(await waitTab.textContent(), /Waiting\s*1/, `Discovery has a Waiting tab with 1 (waiting: ${waiting.join(', ')})`);
   await tapOn(waitTab);
-  const row = page.locator('.missedRow').first();
+  const row = page.locator('.missedRow', { hasText: 'Lantern Night' });
   await row.waitFor({ state: 'visible', timeout: 5000 });
   assert.match(await row.textContent(), /Lantern Night/, 'Discovery lists the moved notice');
   await page.waitForTimeout(400);

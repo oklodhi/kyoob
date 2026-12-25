@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.46](docs/releases/v0.6.46.md) | 2026-12-25 | Notices of the same kind now group into one card, and no notice covers an open panel or the world-end window. |
 | [v0.6.45](docs/releases/v0.6.45.md) | 2026-12-25 | Panels now always open at the top, not where the last panel was scrolled to. |
 | [v0.6.44](docs/releases/v0.6.44.md) | 2026-12-25 | The world-end reward no longer trades away half your shards by default. The first free reward is selected instead. |
 | [v0.6.43](docs/releases/v0.6.43.md) | 2026-12-25 | Discovery now has a Claim all button: one tap claims every finished achievement. |

@@ -199,8 +199,10 @@ try {
     await runCase(kind, 'near');
   }
   // 1b. A chest notice goes to its own chest, also when another chest was found after it (a cave
-  // chest found later is the newest). Chest k is found (fixture: its event, as sim.js sends it);
-  // chest 0's notice comes back (ui.chestFound, as main.js calls it); a real tap on chest 0's notice.
+  // chest found later is the newest). Chest 0's notice comes back (ui.chestFound, as main.js calls
+  // it); then chest k is found (fixture: its event, as sim.js sends it). Q4: both chests share one
+  // grouped card ("2 chests waiting") whose first member is chest 0; a real tap on it must go to
+  // chest 0, not to the newest chest k.
   const two = await page.evaluate((S) => {
     const K = window.__kyoob, s = K.state, w = s._w, R = K.renderer;
     const p0 = R.cellPos(S.chest.cell);
@@ -208,10 +210,10 @@ try {
       .sort((a, b) => R.cellPos(w.chests[b].cell).distanceTo(p0) - R.cellPos(w.chests[a].cell).distanceTo(p0))[0];
     if (k === undefined) return { err: 'no second chest' };
     K.ui.clearStickyToasts();
+    K.ui.chestFound({ idx: S.chest.idx, cell: S.chest.cell });
     w.chests[k].found = true;
     s.events.push({ kind: 'chestFound', cell: w.chests[k].cell, idx: k });
     K.drain();
-    K.ui.chestFound({ idx: S.chest.idx, cell: S.chest.cell });
     return { k, apart: R.cellPos(w.chests[k].cell).distanceTo(p0) };
   }, out.setup);
   assert.ok(!two.err, two.err);

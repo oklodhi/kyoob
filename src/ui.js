@@ -133,6 +133,11 @@ export class UI {
     document.body.addEventListener('pointerdown', (e) => { if (e.target.closest('button') && !e.target.closest('#sheetBody,#modalBox')) this.h.press(); }, true);
     $('sheetBody').addEventListener('click', (e) => this.onSheetClick(e));
     $('modalBox').addEventListener('click', (e) => this.onModalClick(e));
+    // Q4: a new viewport moves the sheet and the prompt; toasts refit to stay clear of them.
+    const refit = () => requestAnimationFrame(() => this.fitToasts());
+    window.addEventListener('resize', refit);
+    window.addEventListener('orientationchange', refit);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', refit);
     // The install prompt also closes with a tap outside its box.
     $('modal').addEventListener('click', (e) => { if (e.target.id === 'modal' && this.modalKind === 'install') this.hideModal(); });
     $('reward').addEventListener('click', () => this.nextReward());
@@ -183,12 +188,18 @@ export class UI {
     const important = !!(opts && opts.important);
     const box = this.$('toasts');
     const key = (opts && opts.key) || title + sub;
-    if ([...box.children].some((c) => c.dataset.key === key)) return; // no repeats on screen
+    if ([...box.children].some((c) => c.dataset.key === key || (c._members && c._members.some((m) => m.key === key)))) return; // no repeats on screen
     this.toastQ = this.toastQ || [];
     if (document.body.classList.contains('ambient')) {
       // Hidden now: keep the important ones for when the player is back.
       if (important && !this.toastQ.some((q) => q.key === key)) { this.toastQ.push({ title, sub, icon, key, opts }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); }
       return;
+    }
+    // Q4: a located notice of a kind already on screen (opts.group: chest, cave) joins that card
+    // ("3 chests waiting") instead of taking a new place.
+    if (opts.sticky && opts.group) {
+      const g = [...box.children].find((c) => c._members && c._group === opts.group && !c.classList.contains('out'));
+      if (g) { g._members.push({ title, sub, icon, key, opts }); this.groupRender(g); this.fitToasts(); return; }
     }
     if (opts.sticky) {
       // At most STICKY_MAX located notices stay; a newer one moves the oldest to the Discovery
@@ -206,13 +217,16 @@ export class UI {
       else if (important) { this.toastQ.push({ title, sub, icon, key, opts }); if (this.toastQ.length > TOAST_QUEUE_MAX) this.toastQ.shift(); return; }
       else return;
     }
+    const own = opts;
+    if (opts.sticky && opts.group) opts = { ...opts, onTap: () => this.groupTap(t) }; // the card goes to its first member
     const t = el('div', `toast glass${important ? ' imp' : ''}`, `${icon}<div>${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}</div>`);
     t.dataset.key = key;
-    if (important) { t.dataset.imp = '1'; t._toast = { title, sub, icon, key, opts }; }
+    if (opts.sticky && opts.group) { t._group = opts.group; t._members = [{ title, sub, icon, key, opts: own }]; t.dataset.keys = key; }
+    if (important) { t.dataset.imp = '1'; t._toast = { title, sub, icon, key, opts: own }; }
     if (opts.sticky) {
       // A located notice: stays until tapped (which goes there) or closed with its x.
       t.dataset.sticky = '1'; t.classList.add('sticky');
-      t._notice = { title, sub, icon, key, opts };
+      t._notice = { title, sub, icon, key, opts: own };
       if (opts.action && opts.onTap) {
         // A named action (rare scenes: "Watch") is a real button; Enter and Space work on it.
         const a = el('button', 'toastGo', esc(opts.action));
@@ -227,13 +241,25 @@ export class UI {
     if (opts.onTap) {
       t.classList.add('tap');
       if (!opts.action) { t.setAttribute('role', 'button'); t.tabIndex = 0; } // with an action button, that button is the control
-      const go = (e) => { e.stopPropagation(); if (t.classList.contains('out') || t._ended) return; opts.onTap(); if (opts.sticky) this.dropToast(t); };
+      const go = (e) => { e.stopPropagation(); if (t.classList.contains('out') || t._ended) return; opts.onTap(); if (opts.sticky && !(t._members && t._members.length)) this.dropToast(t); };
       t.addEventListener('click', go);
       t.addEventListener('keydown', (e) => { if (e.target !== t) return; /* Enter on the x closes */ if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(e); } });
     }
     box.appendChild(t);
-    if (opts.sticky) return;
-    setTimeout(() => this.dropToast(t), opts.onTap ? TOAST_MS + 3200 : important ? TOAST_MS + 800 : TOAST_MS); // a tappable one stays long enough to reach
+    if (!opts.sticky) this.armToast(t, opts.onTap ? TOAST_MS + 3200 : important ? TOAST_MS + 800 : TOAST_MS); // a tappable one stays long enough to reach
+    this.fitToasts(); // after the timer starts, so a toast tucked at once has it paused
+  }
+  // A toast's own timer. fitToasts pauses it while an important toast is tucked away (no room above
+  // an open sheet or prompt) and runs the rest once it shows again, so it is never missed.
+  armToast(t, ms) {
+    clearTimeout(t._timer);
+    t._left = ms; t._from = performance.now();
+    t._timer = setTimeout(() => { t._timer = null; this.dropToast(t); }, ms);
+  }
+  pauseToast(t) {
+    if (!t._timer) return;
+    clearTimeout(t._timer); t._timer = null;
+    t._left = Math.max(0, t._left - (performance.now() - t._from));
   }
   // A new world: located notices point at the old planet's caves and chests, so they go.
   clearStickyToasts() {
@@ -241,14 +267,77 @@ export class UI {
     if (this.toastQ) this.toastQ = this.toastQ.filter((q) => !(q.opts && q.opts.sticky));
     this.missed = [];
   }
-  // A located notice pushed off the screen: keep it in Discovery, newest first.
+  // A located notice pushed off the screen: keep it in Discovery, newest first. A grouped card
+  // keeps each of its members (each goes to its own place).
   keepMissed(t) {
-    const n = t._notice;
-    if (!n || t._ended) return; // an ended scene has nothing left to go to
-    this.missed = (this.missed || []).filter((m) => m.key !== n.key);
-    this.missed.unshift(n);
-    if (this.missed.length > MISSED_MAX) this.missed.length = MISSED_MAX;
-    if (this.sheet === 'disc') this.renderSheet();
+    if (t._ended) return; // an ended scene has nothing left to go to
+    const list = t._members ? this.liveMembers(t) : t._notice ? [t._notice] : [];
+    for (const n of list) {
+      this.missed = (this.missed || []).filter((m) => m.key !== n.key);
+      this.missed.unshift(n);
+    }
+    if (this.missed && this.missed.length > MISSED_MAX) this.missed.length = MISSED_MAX;
+    if (list.length && this.sheet === 'disc') this.renderSheet();
+  }
+  // Q4 grouped notices. Members are in the order found; a tap goes to the oldest one still
+  // there (a chest opened another way leaves: opts.alive), then the count goes down.
+  liveMembers(t) { return t._members.filter((m) => !m.opts.alive || m.opts.alive()); }
+  groupTap(t) {
+    t._members = this.liveMembers(t);
+    const m = t._members.shift();
+    if (m) m.opts.onTap();
+    if (t._members.length) this.groupRender(t);
+  }
+  groupRender(t) {
+    const ms = t._members, n = ms.length, m = ms[0];
+    if (!m) return;
+    const title = n > 1 && m.opts.groupTitle ? m.opts.groupTitle(n) : m.title;
+    const sub = n > 1 ? 'Tap to go to the first one' : m.sub;
+    const box = t.querySelector(':scope > div');
+    if (box) box.innerHTML = `${esc(title)}${sub ? `<small>${esc(sub)}</small>` : ''}`;
+    t.dataset.key = m.key;
+    t.dataset.keys = ms.map((x) => x.key).join(' ');
+    t.dataset.count = String(n);
+    t._notice = m;
+  }
+  // Drop members that are gone (an opened chest); a card with none left goes. Called by update().
+  pruneGroups() {
+    for (const t of this.$('toasts').children) {
+      if (!t._members || t.classList.contains('out')) continue;
+      const live = this.liveMembers(t);
+      if (live.length === t._members.length) continue;
+      t._members = live;
+      if (live.length) this.groupRender(t); else this.dropToast(t);
+    }
+  }
+  // Q4: notices never cover an open sheet or the world-end prompt. Located notices hide while one
+  // is open (CSS: body.sheet-open / body.modal-open) and come back after; plain toasts show only
+  // while they fit above the sheet or the prompt's box; the rest are tucked away and show again if
+  // room comes back before their time runs out.
+  fitToasts() {
+    const box = this.$('toasts');
+    const kids = [...box.children];
+    const was = new Set(kids.filter((c) => c.classList.contains('tuck')));
+    for (const c of kids) c.classList.remove('tuck');
+    let limit = Infinity;
+    if (this.sheet) limit = Math.min(limit, this.$('sheet').offsetTop);
+    if (!this.$('modal').hidden) limit = Math.min(limit, this.$('modalBox').offsetTop);
+    let over = false;
+    if (limit !== Infinity) {
+      const top = box.getBoundingClientRect().top + 8; // and 8 px clear of the layer below
+      for (const c of kids) {
+        if (c.offsetParent === null) continue; // hidden (a located notice while a layer is open)
+        if (!over && top + c.offsetTop + c.offsetHeight > limit) over = true;
+        if (over) c.classList.add('tuck');
+      }
+    }
+    // Important toasts: the timer waits while tucked, and runs again (at least 1.5 s) once shown.
+    for (const c of kids) {
+      if (!c.dataset.imp || c.dataset.sticky || c.classList.contains('out')) continue;
+      const tucked = c.classList.contains('tuck');
+      if (tucked) this.pauseToast(c);
+      else if (was.has(c) && !c._timer) this.armToast(c, Math.max(1500, c._left || 0));
+    }
   }
   missedHTML() {
     if (!this.missed || !this.missed.length) return '';
@@ -312,7 +401,7 @@ export class UI {
   dropToast(t) {
     if (t.classList.contains('out')) return;
     t.classList.add('out');
-    setTimeout(() => { t.remove(); this.flushToasts(); }, 320);
+    setTimeout(() => { t.remove(); this.fitToasts(); this.flushToasts(); }, 320);
   }
   // Show waiting important toasts, one at a time.
   flushToasts() {
@@ -326,6 +415,7 @@ export class UI {
   // ---------- HUD ----------
   update(state) {
     this.state = state;
+    this.pruneGroups();
     // A new world: a short banner in the middle. A new run (world 1) or a loaded save shows none.
     if (this.shownWorld != null && state.world > this.shownWorld && state._w) this.worldBanner(state.world, FAMILIES[state._w.family] && FAMILIES[state._w.family].name);
     this.shownWorld = state.world;
@@ -404,6 +494,7 @@ export class UI {
     // Q3: every sheet shares one scroll body, and renderSheet keeps its scroll for redraws, so an
     // opened sheet would start where the last one was left. Opening always starts at the top.
     this.$('sheetBody').scrollTop = 0;
+    this.fitToasts();
     this.h.sheetChanged(true);
   }
   closeSheet() {
@@ -415,6 +506,7 @@ export class UI {
     this.$('dCrew').classList.remove('on');
     this.$('dTools').classList.remove('on');
     this.$('dDisc').classList.remove('on');
+    this.fitToasts();
     this.h.sheetChanged(false);
   }
   isOpen() { return !!this.sheet || !this.$('modal').hidden; }
@@ -433,7 +525,7 @@ export class UI {
     this.$('sheetTitle').textContent = title;
     // Compare with the last string we wrote, then patch in place. Buttons keep their
     // identity, so a tap that lands during a redraw is never lost.
-    if (this.lastHTML !== html) { morph(body, html); this.lastHTML = html; body.scrollTop = scroll; }
+    if (this.lastHTML !== html) { morph(body, html); this.lastHTML = html; body.scrollTop = scroll; this.fitToasts(); } // the sheet's height may change
   }
 
   crewHTML(s) {
@@ -755,6 +847,8 @@ export class UI {
     this.renderModal();
     this.$('modal').hidden = false;
     this.$('modal').className = '';
+    document.body.classList.add('modal-open');
+    this.fitToasts();
     this.h.sheetChanged(true);
   }
 
@@ -773,6 +867,8 @@ export class UI {
       <p class="fine">The app keeps its own saves, apart from this browser.</p>
       <div class="actions"><button class="btn soft" data-act="notnow" id="installClose">Not now</button></div>`;
     this.$('modal').hidden = false;
+    document.body.classList.add('modal-open');
+    this.fitToasts();
     this.h.sheetChanged(true);
   }
 
@@ -805,7 +901,7 @@ export class UI {
       this.h.takeAndGo(this.pick); this.hideModal();
     }
   }
-  hideModal() { this.$('modal').hidden = true; this.modalKind = null; this.h.sheetChanged(false); }
+  hideModal() { this.$('modal').hidden = true; this.modalKind = null; document.body.classList.remove('modal-open'); this.fitToasts(); this.h.sheetChanged(false); }
   // A new world (or a loaded save, or another tab's): the old world-end prompt and its pick go.
   resetWorldEnd() { this.pick = -1; if (this.modalKind === 'end' && !this.$('modal').hidden) this.hideModal(); }
 
@@ -835,9 +931,12 @@ export class UI {
     }
     if (el.hidden) el.hidden = false;
   }
-  chestFound(ev) { this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true, sticky: true, key: `chest${ev.idx}`, onTap: () => this.h.focusChest && this.h.focusChest(ev.idx) }); }
+  chestFound(ev) {
+    this.toast('A chest!', 'Tap it to open', badge('chest', '#c8883a', 32), { important: true, sticky: true, key: `chest${ev.idx}`, onTap: () => this.h.focusChest && this.h.focusChest(ev.idx),
+      group: 'chest', groupTitle: (n) => `${n} chests waiting`, alive: () => { const c = this.state && this.state._w && this.state._w.chests[ev.idx]; return !!c && !c.opened; } });
+  }
   // A real cave opened: a located notice; tapping it turns to the cave mouth and marks it.
-  caveFound(ev) { this.toast(ev.n && ev.of ? `Hidden cave ${ev.n} of ${ev.of}` : 'A hidden cave opens', 'A chest waits inside · tap to see where', badge('cave', '#6a6a7a', 32), { important: true, sticky: true, key: `cave${ev.id}`, onTap: () => this.h.focusPlace && this.h.focusPlace(ev.mouth, { cave: ev.id }) }); }
+  caveFound(ev) { this.toast(ev.n && ev.of ? `Hidden cave ${ev.n} of ${ev.of}` : 'A hidden cave opens', 'A chest waits inside · tap to see where', badge('cave', '#6a6a7a', 32), { important: true, sticky: true, key: `cave${ev.id}`, onTap: () => this.h.focusPlace && this.h.focusPlace(ev.mouth, { cave: ev.id }), group: 'cave', groupTitle: (n) => `${n} hidden caves open` }); }
 
   // What came out of a chest: a small card in the middle that goes away by itself or on a tap.
   chestReward(ev) {

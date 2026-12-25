@@ -54,12 +54,16 @@ try {
   });
   assert.equal(out.caves.length, 2, `two caves opened: ${JSON.stringify(out.caves)}`);
   const [A, B] = out.caves;
-  const notice = (c) => page.locator(`.toast.sticky[data-key="cave${c.id}"]`);
+  // Q4: both caves share one grouped card ("2 hidden caves open"); data-keys lists its caves in
+  // the order found, and a tap goes to the first one.
+  const notice = (c) => page.locator(`.toast.sticky[data-keys~="cave${c.id}"]`);
   await notice(A).waitFor({ state: 'visible', timeout: 8000 });
   await notice(B).waitFor({ state: 'visible', timeout: 8000 });
   await page.waitForTimeout(8000);
   assert.equal(await notice(A).count(), 1, 'first cave notice still there after 8 s');
   assert.equal(await notice(B).count(), 1, 'second cave notice still there after 8 s');
+  assert.equal(await page.locator('.toast.sticky').count(), 1, 'one grouped card for both caves');
+  assert.equal(await notice(A).getAttribute('data-keys'), `cave${A.id} cave${B.id}`, 'caves in the order found');
   await page.screenshot({ path: `${OUT}/b7-notices.png` });
 
   // A tap at a measured spot, once nothing can move it: plain toasts (achievements) leave on a
@@ -81,7 +85,7 @@ try {
   // Tap the first notice (on its text, not its x). Then wait for the tap to land (the click comes
   // a little after the touch) and for the 0.8 s focus to end: software frames are slow.
   await tapAt(notice(A), 24);
-  await page.waitForFunction((id) => !document.querySelector(`.toast.sticky[data-key="cave${id}"]:not(.out)`), A.id, { timeout: 8000 });
+  await page.waitForFunction((id) => !document.querySelector(`.toast.sticky[data-keys~="cave${id}"]:not(.out)`), A.id, { timeout: 8000 });
   await page.waitForFunction(() => !window.__kyoob.renderer._focus, null, { timeout: 8000 });
   await page.waitForTimeout(200);
   await page.screenshot({ path: `${OUT}/b7-focus.png` });
@@ -98,7 +102,8 @@ try {
   assert.equal(r.marker, A.mouth, 'marker on the cave mouth');
   assert.ok(r.inScene && r.mk && !r.mk.behind && r.mk.x > 0 && r.mk.x < r.vw && r.mk.y > 0 && r.mk.y < r.vh, `marker visible on screen: ${JSON.stringify(r.mk)}`);
   await notice(A).waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
-  assert.equal(await notice(A).count(), 0, 'the tapped notice is gone');
+  assert.equal(await notice(A).count(), 0, 'the tapped cave left the card');
+  assert.equal(await notice(B).count(), 1, 'the card stays for the second cave');
 
   // Close the second notice with its x.
   // A closed notice slides out and is removed by a 320 ms timer, which a busy main thread (slow
