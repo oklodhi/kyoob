@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.57](docs/releases/v0.6.57.md) | 2026-12-25 | The Next world bubble now says plainly when the next world opens, for example Opens at 90% dug · now 42%. |
 | [v0.6.56](docs/releases/v0.6.56.md) | 2026-12-25 | The dock no longer shows 0.0% for a long time at the start of a world. Below 1% it shows two decimals and the next goal. |
 | [v0.6.55](docs/releases/v0.6.55.md) | 2026-12-25 | When you come back, the Welcome back summary now shows first, and it includes the achievements you earned while away. |
 | [v0.6.54](docs/releases/v0.6.54.md) | 2026-12-25 | Arriving on a new world is calmer: the world banner shows alone, then one card sums up what you earned. |

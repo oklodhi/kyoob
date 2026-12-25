@@ -132,7 +132,7 @@ export class UI {
     $('dDisc').onclick = () => this.toggleSheet('disc');
     $('dNext').onclick = (e) => {
       if (this.state && this.state.level.endOffered) this.showWorldEnd();
-      else this.bubble(e.currentTarget, `Opens at 90% End of Time · now ${this.pctText()}`);
+      else this.bubble(e.currentTarget, `Opens at 90% dug · now ${this.pctText()}`);
     };
     $('sheetClose').onclick = () => this.closeSheet();
     $('placeCancel').onclick = () => this.h.cancelPlace();

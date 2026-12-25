@@ -35,6 +35,8 @@ Source: /tmp/qol/findings.md (18 findings + 7 known items). Rules from design-r7
 | Q20 | One version number (package.json is the source; Settings and CHANGELOG read it) | known | node: Settings label === package.json version === CHANGELOG top entry. |
 | Q21 | Discovery tabs: 4 tabs fit (short labels or icon + label) | 11 | browser phone: no tab label overlaps its neighbor or badge. |
 
+**Q15 note:** Owner named the bar End of Time (owner-requests.md:14); only the bubble text changes.
+
 ## Deferred
 - **Text size A++ for all text (12):** M effort, touches most CSS rules; one release in round 8 with a screenshot pass. Accessibility, so it is first in round 8.
 - **Place ×5 / ×10 and price on the place bar (10):** M effort and the placement flow is still changing (B1 companions, gathering). Round 8, after B1 settles. ⚠ Must use the same per-unit price ladder (`costGrowth 1.40`); no bulk discount.
