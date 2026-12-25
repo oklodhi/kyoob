@@ -173,6 +173,7 @@ export class UI {
   // A short note at the top. opts.important: never pushed out; waits while ambient mode is on.
   // Toasts that arrive together are spaced out; a burst of more than 3 ends in one "more" note.
   toast(title, sub = '', icon = '', opts = {}) {
+    if (this.arrival) { this.arrival.held.push([title, sub, icon, opts]); return; } // Q12: the new-world banner shows alone first
     if (document.body.classList.contains('ambient')) return this.showToast(title, sub, icon, opts); // kept or dropped there
     // A located notice (sticky: a rare scene, a chest, a cave) shows now: it never waits behind the
     // spacing of other toasts, which could hold it for many seconds (X2: a rare scene's Watch came
@@ -275,6 +276,7 @@ export class UI {
   }
   // A new world: located notices point at the old planet's caves and chests, so they go.
   clearStickyToasts() {
+    if (this.arrival) this.arrival.held = this.arrival.held.filter((h) => !(h[3] && h[3].sticky)); // the old planet's places
     for (const c of [...this.$('toasts').children]) if (c.dataset.sticky) c.remove();
     if (this.toastQ) this.toastQ = this.toastQ.filter((q) => !(q.opts && q.opts.sticky));
     this.missed = [];
@@ -475,10 +477,40 @@ export class UI {
     }
   }
 
+  // Q12: arriving on a new world. The banner shows alone for BANNER_MS; notices that come meanwhile
+  // wait. Then one card sums them up ("Arrived: 3 achievements, 1 chest · Level 4"); located
+  // notices (chests: one Q4 card) and anything else follow in order. Nothing is dropped but the
+  // achievement and level toasts the card names (the achievements wait in Discovery).
+  beginArrival() {
+    if (this.arrival) return;
+    this.arrival = { held: [] };
+    clearTimeout(this.arrivalTimer);
+    this.arrivalTimer = setTimeout(() => this.endArrival(), BANNER_MS); // worldBanner restarts it when the banner shows
+  }
+  endArrival() {
+    const a = this.arrival;
+    this.arrival = null;
+    if (!a) return;
+    const ach = a.held.filter((h) => h[3] && h[3].arrive === 'ach').length;
+    const chests = a.held.filter((h) => h[3] && h[3].arrive === 'chest').length;
+    const levels = a.held.filter((h) => h[3] && h[3].arrive === 'level').map((h) => h[3].level);
+    const parts = [ach && `${ach} achievement${ach > 1 ? 's' : ''}`, chests && `${chests} chest${chests > 1 ? 's' : ''}`].filter(Boolean);
+    const level = levels.length ? Math.max(...levels) : 0;
+    const summed = parts.length > 0;
+    if (summed) this.toast(`Arrived: ${parts.join(', ')}${level ? ` · Level ${level}` : ''}`, ach ? 'See Discovery' : '', badge('globe', '#4a8ef0', 32), { important: true });
+    for (const h of a.held) {
+      const k = h[3] && h[3].arrive;
+      if (summed && (k === 'ach' || k === 'level')) continue;
+      this.toast(...h);
+    }
+  }
   worldBanner(n, name = '') {
     const b = this.$('banner');
     b.innerHTML = `<b>World ${n}</b>${name ? `<span>${esc(name)}</span>` : ''}`;
     b.hidden = false; b.classList.remove('show'); void b.offsetWidth; b.classList.add('show');
+    // Q12: the notices wait as long as the banner shows, counted from now: building the new planet
+    // (before this, in the same drain) can take a while on a slow device.
+    if (this.arrival) { clearTimeout(this.arrivalTimer); this.arrivalTimer = setTimeout(() => this.endArrival(), BANNER_MS); }
     clearTimeout(this.bannerTimer);
     this.bannerTimer = setTimeout(() => { b.hidden = true; }, BANNER_MS);
   }
@@ -966,7 +998,7 @@ export class UI {
   }
   chestFound(ev) {
     this.toast('A chest!', `${tapWord()} it to open`, badge('chest', '#c8883a', 32), { important: true, sticky: true, key: `chest${ev.idx}`, onTap: () => this.h.focusChest && this.h.focusChest(ev.idx),
-      group: 'chest', groupTitle: (n) => `${n} chests waiting`, alive: () => { const c = this.state && this.state._w && this.state._w.chests[ev.idx]; return !!c && !c.opened; } });
+      group: 'chest', groupTitle: (n) => `${n} chests waiting`, arrive: 'chest', alive: () => { const c = this.state && this.state._w && this.state._w.chests[ev.idx]; return !!c && !c.opened; } });
   }
   // A real cave opened: a located notice; tapping it turns to the cave mouth and marks it.
   caveFound(ev) { this.toast(ev.n && ev.of ? `Hidden cave ${ev.n} of ${ev.of}` : 'A hidden cave opens', `A chest waits inside · ${tapWord(true)} to see where`, badge('cave', '#6a6a7a', 32), { important: true, sticky: true, key: `cave${ev.id}`, onTap: () => this.h.focusPlace && this.h.focusPlace(ev.mouth, { cave: ev.id }), group: 'cave', groupTitle: (n) => `${n} hidden caves open` }); }

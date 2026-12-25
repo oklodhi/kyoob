@@ -243,6 +243,7 @@ const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deploy
 function drain() {
   const evs = state.events.splice(0);
   if (evs.some((e) => SAVE_ON.has(e.kind))) requestSave();
+  if (evs.some((e) => e.kind === 'newWorld')) ui.beginArrival(); // Q12: the banner first and alone
   let puffs = 0, softN = 0;
   const toolUps = new Map(); // Q10: tool tiers bought in this drain, per tool: one toast each (Q11 may buy several)
   for (const ev of evs) {
@@ -340,11 +341,11 @@ function drain() {
       case 'pairLeaves': ui.toast('The couple moved out', 'Their home is gone'); break;
       case 'worldEnd': audio.ui('reward'); ui.toast('End of Time reached', 'Next world is ready', badge('globe', '#8a7aff', 32), { important: true }); setTimeout(() => ui.showWorldEnd(), 900); break;
       case 'newWorld': startWorld(); if (!ui.worldBanner) ui.toast(`World ${ev.world}`, FAMILIES[state._w.family].name, badge('globe', '#4a8ef0', 32)); break; // A's banner names the world
-      case 'levelUp': audio.ui('achievement'); ui.toast(`Level ${ev.level}`, 'Your collection grows', badge('crown', '#f5c83a', 32), { important: true }); break;
+      case 'levelUp': audio.ui('achievement'); ui.toast(`Level ${ev.level}`, 'Your collection grows', badge('crown', '#f5c83a', 32), { important: true, arrive: 'level', level: ev.level }); break;
       case 'achievement': {
         const a = S.ACHIEVEMENTS.find((x) => x.id === ev.id);
         audio.ui('achievement');
-        ui.toast(a.name, `${say(a.desc)} Claim ${a.gems} gems in Discovery.`, achievementIcon(a.id, 32), { name: true }); // a name: never reworded
+        ui.toast(a.name, `${say(a.desc)} Claim ${a.gems} gems in Discovery.`, achievementIcon(a.id, 32), { name: true, arrive: 'ach' }); // a name: never reworded
         break;
       }
       case 'special': {
