@@ -34,19 +34,37 @@ Do not publish `dev-build/`. It holds the developer build. The build script writ
 
 ## Build and test
 
-You need Node.js 22.
+You need Node.js 22 and Google Chrome (the browser tests drive it with a software renderer).
 
 ```
 npm install
-npm test               # rules, models and the 66-world balance bot (5 seeds)
-npm run build          # dist/ (player build) and dev-build/ (developer build)
-npm run test:browser   # 26 browser tests on the built files (needs Google Chrome)
-npm run balance s1,s2  # balance report per world
+npm run build            # dist/ (player build) and dev-build/ (developer build)
+npm run gate             # the release gate (below)
+npm run balance          # the balance suite: the 66-world bot on 5 seeds (slow; not in the gate)
+npm run balance:report s1,s2   # a balance report per world for the given seeds
 ```
+
+### The release gate
+
+`npm run gate` runs every suite in this order and stops at the first failure:
+
+1. `node build.js`
+2. the node tests: every `test/*.test.js` except the balance suite
+3. `test/browser/run.js` (the main browser tests)
+4. `test/browser/ui6.test.mjs` (UI layout and wording)
+5. every `test/browser/b7-*.js` (one script per feature or QoL release)
+
+It prints one line per suite: ok or FAIL, the time, and the suite's own summary. The full output of each suite is in `/tmp/kyoob-gate/`. On a failure it prints the last lines of that suite. `npm run gate -- b7-q1` builds and then runs only the suites whose name contains `b7-q1`. A full run takes more than an hour on a machine without a GPU.
+
+Run `npm run balance` as well when a change touches block strength, crew rates, prices, rewards or terrain.
+
+### Version and release log
+
+`package.json` holds the version. The build puts it in the Settings label, and `test/version.test.js` checks it. The release log is `CHANGELOG.md` (one row per release) plus the notes in `docs/releases/`. The ship script writes both in the release repository; a work folder without them skips the CHANGELOG check.
 
 ## Change the game
 
-All tunable numbers are in `src/content.js`. All named lists (blocks, biomes, companions, colors, weather) are in `src/data.js`. If you change block strength, crew rates, prices or terrain, run `npm test`. The full run must stay between 50 and 200 hours with zero soft locks.
+All tunable numbers are in `src/content.js`. All named lists (blocks, biomes, companions, colors, weather) are in `src/data.js`. If you change block strength, crew rates, prices or terrain, run `npm run balance`. The full run must stay between 50 and 200 hours with zero soft locks.
 
 The developer build (`dev-build/index.html`) has a **DEV** panel: dig to 90%, give shards and gems, jump worlds, start each rare event, open guarded chests, switch day and night, change the weather, start a lightning strike and show an FPS counter. It uses its own save keys (`kyoob.dev.*`), so the player save stays safe.
 

@@ -1,11 +1,13 @@
 {
   "name": "kyoob",
-  "version": "0.6.63",
-  "description": "",
+  "version": "0.6.64",
+  "description": "Kyoob: a calm idle game on a voxel cube planet (three.js web app)",
   "main": "index.js",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "balance": "node test/balance.js",
+    "gate": "node tools/gate.mjs",
+    "balance": "node --test test/balance.test.js",
+    "balance:report": "node test/balance.js",
     "build": "node build.js",
     "test:browser": "node test/browser/run.js"
   },

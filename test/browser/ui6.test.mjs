@@ -189,10 +189,34 @@ for (const [dname, dev, gap] of [['phone', PHONE, 6], ['desktop', DESKTOP, 12]])
     await clickSel(page, '[data-act="tab"][data-k="comp"]');
     await page.waitForTimeout(300);
     assert(await page.locator('#sheetBody .buffs').count() === 1, 'buff total line');
-    // Deploy one known companion by rule, then the total line shows its buff in percent.
-    const bt = await page.evaluate(() => { const k = window.__kyoob, s = k.state; const sp = '2'; s.persist.discovered[2] = s.persist.discovered[2] || 1; s.level.deployed[sp] = { variant: 0, cell: -1 }; k.ui.renderSheet(); const r = document.querySelector('#sheetBody .buffs').textContent; delete s.level.deployed[sp]; return r; });
+    // B1: a companion's buff reaches crew within its radius. Place a crew unit on the surface, then
+    // the companion by rule on a real air cell next to it; the total line shows the buff in percent.
+    const bt = await page.evaluate(() => {
+      const k = window.__kyoob, s = k.state, w = s._w, P = s.persist, G = w.G, sp = 2;
+      P.shards += 1e6;
+      let unit = null;
+      for (let i = 0; i < 50 && !unit; i++) { const c = k.life.surfaceSpot(); if (c >= 0 && k.S.placeCrew(s, 0, c).ok) unit = s.level.units[s.level.units.length - 1]; }
+      if (!unit) return 'no crew spot';
+      P.discovered[sp] = P.discovered[sp] || 1; P.unlocked[sp] = true; delete s.level.deployed[sp];
+      const x0 = unit.pos % G, y0 = ((unit.pos / G) | 0) % G, z0 = (unit.pos / (G * G)) | 0;
+      let cell = -1;
+      for (let d = 1; d <= 3 && cell < 0; d++) for (let dz = -d; dz <= d && cell < 0; dz++) for (let dy = -d; dy <= d && cell < 0; dy++) for (let dx = -d; dx <= d && cell < 0; dx++) {
+        const x = x0 + dx, y = y0 + dy, z = z0 + dz;
+        if (x < 0 || y < 0 || z < 0 || x >= G || y >= G || z >= G) continue;
+        const c = x + y * G + z * G * G;
+        if (c !== unit.pos && w.type[c] === 0 && w.reach[c] && !s.level.units.some((u) => u.pos === c)) cell = c;
+      }
+      if (cell < 0) return 'no companion spot';
+      const r = k.S.deployCompanion(s, sp, cell);
+      if (!r.ok) return `deploy: ${r.reason}`;
+      k.drain();
+      const reach = k.S.buffsAt(s, unit.pos);
+      k.ui.renderSheet();
+      return `${document.querySelector('#sheetBody .buffs').textContent} | crew gets ${JSON.stringify({ hitSpeed: reach.hitSpeed, hitPower: reach.hitPower, shards: reach.shards })}`;
+    });
     console.log('     buffs: ' + bt);
-    assert(/\+\d{1,2}% (hit|shard)/.test(bt) && !/\+0%/.test(bt), bt);
+    assert(/^Crew now: \+\d{1,3}% (Hit|Shard|hit|shard)/.test(bt) && !/\+0%/.test(bt), bt);
+    assert(/crew gets .*:0\.[1-9]/.test(bt), `the placed crew is within reach: ${bt}`);
     await clickSel(page, '#sheetClose');
     await page.evaluate(() => { const k = window.__kyoob; k.setAmbient(true); k.ui.toast('Level 9', 'test', '', { important: true }); k.ui.toast('Plain', 'dropped'); });
     assert(!(await page.locator('#toasts').innerText()).includes('Level 9'), 'not shown in ambient');
@@ -205,7 +229,9 @@ for (const [dname, dev, gap] of [['phone', PHONE, 6], ['desktop', DESKTOP, 12]])
     await page.evaluate(() => { const u = window.__kyoob.ui; for (let i = 0; i < 4; i++) u.toast('Plain ' + i); u.toast('Late', '', '', { important: true }); });
     const n0 = await page.locator('#toasts .toast', { hasText: /Plain|Late/ }).count();
     let seen = '';
-    for (let i = 0; i < 8; i++) { await page.waitForTimeout(500); seen += await page.locator('#toasts').innerText(); }
+    // The burst drains one toast per 650 ms gap; on the software GPU a frame can hold the timers for
+    // a second, so sample until both have shown (up to 15 s), not for a fixed 4 s.
+    for (let i = 0; i < 30 && !(/Late/.test(seen) && /And \d more/.test(seen)); i++) { await page.waitForTimeout(500); seen += await page.locator('#toasts').innerText(); }
     assert(/Late/.test(seen) && /And \d more/.test(seen), `burst: ${seen.replace(/\n/g, ' ')}`);
     assert(n0 <= 2, `toasts at once ${n0}`);
   });
