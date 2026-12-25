@@ -1009,8 +1009,9 @@ export function groupCounts(type) {
 
 // Price of the next tier of tool class cls: gems AND blocks from the wallet of the tool's group
 // (shovel: Soft, pick: Rock, axe: Wood). Callers check the family's max tier themselves.
-export function toolCost(state, cls) {
-  const next = state.level.tools[cls] + 1;
+export function toolCost(state, cls) { return toolCostAt(state, cls, state.level.tools[cls] + 1); }
+// The price of tier `next` of a tool (the same formula toolCost uses for the next tier).
+function toolCostAt(state, cls, next) {
   const group = TOOLS.classes[cls];
   const w = state._w;
   const gc = w.groupCount || (w.groupCount = groupCounts(w.orig ? w.orig.type : w.type));
@@ -1031,6 +1032,27 @@ export function buyTool(state, cls) {
   tiers[cls] = next;
   state.events.push({ kind: 'tool', cls, tier: next, gems: cost.gems, blocks: cost.blocks, group: cost.group });
   return { ok: true, tier: next };
+}
+// Q11: how many tiers in a row the wallet buys now (gems and blocks, each tier at its own price).
+// Reads only; the same prices and wallet as buying them one by one with buyTool.
+export function toolTiersAffordable(state, cls) {
+  if (!(cls >= 0 && cls < 3)) return 0;
+  const max = TOOLS.maxTier(state._w.family);
+  let gems = state.persist.gems, blocks = groupBalance(state, cls), n = 0;
+  for (let next = state.level.tools[cls] + 1; next <= max; next++) {
+    const c = toolCostAt(state, cls, next);
+    if (gems < c.gems || blocks < c.blocks) break;
+    gems -= c.gems; blocks -= c.blocks; n++;
+  }
+  return n;
+}
+// Q11 "Upgrade max": buyTool again and again while the wallet allows. Same costs, wallet and
+// order as tapping the buy button that many times (it is that). Returns the tiers bought.
+export function buyToolMax(state, cls) {
+  const from = state.level.tools[cls];
+  let n = 0;
+  while (n < 64 && buyTool(state, cls).ok) n++;
+  return { ok: n > 0, n, from, to: from + n };
 }
 // Takes n blocks of a group from the wallet: the most-held kinds first (ties: material order), so
 // the order is deterministic and rare kinds last longest. Lifetime counts never change.

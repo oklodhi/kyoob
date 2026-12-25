@@ -350,6 +350,7 @@ body:not(.night) #dock .dprog span { color: rgba(29, 27, 43, 0.76); }
 .row.tool .tx .tneed { font-size: 13px; font-weight: 650; color: #b05a00; }
 .night .row.tool .tx .tneed { color: #ffc070; }
 .row.tool .tx .tneed.ok { color: #1f9a52; }
+.row.tool .tx .tmax { display: flex; height: 32px; margin: 6px 0 2px; font-size: 13px; } /* Q11 */
 .row.tool .tneed .tclaim { display: inline-flex; align-items: center; gap: 3px; min-height: 32px; padding: 0 10px; margin: 2px 0; border-radius: 16px; background: linear-gradient(135deg, #f5b83a, #ffd45a); color: #4a2a00; font: inherit; font-weight: 700; }
 .row.tool .tneed .tclaim svg { width: 13px; height: 13px; }
 .night .row.tool .tx .tneed.ok { color: #6ff0a8; }

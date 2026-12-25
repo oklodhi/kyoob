@@ -583,6 +583,9 @@ export class UI {
         mid = (noB ? '' : `<span class="tprog${needB ? '' : ' met'}"><span class="tval">${TOOL_GROUP[ci]} ${fmt(have)} / ${fmt(cost.blocks)}</span><i><u style="width:${pct.toFixed(1)}%"></u></i></span>`)
           + `<span class="tneed${need ? '' : ' ok'}">${need || 'Ready to upgrade'}</span>`
           + `<span class="next">Next: ${esc(TOOLS.tierNames[next])} ${CLASS_NAMES[ci]} ×${TOOLS.mult[next]}</span>`;
+        // Q11: when the wallet buys 2 or more tiers in a row, one button buys them all (one by one).
+        const can = S.toolTiersAffordable(s, ci);
+        if (can >= 2) mid += `<button class="btn soft tmax" data-act="toolmax" data-c="${ci}" aria-label="Upgrade max: ${can} tiers, to ${esc(TOOLS.tierNames[t + can])} ×${TOOLS.mult[t + can]}">Upgrade max · ${can} → ×${TOOLS.mult[t + can]}</button>`;
         btn = `<button class="btn gem tbuy" data-act="tool" data-c="${ci}" ${needB || needG ? 'disabled' : ''}><span class="${needG ? 'short' : ''}"><i class="gi">${GEM_SVG}</i>${fmt(cost.gems)}</span>${noB ? '' : `<span class="${needB ? 'short' : ''}">${TOOL_GROUP[ci]} ${fmt(cost.blocks)}</span>`}</button>`;
       }
       h += `<div class="row tool" data-tool="${ci}"><div class="ic">${badge(['shovel', 'pick', 'axe'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40, { tier: t })}</div><div class="tx"><b>${esc(name)} <em>×${TOOLS.mult[t]}</em></b><span>Yours · on ${what}</span>${mid}</div>${btn}</div>`;
@@ -801,6 +804,7 @@ export class UI {
     switch (b.dataset.act) {
       case 'place': this.h.placeMode('crew', Number(k)); break;
       case 'tool': this.h.buyTool(Number(b.dataset.c)); this.renderSheet(); break;
+      case 'toolmax': this.h.buyToolMax(Number(b.dataset.c)); this.renderSheet(); break;
       case 'claimhint': this.tab = 'ach'; this.openSheet('disc'); break; // opens at the top: Claim all shows
       case 'claim': { const r = this.h.claim(k); if (r && r.ok) this.flyGems(b, r.gems); this.renderSheet(); break; }
       case 'claimall': { // the button hides, so keyboard focus moves on purpose to the list heading
