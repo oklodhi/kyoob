@@ -1,6 +1,6 @@
 # Kyoob release log
 
-Each release ships one change or one small group of changes. Each one passes the test gate and a team review first. Click a version for the full notes with before and after screenshots.
+Each release ships one change or one small group of changes. Each one passes the test gate and a team review first. Click a version for the full notes, with screenshots where the change is visible.
 
 | Version | Date | TL;DR |
 | --- | --- | --- |

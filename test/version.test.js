@@ -38,7 +38,8 @@ test('version: Settings renders the label with the version (source)', async () =
 
 const changelog = new URL('CHANGELOG.md', root);
 test('version: the CHANGELOG top entry equals package.json', { skip: !fs.existsSync(changelog) && 'no CHANGELOG.md in this checkout' }, () => {
-  const m = /^#+\s*\[?v?(\d+\.\d+\.\d+)/m.exec(fs.readFileSync(changelog, 'utf8'));
-  assert.ok(m, 'a version heading in CHANGELOG.md');
+  // CHANGELOG.md is a table, newest row first: | [v0.6.62](docs/releases/v0.6.62.md) | date | TL;DR |
+  const m = /^\|\s*\[v(\d+\.\d+\.\d+)\]/m.exec(fs.readFileSync(changelog, 'utf8'));
+  assert.ok(m, 'a version row in CHANGELOG.md');
   assert.equal(m[1], pkg, 'the top CHANGELOG entry');
 });
