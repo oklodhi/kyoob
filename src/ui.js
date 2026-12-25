@@ -401,6 +401,9 @@ export class UI {
     this.$('dTools').classList.toggle('on', name === 'tools');
     this.$('dDisc').classList.toggle('on', name === 'disc');
     this.renderSheet();
+    // Q3: every sheet shares one scroll body, and renderSheet keeps its scroll for redraws, so an
+    // opened sheet would start where the last one was left. Opening always starts at the top.
+    this.$('sheetBody').scrollTop = 0;
     this.h.sheetChanged(true);
   }
   closeSheet() {
