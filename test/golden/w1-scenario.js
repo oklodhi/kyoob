@@ -1,7 +1,9 @@
 // W1 golden scenario: sim-level outcomes for a fixed seed (crew hits, drops, chest and event rolls,
 // the level rng stream). The golden file was recorded from the pre-W1 build (record-w1.mjs); the
 // weather must not change any of it. Takes the sim and world modules, so the recorder can run it
-// on any build.
+// on any build. W3: lightning is a rule change (a strike breaks a block, so later crew work differs);
+// the scenario runs with env.lightning = false (older builds ignore the flag), which shows that the
+// strike stream moves no other stream. test/lightning.test.js covers the strikes themselves.
 export function scenario(S, Wd, cyrb53) {
   const airNextTo = (s, cell) => {
     const w = s._w, [x, y, z] = Wd.coords(w, cell);
@@ -26,14 +28,14 @@ export function scenario(S, Wd, cyrb53) {
   const mins = [];
   let ev = [];
   for (let k = 0; k < 600; k++) {
-    S.step(a, 1, { online: true, night: k % 300 > 150, now: 1 });
+    S.step(a, 1, { online: true, night: k % 300 > 150, now: 1, lightning: false });
     ev.push(...a.events.map((e) => JSON.stringify(e))); a.events.length = 0;
     if (k % 60 === 59) { mins.push(cyrb53(ev.join('|'))); ev = []; }
   }
   out.steps = { minutes: mins, ...sum(a), next1000: cyrb53(Array.from({ length: 1000 }, () => a._rng()).join(',')) };
   // 6 h of offline catch-up (coarse steps) from the same start.
   const b = start();
-  S.catchUp(b, 6 * 3600, { now: 1 });
+  S.catchUp(b, 6 * 3600, { now: 1, lightning: false });
   out.catchUp = { ...sum(b), events: cyrb53(b.events.map((e) => JSON.stringify(e)).join('|')) };
   return out;
 }

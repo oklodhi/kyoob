@@ -49,3 +49,20 @@ export function makeRng(key) {
   };
   return rng;
 }
+
+// The first n values of makeRng(key), written to out (no closures, no arrays): the same numbers,
+// for hot paths that only need a few draws from many short streams (W3 lightning in a long catch-up).
+export function rngFirst(key, n, out) {
+  const str = String(key), h = cyrb53(str);
+  let a = h >>> 0, b = (h / 4294967296) >>> 0, c = cyrb53(str, 1) >>> 0, d = 1;
+  for (let i = 0; i < 12 + n; i++) {
+    const t = (a + b | 0) + d | 0;
+    d = d + 1 | 0;
+    a = (b ^ b >>> 9) >>> 0;
+    b = (c + (c << 3) | 0) >>> 0;
+    c = c << 21 | c >>> 11;
+    c = (c + t | 0) >>> 0;
+    if (i >= 12) out[i - 12] = (t >>> 0) / 4294967296;
+  }
+  return out;
+}

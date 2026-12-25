@@ -17,6 +17,12 @@ const FX_N = 144;
 // X2 rare-scene glows (design-r7 item 14): GLOW_N fixed slots after the fx ring, one soft glow point
 // per lantern (≤ 30) and one for the star block. life.js writes them each frame (glowBegin, glow).
 export const GLOW_N = 32;
+// W3 lightning bolt (design-r7 item 18): BOLT_N fixed slots after the glows, in the same Points
+// draw. One bolt at a time (a new strike replaces it): a jagged line of glow points from the cloud
+// line down to the struck block, flickering for BOLT_LIFE s. Shown with reduce motion too (no
+// screen flash then; main.js). No allocation per strike or per frame.
+export const BOLT_N = 48;
+const BOLT_LIFE = 0.24, BOLT_KINKS = 7, BOLT_H = 11; // seconds; bends; height of the top over the block
 const FX_BURSTS_PER_SEC = 12;               // more breaks than this in a second: the rest show no burst
 // Which materials break with their own look. Visual only: keyed by material name (data.js MATERIALS),
 // never by block id. n: points per burst (≤ 20, design-r7 item 4 budget); low quality halves it.
@@ -110,8 +116,13 @@ export class Ambient {
     // Points: weather + life in one draw call.
     this.FX0 = PER_FACE_WEATHER * 6 + PER_FACE_LIFE * 6; // first soft-block fx slot
     this.GLOW0 = this.FX0 + FX_N;    // first rare-scene glow slot (X2)
-    this.N = this.GLOW0 + GLOW_N;
+    this.BOLT0 = this.GLOW0 + GLOW_N; // first lightning bolt slot (W3)
+    this.N = this.BOLT0 + BOLT_N;
     this.glowN = 0;
+    this.boltT = 0; this.boltLife = 0;   // a bolt shows while boltT < boltLife
+    this.boltKink = new Float32Array((BOLT_KINKS + 1) * 2); // tangent offsets of the bends (0 at both ends)
+    this.boltCount = 0;                  // bolts started (tests)
+    this.boltDrawn = 0;                  // bolt points drawn in the last frame (tests)
     const geo = new THREE.BufferGeometry();
     this.pos = new Float32Array(this.N * 3);
     this.size = new Float32Array(this.N);
@@ -147,6 +158,7 @@ export class Ambient {
     this.w = w;
     this.fam = w.family;
     this.clearSoftFx(); // a new world: no bursts from the old one
+    if (this.boltLife > 0) this.boltT = this.boltLife; // nor its bolt (cleared on the next frame)
     for (const p of this.wp) { this._discSpot(p); p.h = Math.random() * CEIL_H; }
     this.weatherOverride = null; this._readWeather(); // a new world shows its own weather (as the old re-roll did)
     this._vibeT = 0; this._readVibe();
@@ -611,6 +623,45 @@ export class Ambient {
     this.size[k] = size;
     if (i >= this.glowN) this.glowN = i + 1;
   }
+  // W3: a lightning bolt onto the block at p (planet space: its center), from BOLT_H above it along
+  // up (the face's up, an axis unit; its largest axis is used). Replaces a bolt still showing.
+  bolt(p, up) {
+    const ax = Math.abs(up.x), ay = Math.abs(up.y), az = Math.abs(up.z);
+    const axis = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2, sign = (axis === 0 ? up.x : axis === 1 ? up.y : up.z) >= 0 ? 1 : -1;
+    const F = FRAMES[axis * 2 + (sign > 0 ? 1 : 0)];
+    const K = this.boltKink;
+    for (let k = 0; k <= BOLT_KINKS; k++) {
+      const edge = k === 0 || k === BOLT_KINKS ? 0 : 1, spread = 0.35 + 0.9 * (k / BOLT_KINKS); // wider near the ground
+      K[k * 2] = edge * (Math.random() * 2 - 1) * spread; K[k * 2 + 1] = edge * (Math.random() * 2 - 1) * spread;
+    }
+    const pos = this.pos, o = this.BOLT0;
+    for (let i = 0; i < BOLT_N; i++) {
+      const s = i / (BOLT_N - 1), seg = s * BOLT_KINKS, k = Math.min(BOLT_KINKS - 1, Math.floor(seg)), f = seg - k;
+      const a = K[k * 2] + (K[k * 2 + 2] - K[k * 2]) * f, b = K[k * 2 + 1] + (K[k * 2 + 3] - K[k * 2 + 1]) * f;
+      const h = (1 - s) * BOLT_H + 0.45; // ends on the block's top
+      const j = (o + i) * 3;
+      pos[j] = p.x + F.n.x * h + F.t1.x * a + F.t2.x * b;
+      pos[j + 1] = p.y + F.n.y * h + F.t1.y * a + F.t2.y * b;
+      pos[j + 2] = p.z + F.n.z * h + F.t1.z * a + F.t2.z * b;
+    }
+    this.boltT = 0; this.boltLife = BOLT_LIFE;
+    this.boltCount++;
+  }
+  _stepBolt(dt) {
+    const o = this.BOLT0, size = this.size, col = this.col;
+    if (this.boltLife <= 0) return;
+    this.boltT += dt;
+    const t = this.boltT, live = t < this.boltLife;
+    // Bright at once, one flicker, then fade.
+    const a = !live ? 0 : (t < 0.05 ? 1 : t < 0.09 ? 0.35 : 1) * (1 - t / this.boltLife * 0.7);
+    this.boltDrawn = live ? BOLT_N : 0;
+    for (let i = 0; i < BOLT_N; i++) {
+      const k = o + i;
+      col[k * 4] = 1.6; col[k * 4 + 1] = 1.7; col[k * 4 + 2] = 2; col[k * 4 + 3] = a;
+      size[k] = live ? (i === BOLT_N - 1 ? 1.3 : 0.42 + 0.18 * (i / BOLT_N)) : 0; // a glow where it hits
+    }
+    if (!live) this.boltLife = 0;
+  }
   clearSoftFx() { if (this.fx) { this.fx.kind.fill(0); this.fxLive = 0; this.fxDirty = true; } }
 
   // ---------- per frame ----------
@@ -687,6 +738,7 @@ export class Ambient {
       size[i] = sz;
     });
     this._stepSoftFx(dt);
+    this._stepBolt(dt);
     const g = this.points.geometry;
     g.getAttribute('position').needsUpdate = true;
     g.getAttribute('aSize').needsUpdate = true;

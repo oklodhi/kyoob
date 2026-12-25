@@ -1,9 +1,9 @@
 // Kyoob: game rules. Pure and deterministic. No page, no clock, no storage.
 // The caller passes time (dt in seconds) and the real date (now, in ms) for records only.
-import { GAME, ECONOMY, TOOLS, CREW, CHESTS, POTIONS, RARE_EVENTS, RARITY, VARIANTS, VARIANT_WEIGHTS, REWARDS, BUFFS } from './content.js';
+import { GAME, ECONOMY, TOOLS, CREW, CHESTS, POTIONS, RARE_EVENTS, RARITY, VARIANTS, VARIANT_WEIGHTS, REWARDS, BUFFS, LIGHTNING } from './content.js';
 import { MATERIALS, MAT, FAMILIES, BIOMES, COMPANIONS, CREW_QUIRKS, KEEPSAKES, ACH_TIERS, ACH_WORDS, WEATHER } from './data.js';
-import { makeRng, cyrb53 } from './rng.js';
-import { generateWorld, floodReach, isDiggable, coords, NEIGHBORS6, snapshotWorld, worldFromSnapshot, fromB64 } from './world.js';
+import { makeRng, cyrb53, rngFirst } from './rng.js';
+import { generateWorld, floodReach, isDiggable, coords, NEIGHBORS6, FACES, snapshotWorld, worldFromSnapshot, fromB64 } from './world.js';
 
 export const SAVE_VERSION = 1;
 export const RUN_LENGTH = BIOMES.length; // 66
@@ -131,12 +131,13 @@ function attachWorld(state, w) {
 // Faces are staggered by weatherSec / 6, so they change at different times. The kind is a pure
 // function of (seed, world, face, period) through WEATHER[family] weights, drawn from its own
 // rng stream (`seed:weather:world:face:period`): no other stream moves, nothing is saved, and the
-// 1 s steps and the coarse catch-up give the same timeline. No gameplay effect yet (W2/W3 build on it).
+// 1 s steps and the coarse catch-up give the same timeline. Its one rule effect is lightning (W3, below).
 // state.weather (6 kinds, never saved) is the current weather; the view reads it.
+const _wxR = new Float64Array(4); // scratch draws (weatherKind, strikeOf)
 export function weatherPeriod(face, time) { return Math.floor((time + face * GAME.weatherSec / 6) / GAME.weatherSec); }
 export function weatherKind(state, face, period) {
   const list = WEATHER[state._w.family] || WEATHER[0];
-  const r = makeRng(`${state.seed}:weather:${state.world}:${face}:${period}`)();
+  const r = rngFirst(`${state.seed}:weather:${state.world}:${face}:${period}`, 1, _wxR)[0]; // = makeRng(key)()
   return list[rngPickWeighted(list, r)][0];
 }
 function rngPickWeighted(list, r) {
@@ -154,6 +155,120 @@ function updateWeather(state) {
     if (p !== state._wxPeriod[f]) { state._wxPeriod[f] = p; state.weather[f] = weatherKind(state, f, p); }
   }
 }
+
+// ---------- Lightning (W3) ----------
+// A rain storm (rain on a LIGHTNING family) gives each face period LIGHTNING.chance of one strike,
+// at a whole second inside the period. Everything about the strike (if, when, where it aims) comes
+// from its own stream `seed:weather:world:face:period:strike`: no other stream moves. The step
+// runs the strikes whose time falls in (time before the step, time after], in time order, so a
+// coarse catch-up gives the same strike times as 1 s steps (catchUp also ends a crew step at each
+// strike; the cells may differ, as the coarse crew work is approximate), and a reload (level.time
+// is saved) never repeats one. Nothing new is saved.
+// Returns { t, a, b } (t: world time; a, b: the aim point on the face, -1..1) or null.
+export function strikeOf(state, face, period) {
+  if (!LIGHTNING.families.includes(state._w.family) || weatherKind(state, face, period) !== 'rain') return null;
+  const r = rngFirst(`${state.seed}:weather:${state.world}:${face}:${period}:strike`, 4, _wxR); // = the first 4 of makeRng(key)
+  if (r[0] >= LIGHTNING.chance) return null;
+  const W = GAME.weatherSec;
+  const t = period * W - face * W / 6 + 1 + Math.floor(r[1] * (W - 1)); // never on the period's first instant
+  return { t, a: r[2] * 2 - 1, b: r[3] * 2 - 1 };
+}
+// Strikes with t0 < t <= t1, in time order (then face). Bounded: 6 faces × the periods in the span.
+function strikesIn(state, t0, t1) {
+  let out = null;
+  for (let f = 0; f < 6; f++) {
+    for (let p = weatherPeriod(f, t0), p1 = weatherPeriod(f, t1); p <= p1; p++) {
+      const s = strikeOf(state, f, p);
+      if (s && s.t > t0 && s.t <= t1) { s.face = f; (out || (out = [])).push(s); }
+    }
+  }
+  if (out && out.length > 1) out.sort((x, y) => x.t - y.t || x.face - y.face);
+  return out;
+}
+// Cells a strike must not hit or touch: crew, companions, closed chests, the pair, the guard and
+// every structure's door. The pair's home cells are checked by structure id.
+function strikeGuard(state) {
+  const busy = busyCells(state), w = state._w, L = state.level;
+  if (L.guard) busy.add(L.guard.x + w.G * (L.guard.y + w.G * L.guard.z));
+  for (const st of w.structures) if (st.door >= 0) busy.add(st.door);
+  return busy;
+}
+export function strikeAllowed(state, cell, busy = strikeGuard(state)) {
+  const w = state._w, G = w.G, p = state.level.pair;
+  const home = p && !p.homeless && p.structure >= 0 ? p.structure : -1;
+  const [x, y, z] = coords(w, cell);
+  for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+    const nx = x + dx, ny = y + dy, nz = z + dz;
+    if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) continue;
+    const j = nx + G * (ny + G * nz);
+    if (busy.has(j) || (home >= 0 && w.struct[j] === home)) return false;
+  }
+  return true;
+}
+const _sc = [0, 0, 0];
+// The face of a cell: the axis of its largest offset from the planet center (as buildVibe).
+function faceOfCell(w, i) {
+  const [x, y, z] = coords(w, i), h = w.G / 2;
+  const c0 = x - h + 0.5, c1 = y - h + 0.5, c2 = z - h + 0.5, a0 = Math.abs(c0), a1 = Math.abs(c1), a2 = Math.abs(c2);
+  const ax = a0 >= a1 ? (a0 >= a2 ? 0 : 2) : (a1 >= a2 ? 1 : 2);
+  return ax * 2 + ((ax === 0 ? c0 : ax === 1 ? c1 : c2) > 0 ? 1 : 0);
+}
+// The frontier cells of face f nearest the aim point (a, b), at most n: by distance across the face,
+// then the highest first, then the cell index (the frontier's order never matters).
+function strikeCandidates(state, f, a, b, n) {
+  const w = state._w, F = FACES[f], G = w.G, h = G / 2, best = [];
+  if (!w.cellFace) { w.cellFace = new Int8Array(w.N); for (let i = 0; i < w.N; i++) w.cellFace[i] = faceOfCell(w, i); } // derived, never saved
+  const pa = a * h, pb = b * h, cf = w.cellFace, c = _sc;
+  for (const i of w.frontier) {
+    if (cf[i] !== f) continue;
+    c[0] = i % G; c[1] = ((i / G) | 0) % G; c[2] = (i / (G * G)) | 0;
+    const du = c[F.u] - h + 0.5 - pa, dv = c[F.v] - h + 0.5 - pb;
+    const d = du * du + dv * dv, ht = (c[F.axis] - h + 0.5) * F.sign;
+    if (best.length === n) { const l = best[n - 1]; if (d > l.d || (d === l.d && (ht < l.ht || (ht === l.ht && i > l.i)))) continue; }
+    let k = best.length < n ? best.length : n - 1;
+    while (k > 0) { const q = best[k - 1]; if (q.d < d || (q.d === d && (q.ht > ht || (q.ht === ht && q.i < i)))) break; best[k] = q; k--; }
+    best[k] = { d, ht, i };
+  }
+  return best.map((x) => x.i);
+}
+// One strike on face f aimed at (a, b): the first allowed candidate breaks; shards go to the player
+// like a crumble (source 'weather'); it counts in Dug and progress, never as found by the player.
+// t: the strike's time (for the event). Returns the cell, or -1 (no allowed cell: no strike).
+function strike(state, f, a, b, t) {
+  const w = state._w;
+  const busy = strikeGuard(state);
+  const cell = strikeCandidates(state, f, a, b, LIGHTNING.tries).find((c) => strikeAllowed(state, c, busy));
+  if (cell === undefined) return -1;
+  const mat = MATERIALS[w.type[cell]].name, s0 = state.persist.shards;
+  const st = state.persist.stats;
+  st.lightning = (st.lightning || 0) + 1;
+  state.events.push({ kind: 'lightning', cell, face: f, mat, t, shards: 0 }); // t: the strike's own time (inside this step)
+  const ev = state.events[state.events.length - 1];
+  applyDamage(state, cell, w.hp[cell] + 1, 'weather');
+  ev.shards = state.persist.shards - s0; // the struck block and any loose piece that fell with it
+  return cell;
+}
+// The first strike time in (t0, t1], or -1. Scans in windows of 2 periods, so a long span stops
+// at the first strike (cost: the periods up to it).
+function nextStrikeTime(state, t0, t1) {
+  if (!LIGHTNING.families.includes(state._w.family)) return -1;
+  for (let a = t0; a < t1;) {
+    const b = Math.min(t1, a + 2 * GAME.weatherSec);
+    const list = strikesIn(state, a, b);
+    if (list) return list[0].t;
+    a = b;
+  }
+  return -1;
+}
+function stepLightning(state, t0, t1, env) {
+  if (env.lightning === false || !(t1 > t0)) return;
+  const list = strikesIn(state, t0, t1);
+  if (!list) return;
+  const stopAt = GAME.gate * state._w.totalHp; // offline, nothing digs past the world end (as the crew)
+  for (const s of list) { if (!env.online && state.level.dealt >= stopAt) return; strike(state, s.face, s.a, s.b, s.t); }
+}
+// Dev and tests: a strike on face f now, aimed at (a, b) (default: the face center).
+export function devStrike(state, f, a = 0, b = 0) { return strike(state, f, a, b, state.level.time); }
 
 // Face vibe: each face's top 3 ground layers and its structure blocks. As they break, the
 // face's weather, life and clouds fade in proportion. Always built from the PRISTINE world
@@ -1688,6 +1803,7 @@ export function step(state, dt, env = {}) {
   const L = state.level;
   if (env.now) state.now = env.now;
   if (!env.online && L.endOffered) return; // idle digging stops at the world end
+  const t0 = L.time;
   L.time += dt;
   state.persist.stats.playSec += dt;
   if (env.ambient) state.persist.stats.ambientSec += dt;
@@ -1713,9 +1829,10 @@ export function step(state, dt, env = {}) {
     healDamage(state);
     checkAchievements(state, env.now || 0);
   }
+  stepLightning(state, t0, L.time, env); // W3: strikes in (t0, time], after the crew (same order on both step paths)
   seatStar(state); // X2: never floating or buried
   checkGate(state);
-  updateWeather(state); // W1: a pure function of level.time (no effect on the rules yet)
+  updateWeather(state); // W1: a pure function of level.time
   L.rng = state._rng.state();
 }
 
@@ -1764,6 +1881,14 @@ export function catchUp(state, seconds, env = {}, opts = {}) {
       // A potion ends inside a step: end the step there, so its effect is not stretched.
       for (const p of L.potions) if (p.left > 0) dt = Math.min(dt, Math.max(1, Math.ceil(p.left)));
       dt = Math.min(dt, left);
+      // W3: with crew, a step ends at the next lightning strike, so the crew's work before it and
+      // the strike apply in time order (as on the 1 s path) and the gate check sees them in order.
+      // The strike times and count match the 1 s path; the cells may still differ (the crew's coarse
+      // work is approximate). Without crew nothing moves between strikes: one step keeps them all.
+      if (L.units.length && env.lightning !== false) {
+        const ts = nextStrikeTime(state, L.time, L.time + dt);
+        if (ts > 0) dt = ts - L.time;
+      }
     }
     step(state, dt, coarse ? ec : e);
     done += dt; steps++;

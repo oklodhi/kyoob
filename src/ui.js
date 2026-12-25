@@ -91,6 +91,8 @@ export class UI {
         </div>
       </div>
       <div id="rareGlow" aria-hidden="true"></div>
+      <div id="skyFlash" aria-hidden="true"></div>
+      <div id="boltChip" aria-hidden="true"></div>
       <div id="toasts" aria-live="polite"></div>
       <div id="effects"></div>
       <div id="placing" class="glass" hidden><span id="placeText"></span><button id="placeCancel">Done</button></div>
@@ -282,6 +284,30 @@ export class UI {
     g.classList.add('pulse');
     clearTimeout(this.glowTimer);
     this.glowTimer = setTimeout(() => g.classList.remove('pulse'), 2200);
+  }
+  // W3 lightning: a short white sky flash over the planet (none with reduce motion; the caller skips it).
+  skyFlash() {
+    const g = this.$('skyFlash');
+    if (!g) return false;
+    g.classList.remove('on');
+    void g.offsetWidth; // restart the animation
+    g.classList.add('on');
+    clearTimeout(this.flashTimer);
+    this.flashTimer = setTimeout(() => g.classList.remove('on'), 300);
+    return true;
+  }
+  // W3 lightning: a tiny "+N shards" chip at the strike (screen x, y). One element, reused.
+  boltChip(x, y, shards) {
+    const c = this.$('boltChip');
+    if (!c) return false;
+    c.textContent = `+${fmt(shards)} shards`;
+    c.style.left = `${Math.round(x)}px`; c.style.top = `${Math.round(y)}px`;
+    c.classList.remove('on');
+    void c.offsetWidth;
+    c.classList.add('on');
+    clearTimeout(this.chipTimer);
+    this.chipTimer = setTimeout(() => c.classList.remove('on'), 1500);
+    return true;
   }
   dropToast(t) {
     if (t.classList.contains('out')) return;

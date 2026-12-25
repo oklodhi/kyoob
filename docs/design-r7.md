@@ -399,7 +399,7 @@ The tester could not find a chest in 12 hours. With the badge and the arrow, a f
 
 **Lightning (the only rule change).** During a rain storm on a face, each 5-minute weather period has a **25% chance of 1 strike**, at a time inside the period. The strike breaks one exposed surface block of that face (a cell in the frontier on that face). Shards go to the player like a crumble (source `'weather'`); it counts in "Dug" and in progress; it never counts as "found by the player" (no new block toast). A strike **never** hits a cell that holds or touches a crew unit, a companion, a chest, a door, or the pair's home; if the chosen cell is not allowed, it tries the next frontier cell on that face (max 20 tries), else no strike. So lightning never hurts crew. Expected: ~2 strikes per hour on a stormy family: rare and harmless to balance (< 0.1% of a world).
 
-**Determinism.** Today the view picks weather with `Math.random()` (ambient.js line ~108). Weather moves into the sim: `weatherAt(state, face, time)` = a hash of (seed, world, face, period = floor(time / weatherSec)) through `WEATHER[family]` weights. No saved field. The view reads it. Strikes come from the same hash, so catch-up gives the same strikes.
+**Determinism.** Today the view picks weather with `Math.random()` (ambient.js line ~108). Weather moves into the sim: `weatherAt(state, face, time)` = a hash of (seed, world, face, period = floor(time / weatherSec)) through `WEATHER[family]` weights. No saved field. The view reads it. Strikes come from the same hash, so catch-up gives the same strike times; cells may differ in catch-up.
 
 ### Code
 - sim.js: `weatherAt`, and in `step()` per whole second: if a strike time falls in this second → `strike(state, face)`, event `{kind:'lightning', cell}`. Catch-up coarse steps loop over the periods inside the step (bounded: ≤ 6 faces × periods).
@@ -413,7 +413,7 @@ The tester could not find a chest in 12 hours. With the badge and the arrow, a f
 ### Acceptance
 - node: `weatherAt` is the same for the same seed/world/face/time on two runs; weights follow `WEATHER` (10,000 samples within ±3%).
 - node: over 10 simulated hours on a family-0 world: strikes ≤ 30 and ≥ 5; no strike ever on a cell touching a unit, companion, chest, door or the pair's home; strikes add shards and `matBlocks`, not `blocksFound`.
-- node: catch-up of 2 h and 1 s steps give the same strike cells.
+- node: catch-up of 2 h and 1 s steps give the same strike times and count; cells may differ in catch-up (coarse crew work is approximate by design).
 - browser: dev weather "snow" on a face → after 120 s the cover uniform for that face ≥ 0.95; "clear" → it falls. Screenshot before/after for the release log.
 - browser perf case: unchanged ±1 ms.
 

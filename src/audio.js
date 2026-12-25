@@ -174,6 +174,13 @@ export class Audio {
     // wanderer's flute motif (a soft pentatonic phrase, after the rare sting).
     else if (kind === 'roar') { this._tone(t + 1, 1.3, 90, 150, 0.18, 'sawtooth'); this._tone(t + 2.3, 0.9, 150, 70, 0.14, 'sawtooth'); this._noise(t + 1, 2.2, 380, 0.7, 0.16, 'lowpass'); }
     else if (kind === 'flute') [784, 880, 1047, 880, 784, 659, 784].forEach((f, i) => this._tone(t + 1 + i * 0.32, i === 6 ? 0.9 : 0.36, f, f * 1.003, 0.05, 'triangle'));
+    // W3: thunder after a lightning strike: a crack 0.5 s later, then a low rolling rumble (main.js
+    // throttles it: at most one per THUNDER_GAP).
+    else if (kind === 'thunder') {
+      this._noise(t + 0.5, 0.18, 2400, 0.7, 0.16, 'bandpass');
+      this._noise(t + 0.55, 2.4, 160, 0.6, 0.3, 'lowpass');
+      this._tone(t + 0.55, 1.6, 70, 40, 0.12, 'sine');
+    }
     else if (kind === 'upgrade') { this._tone(t, 0.3, 330, 990, 0.1, 'triangle'); this._noise(t + 0.1, 0.2, 5000, 2, 0.06); }
   }
 

@@ -196,6 +196,34 @@ function softBreak(ev) {
   return shown;
 }
 
+// W3: a lightning strike. The block breaks wherever it is (the sim). The bolt draws in the scene
+// (the planet hides it on the far side). The sky flash, the thunder and the "+shards" chip come only
+// when the struck block is visible: on screen, on the near side, and the view is drawing. No flash
+// with reduce motion; no camera shake. Thunder at most once per THUNDER_GAP_MS. Counters for tests.
+const THUNDER_GAP_MS = 6000;
+const _ltP = new THREE.Vector3(), _ltU = new THREE.Vector3(), _ltW = new THREE.Vector3(), _ltC = new THREE.Vector3(), _ltN = new THREE.Vector3();
+const lightningFx = { strikes: 0, bolts: 0, flashes: 0, thunders: 0, thunderSkipped: 0, chips: 0, hidden: 0, lastThunder: -1e9, last: null };
+function lightning(ev) {
+  lightningFx.strikes++;
+  const p = renderer.cellPos(ev.cell, _ltP), up = life.upFor(ev.cell, _ltU);
+  ambientFx.bolt(p, up); lightningFx.bolts++;
+  // Visible: the block's top on screen and facing the camera (not on the far side).
+  renderer.toWorld(_ltW.copy(p).addScaledVector(up, 0.5), _ltW);
+  const sp = renderer.toScreen(_ltW);
+  const toCam = _ltC.setFromMatrixPosition(renderer.camera.matrixWorld).sub(_ltW);
+  const facing = toCam.dot(_ltN.copy(up).applyQuaternion(renderer.planet.quaternion)) > 0;
+  const visible = !renderPaused && !document.hidden && facing && !sp.behind && sp.x > 0 && sp.y > 0 && sp.x < renderer.vw && sp.y < renderer.vh;
+  let chip = false;
+  if (visible) {
+    if (!settings.reduceMotion && ui.skyFlash()) lightningFx.flashes++;
+    const t = now();
+    if (t - lightningFx.lastThunder >= THUNDER_GAP_MS) { lightningFx.lastThunder = t; audio.ui('thunder'); lightningFx.thunders++; } else lightningFx.thunderSkipped++;
+    if (ev.shards > 0) chip = ui.boltChip(sp.x, sp.y, ev.shards);
+  } else lightningFx.hidden++;
+  if (chip) lightningFx.chips++;
+  lightningFx.last = { cell: ev.cell, face: ev.face, shards: ev.shards, chip, visible };
+}
+
 // ---------- Events from the sim ----------
 const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deployPair', 'chest', 'chestFound', 'rare', 'tool', 'levelUp', 'special', 'blockFound', 'discover', 'star']);
 function drain() {
@@ -227,6 +255,7 @@ function drain() {
         ambientFx.blastFx(renderer.cellPos(ev.cell, _blastP), life.upFor(ev.cell, _blastU), ev.mat, !settings.reduceMotion); // ev.mat: the target may have broken
         break;
       }
+      case 'lightning': lightning(ev); break; // W3: bolt, sky flash, thunder, "+shards" chip (the break event follows)
       case 'caveAir': for (const c of ev.cells) renderer.markCell(c); break;
       case 'flow': renderer.markCell(ev.from); renderer.markCell(ev.to); break; // L2: a liquid moved one cell
       case 'obsidian': renderer.markCell(ev.cell); break;                       // L2: lava met water
@@ -808,4 +837,5 @@ window.__kyoob = {
   requestSave,
   pauseRender(v) { renderPaused = v; },
   get lastWatch() { return lastWatch; },
+  lightningFx,
 };

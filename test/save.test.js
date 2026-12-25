@@ -89,7 +89,7 @@ const calibrate = () => { let s = 0; for (let k = 0; k < 8; k++) s += calFill(20
 test('catch-up: 30 days is fast and bounded, with and without crew', () => {
   // Two bounds, neither on raw wall time (that differs 2x between machines and with load):
   // 1. Steps (deterministic): the coarse path keeps 30 days to a few hundred steps
-  //    (now 1, 255 and 317; 1 s steps would be 2.6 million).
+  //    (now 1, 255 and 317 without lightning; 1 s steps would be 2.6 million).
   // 2. Cost: catch-up time / calibration time, each the best of 3 runs taken in turn, so both
   //    see the same load. Now about 8.5-12 (2-core machine, Node 22); a 2x slower step is 17+.
   const cases = [[[], 2], [[[0, 1]], 400], [[[1, 2], [3, 1]], 450]].map(([crew, maxSteps]) => ({ crew, maxSteps, text: withCrew(crew), best: Infinity }));
@@ -97,7 +97,10 @@ test('catch-up: 30 days is fast and bounded, with and without crew', () => {
   const run = (c) => {
     const s = load(c.text), track = {};
     const ms = time(() => S.catchUp(s, 30 * 86400, {}, { track }));
-    assert.ok(track.finished && track.steps <= c.maxSteps, `crew ${JSON.stringify(c.crew)}: ${track.steps} steps, limit ${c.maxSteps}`);
+    // W3: with crew a step also ends at each lightning strike (time order), and a strike that drops
+    // sand runs a few 1 s fall steps: at most 2 more steps per strike.
+    const lim = c.maxSteps + (c.crew.length ? 2 * (s.persist.stats.lightning || 0) : 0);
+    assert.ok(track.finished && track.steps <= lim, `crew ${JSON.stringify(c.crew)}: ${track.steps} steps, limit ${lim} (${s.persist.stats.lightning || 0} strikes)`);
     assert.ok(S.progress(s) < GAME.gate + 0.01, 'no idle progress past the world end');
     return ms;
   };

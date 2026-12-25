@@ -65,6 +65,16 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 #rareGlow { position: fixed; inset: 0; z-index: 5; pointer-events: none; opacity: 0; box-shadow: inset 0 0 70px 24px rgba(255, 196, 58, 0.8), inset 0 0 180px 40px rgba(255, 170, 40, 0.35); }
 #rareGlow.pulse { animation: rareGlow 2s ease-in-out; }
 body.reduce-motion #rareGlow.pulse { animation: none !important; }
+/* W3 lightning: a short sky flash (none with reduce motion) and a tiny "+shards" chip at the strike. */
+#skyFlash { position: fixed; inset: 0; z-index: 4; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at 50% 15%, rgba(240, 246, 255, 0.7), rgba(215, 228, 255, 0.3) 70%); }
+#skyFlash.on { animation: skyFlash 0.12s ease-out; }
+body.reduce-motion #skyFlash.on { animation: none !important; }
+@keyframes skyFlash { 0% { opacity: 0.9; } 40% { opacity: 0.35; } 55% { opacity: 0.7; } 100% { opacity: 0; } }
+#boltChip { position: fixed; left: 0; top: 0; z-index: 6; pointer-events: none; opacity: 0; transform: translate(-50%, -130%); padding: 3px 8px; border-radius: 10px; background: rgba(30, 40, 90, 0.78); color: #e8f0ff; font: 700 12px/1.2 system-ui, sans-serif; white-space: nowrap; box-shadow: 0 0 0 1px rgba(190, 215, 255, 0.5); }
+#boltChip.on { animation: boltChip 1.4s ease-out forwards; }
+body.reduce-motion #boltChip.on { animation-name: boltChipStill; }
+@keyframes boltChip { 0% { opacity: 0; translate: 0 6px; } 12% { opacity: 1; translate: 0 0; } 70% { opacity: 1; } 100% { opacity: 0; translate: 0 -16px; } }
+@keyframes boltChipStill { 0% { opacity: 0; } 10% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
 @keyframes rareGlow { 0% { opacity: 0; } 30% { opacity: 1; } 55% { opacity: 0.5; } 75% { opacity: 0.85; } 100% { opacity: 0; } }
 .toast.out { animation: toastOut 0.3s ease-in forwards; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(-8px) scale(0.96); } }

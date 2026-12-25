@@ -11,6 +11,7 @@ Kyoob is a calm idle game on a voxel cube planet. You dig the planet block by bl
 - One tool set (shovel, pick, axe) serves you and the whole crew. Tools reset at each new world.
 - Damage heals: a block that the crew stops hitting heals after 5 seconds. Tap damage heals after 30 seconds.
 - Break a block with your own tap to add its kind to your block collection (Discovery > Blocks).
+- In a rain storm, lightning now and then breaks a surface block. It never hits crew, companions, chests, doors or the couple's home. Its shards go to you.
 - Earned achievements wait in Discovery. Tap **Claim** to take their gems.
 - At 90% of End of Time, the **Next world** button opens. Pick a reward, then go to the next world.
 - After 2 minutes without input, the game goes into ambient mode: a clock above the planet and a progress bar below it. The first touch wakes the game and does not dig. Settings > Ambient mode sets the delay or turns it off.
@@ -47,7 +48,7 @@ npm run balance s1,s2  # balance report per world
 
 All tunable numbers are in `src/content.js`. All named lists (blocks, biomes, companions, colors, weather) are in `src/data.js`. If you change block strength, crew rates, prices or terrain, run `npm test`. The full run must stay between 50 and 200 hours with zero soft locks.
 
-The developer build (`dev-build/index.html`) has a **DEV** panel: dig to 90%, give shards and gems, jump worlds, start each rare event, open guarded chests, switch day and night, change the weather and show an FPS counter. It uses its own save keys (`kyoob.dev.*`), so the player save stays safe.
+The developer build (`dev-build/index.html`) has a **DEV** panel: dig to 90%, give shards and gems, jump worlds, start each rare event, open guarded chests, switch day and night, change the weather, start a lightning strike and show an FPS counter. It uses its own save keys (`kyoob.dev.*`), so the player save stays safe.
 
 ## Files
 

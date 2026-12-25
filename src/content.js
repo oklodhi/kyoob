@@ -32,6 +32,12 @@ export const GAME = {
   cloudsPerFace: 3,      // clouds on a face at full vibe; fewer as the face is dug
 };
 
+// W3 lightning (design-r7 item 18): during a rain storm (rain on these families) each face's
+// weather period has `chance` of one strike; it breaks one frontier cell of that face, trying the
+// `tries` frontier cells nearest the strike point until one is clear of crew, companions, chests,
+// doors and the pair's home.
+export const LIGHTNING = { families: [0, 1, 4], chance: 0.25, tries: 20 };
+
 // Shards: 1 per hit point dealt, times the material value.
 // Gems: from world clears, shard conversion, achievements and Star Shower's star.
 export const ECONOMY = {

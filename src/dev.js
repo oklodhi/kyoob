@@ -31,6 +31,13 @@ btn('Potion chest', () => { const s = K().state; const c = s._w.chests.find((x) 
 btn('Discover all', () => { const s = K().state; for (let i = 0; i < 42; i++) K().S.discover(s, i, i % 6); });
 btn('Day / night', () => { const st = K().state.meta.settings; st.sky = st.sky === 'night' ? 'day' : 'night'; K().ui.h.setting('sky', st.sky); });
 btn('Weather: next', () => { const kinds = ['clear', 'rain', 'snow', 'petals', 'fireflies', 'embers', 'ash', 'motes', 'starfall', 'bubbles', 'dust']; const r = K().renderer; r.setWeather(kinds[(kinds.indexOf(r.weather) + 1) % kinds.length]); });
+// W3: a lightning strike now on the face that faces the camera (the sim's own strike path).
+btn('Lightning', () => {
+  const R = K().renderer, cam = R.camera.position.clone().normalize(), n = cam.clone();
+  let f = 0, best = -2;
+  for (let k = 0; k < 6; k++) { n.set(0, 0, 0).setComponent(k >> 1, k & 1 ? 1 : -1).applyQuaternion(R.planet.quaternion); const d = n.dot(cam); if (d > best) { best = d; f = k; } }
+  K().S.devStrike(K().state, f, Math.random() - 0.5, Math.random() - 0.5);
+});
 btn('Ambient now', () => K().setAmbient(true));
 btn('FPS overlay', () => { K().fpsOn = !K().fpsOn; K().showFps(K().fpsOn); });
 btn('Reset dev save', () => { for (const k of Object.keys(localStorage)) if (k.startsWith('kyoob.dev.')) localStorage.removeItem(k); location.reload(); });
