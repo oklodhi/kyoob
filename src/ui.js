@@ -544,6 +544,7 @@ export class UI {
   toolsHTML(s) {
     const L = s.level, P = s.persist;
     const max = TOOLS.maxTier(s._w.family);
+    const waiting = this.unclaimedGems(s); // Q5: gems earned but not yet claimed
     let h = '<p class="lead">For you and your crew. Resets each world.</p>';
     TOOLS.classes.forEach((cls, ci) => {
       const t = L.tools[ci], next = t + 1;
@@ -559,8 +560,12 @@ export class UI {
         const cost = S.toolCost(s, ci), have = S.groupBalance(s, ci);
         const needB = Math.max(0, cost.blocks - have), needG = Math.max(0, cost.gems - P.gems);
         const pct = cost.blocks > 0 ? Math.min(100, (100 * have) / cost.blocks) : 100;
+        // Q5: when the unclaimed achievement gems cover the missing gems, say where they are; the
+        // hint is a button to Discovery > Achievements (Claim all at its top).
+        const hint = needG && waiting >= needG ? `<button class="tclaim" data-act="claimhint">Claim ${GEM_SVG}${fmt(waiting)} in Discovery</button>` : '';
         const gemsTxt = `${fmt(needG)} more gem${needG === 1 ? '' : 's'}`;
-        const need = needB ? `Dig ${fmt(needB)} more ${TOOL_WORD[ci]}${needG ? ` · ${gemsTxt}` : ''}` : needG ? `Need ${gemsTxt}` : '';
+        const need = hint ? (needB ? `Dig ${fmt(needB)} more ${TOOL_WORD[ci]} · ${hint}` : hint)
+          : needB ? `Dig ${fmt(needB)} more ${TOOL_WORD[ci]}${needG ? ` · ${gemsTxt}` : ''}` : needG ? `Need ${gemsTxt}` : '';
         mid = `<span class="tprog${needB ? '' : ' met'}"><span class="tval">${TOOL_GROUP[ci]} ${fmt(have)} / ${fmt(cost.blocks)}</span><i><u style="width:${pct.toFixed(1)}%"></u></i></span>`
           + `<span class="tneed${need ? '' : ' ok'}">${need || 'Ready to upgrade'}</span>`
           + `<span class="next">Next: ${esc(TOOLS.tierNames[next])} ${CLASS_NAMES[ci]} ×${TOOLS.mult[next]}</span>`;
@@ -570,6 +575,7 @@ export class UI {
     });
     return h;
   }
+  unclaimedGems(s) { const P = s.persist; return S.ACHIEVEMENTS.reduce((t, a) => t + (P.ach[a.id] && !P.claimed[a.id] ? a.gems : 0), 0); }
   toolAffordable(s) {
     if (!s._w) return false;
     const max = TOOLS.maxTier(s._w.family);
@@ -781,6 +787,7 @@ export class UI {
     switch (b.dataset.act) {
       case 'place': this.h.placeMode('crew', Number(k)); break;
       case 'tool': this.h.buyTool(Number(b.dataset.c)); this.renderSheet(); break;
+      case 'claimhint': this.tab = 'ach'; this.openSheet('disc'); break; // opens at the top: Claim all shows
       case 'claim': { const r = this.h.claim(k); if (r && r.ok) this.flyGems(b, r.gems); this.renderSheet(); break; }
       case 'claimall': { // the button hides, so keyboard focus moves on purpose to the list heading
         const r = this.h.claimAll(); if (r && r.ok) this.flyGems(b, r.gems); this.renderSheet();
