@@ -13,6 +13,7 @@ import { skyFor, liquidShare } from './sky.js';
 import { CEIL_H } from './ambient.js';
 import { GAME } from './content.js';
 import { isDiggable } from './world.js';
+import { CoverTrack, COVER_RISE } from './weatherfx.js';
 
 const CHUNK = 8;
 // Texture pattern per material: 0 pixels, 1 grass, 2 stone, 3 planks, 4 log, 5 bricks, 6 cobble, 7 leaves, 8 fine grain.
@@ -90,8 +91,13 @@ export class Renderer {
       // uShadow: the dragon's shadow, a soft dark blob straight under it (xyz: direction from the planet
       // center, its length the darkness 0..1; w: radius in blocks). uWarm: a campfire glow (xyz: center,
       // planet space; w: radius in blocks, 0 = off). Not real lights: no new draw call or light.
-      uShadow: { value: new THREE.Vector4() }, uWarm: { value: new THREE.Vector4() } };
+      uShadow: { value: new THREE.Vector4() }, uWarm: { value: new THREE.Vector4() },
+      // W2 weather on the blocks (design-r7 item 18; weatherfx.js): per planet face, uCover = snow,
+      // wet, settled tint amount (0..1) and tint kind; uWxAcc = that face's weather seconds per
+      // channel this session, against each newly exposed top's stamp (aWx), so fresh ground starts bare.
+      uCover: { value: Array.from({ length: 6 }, () => new THREE.Vector4()) }, uWxClock: { value: 0 }, uWxAcc: { value: Array.from({ length: 6 }, () => new THREE.Vector3()) } };
     this._workN = 0;
+    this.cover = new CoverTrack();
     this._setupLights();
     this._setupSky();
     this._setupMaterials();
@@ -171,10 +177,19 @@ export class Renderer {
         .replace('#include <common>', `#include <common>
           attribute vec2 aEdge; attribute float aAO; attribute vec3 aAccent; attribute float aSeed; attribute float aKind; attribute float aGlow; attribute float aPat;
           varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;
-          uniform int uWorkN; uniform vec4 uWork[${WORK_MAX}]; varying vec3 vWork; varying vec3 vKyP;`)
+          uniform int uWorkN; uniform vec4 uWork[${WORK_MAX}]; varying vec3 vWork; varying vec3 vKyP;
+          varying vec4 vCover; varying vec2 vFx; uniform vec4 uCover[6];${liquid ? '' : ' attribute vec3 aWx; uniform vec3 uWxAcc[6];'}`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>
           vEdge = aEdge; vAO = aAO; vAccent = aAccent; vSeed = aSeed; vKind = aKind; vGlow = aGlow; vPat = aPat;
           vWork = vec3(0.0); vKyP = position;
+          vCover = vec4(0.0); vFx = vec2(0.0);
+          ${liquid ? '' : `{ // W2: this face's planet face from its normal (0 -x, 1 +x, 2 -y, 3 +y, 4 -z, 5 +z), as world.js FACES.
+            // Only sky-open tops carry a real stamp in aWx (others: 1e9, so the cap is 0).
+            int kyF = int(dot(abs(normal), vec3(0.0, 2.0, 4.0)) + step(0.0, normal.x + normal.y + normal.z) + 0.5);
+            vec4 kyC = uCover[kyF];
+            vec3 kyCap = clamp((uWxAcc[kyF] - aWx) * vec3(${COVER_RISE.map((r) => (1 / r).toFixed(6)).join(', ')}), 0.0, 1.0);
+            vCover = vec4(min(kyC.xyz, kyCap), kyC.w);
+          }`}
           {
             // This face's cell center: the face plane half a block in, then back from the corner.
             vec3 kyN = abs(normal);
@@ -188,14 +203,22 @@ export class Renderer {
               else if (kind < 2.5) vWork.y = max(vWork.y, k);
               else vWork.z = max(vWork.z, max(k, 0.001)); // swallow: > 0 marks the cell even at k = 0
             }
+            // W2: whole-block weather effects (fireflies glow, ember pulse, bubble shimmer) follow the
+            // cell's own planet face (its center's farthest axis), on every face of the block.
+            vec3 kyA = abs(kyC); float kyM = max(max(kyA.x, kyA.y), kyA.z);
+            int kyPF = kyA.x >= kyM ? (kyC.x > 0.0 ? 1 : 0) : kyA.y >= kyM ? (kyC.y > 0.0 ? 3 : 2) : (kyC.z > 0.0 ? 5 : 4);
+            vFx = uCover[kyPF].zw;
           }`);
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', `#include <common>
           uniform float uTime; uniform float uGlow; uniform float uNight; uniform float uWorkSwirl;
           uniform vec4 uShadow; uniform vec4 uWarm; varying vec3 vKyP;
           varying vec2 vEdge; varying float vAO; varying vec3 vAccent; varying float vSeed; varying float vKind; varying float vGlow; varying float vPat;
-          varying vec3 vWork;
+          varying vec3 vWork; varying vec4 vCover; varying vec2 vFx; uniform float uWxClock;
           float h21(vec2 p){ p = fract(p*vec2(123.34, 456.21)); p += dot(p, p+45.32); return fract(p.x*p.y); }
+          // W2: smooth value noise (4 hashes): soft, irregular puddle and snow patches.
+          float kyVn(vec2 q){ vec2 i = floor(q), f = fract(q); f = f * f * (3.0 - 2.0 * f);
+            return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }
           // Height of the texture at a texel (0..1): each material has its own pattern.
           float texH(vec2 uv, float pat, float seed) {
             vec2 c = floor(uv * 8.0);
@@ -212,7 +235,11 @@ export class Renderer {
           }`)
         .replace('#include <color_fragment>', `#include <color_fragment>
           // Swallow (A4): kyE is this texel's place on the shrunk, turned block face; outside it, the vortex.
-          vec2 kyE = vEdge; float kyVortex = 0.0;
+          vec2 kyE = vEdge; float kyVortex = 0.0; float kyWet = 0.0, kyPud = 0.0, kyMote = 0.0, kySnow = 0.0;
+          // W2: work cells (A3 drain, A4 swallow) win over the weather: their cell drops its cover.
+          float kyFree = (1.0 - vWork.x) * (1.0 - step(0.0001, vWork.z));
+          vec4 kyCv = vec4(vCover.xyz * kyFree, vCover.w);
+          float kyFx = vFx.x * kyFree, kyFk = vFx.y;
           if (vWork.z > 0.0) {
             float kyS = 1.0 - ${(1 - SWALLOW_MIN).toFixed(3)} * vWork.z;
             float kyA = uWorkSwirl * (vWork.z * ${(SWALLOW_TURNS * 2 * Math.PI).toFixed(3)} + uTime * ${SWALLOW_SPIN.toFixed(2)});
@@ -233,11 +260,46 @@ export class Renderer {
             float rimL = 1.0 - smoothstep(0.0, 0.09, kyE.x), rimR = 1.0 - smoothstep(0.0, 0.09, 1.0 - kyE.x);
             float rimT = 1.0 - smoothstep(0.0, 0.09, 1.0 - kyE.y), rimB = 1.0 - smoothstep(0.0, 0.09, kyE.y);
             diffuseColor.rgb *= 1.0 + 0.1 * max(rimL, rimT) - 0.16 * max(rimR, rimB);
-            ${liquid ? 'diffuseColor.rgb *= 0.93 + 0.07 * sin(uTime * 0.9 + kyE.y * 6.0 + sin(kyE.x * 4.0 + uTime * 0.5) + vSeed * 6.0);' : ''}
+            ${liquid ? `diffuseColor.rgb *= 0.93 + 0.07 * sin(uTime * 0.9 + kyE.y * 6.0 + sin(kyE.x * 4.0 + uTime * 0.5) + vSeed * 6.0);
+            { // W2 bubbles: the surface shimmers more (stronger, faster ripples on the weather clock).
+              float kyB = kyFx * step(abs(kyFk - 7.0), 0.5);
+              diffuseColor.rgb *= 1.0 + kyB * 0.3 * sin(uWxClock * 2.6 + kyE.x * 9.0 + sin(kyE.y * 7.0 + uWxClock * 1.3) * 2.0 + vSeed * 6.0);
+              kyMote = kyB * step(0.9, h21(floor(kyE * 8.0) + vSeed * 13.0 + floor(uWxClock * 1.5)));
+            }` : ''}
             float e = min(min(kyE.x, 1.0 - kyE.x), min(kyE.y, 1.0 - kyE.y));
             float bevel = smoothstep(0.0, 0.07, e);                                   // rounded edge look
             diffuseColor.rgb *= mix(0.8, 1.0, bevel);
             diffuseColor.rgb += (1.0 - smoothstep(0.02, 0.06, e)) * 0.035;            // soft highlight on the rim
+            ${liquid ? '' : `if (kyCv.x + kyCv.y + kyCv.z > 0.002) {
+              // W2 weather on the top: wet darkens with puddles, settled tints, then the snow cap.
+              float kyG = h21(cell + vSeed * 53.0 + 11.0);          // per texel (speckles, dustings)
+              float kyN = h21(vec2(vSeed * 71.0, 5.0));              // per cell
+              float kyW = kyCv.y;
+              diffuseColor.rgb *= 1.0 - 0.66 * kyW;
+              // A puddle on about 1 top in 5 (chosen by the cell's position hash): a soft, irregular
+              // patch inside the block, darker and glossier with a faint sky sheen (emissive below).
+              float kyPs = kyVn(kyE * 3.0 + vSeed * 17.0) * 0.6 + (0.45 - length(kyE - 0.5)) * 1.4;
+              kyPud = kyW * step(0.8, kyN) * smoothstep(0.35, 0.6, kyPs);
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.1, 0.14, 0.2), kyPud * 0.6);
+              kyWet = kyW;
+              float kyT = kyCv.z, kyK = kyCv.w;
+              if (kyT > 0.0 && kyK < 5.5) {
+                float kyD = clamp(kyT * 1.5 - kyG * 0.5, 0.0, 1.0);                 // a dusting: patchy, then even
+                float kySp = step(1.0 - 0.3 * kyT, h21(cell * 1.7 + vSeed * 31.0)); // speckles: more as it settles
+                if (kyK < 1.5) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.5, 0.75), step(1.0 - 0.42 * kyT, h21(cell * 1.7 + vSeed * 31.0)) * (step(abs(vPat - 1.0), 0.5) + step(abs(vPat - 7.0), 0.5))); // petals: grass, leaves
+                else if (kyK < 2.5) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.72, 0.4) * (0.9 + 0.1 * th), kyD * 0.7); // dust: sandy
+                else if (kyK < 3.5) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.43, 0.42, 0.44) * (0.85 + 0.15 * th), kyD * 0.7); // ash: grey
+                else if (kyK < 4.5) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.02, 0.02), step(1.0 - 0.42 * kyT, h21(floor(kyE * 4.0 + 0.5) * 2.3 + vSeed * 41.0))); // embers: black specks (coarse: they read on dark rock)
+                else { kyMote = kySp; diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.7, 0.5, 1.0), kySp * 0.6); } // motes: violet sparkle
+              }
+              // Snow: thin cover is broken by cell and texel noise and thins at the block edges, so
+              // the block shows through; at full cover nearly solid.
+              float kyS1 = 1.0 - kyCv.x;
+              float kySg = kyVn(kyE * 4.0 + vSeed * 31.0);           // patches about 1/4 block
+              float kySn = clamp((kyCv.x * 1.3 - (kySg * 0.6 + kyN * 0.4) * 0.8 - (1.0 - smoothstep(0.0, 0.18, e)) * 0.6 * kyS1) * 2.5, 0.0, 1.0);
+              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.94, 1.0) * (0.9 + 0.06 * th + 0.04 * kyN), kySn);
+              kyWet *= 1.0 - kySn; kyPud *= 1.0 - kySn; kySnow = kySn;
+            }`}
             diffuseColor.rgb *= vAO;
             diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012, 0.07, 0.085), vWork.x * 0.8); // drain: toward dark sculk teal
             { // X3: the dragon's shadow, straight under it (along its direction from the planet center)
@@ -258,8 +320,21 @@ export class Renderer {
               diffuseColor.rgb = mix(mix(diffuseColor.rgb, vec3(0.3, 0.12, 0.5), vWork.z * 0.5), kyV, kyVortex);
             }
           }`)
+        .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+          // W2: wet tops shine (lower roughness), with glossier puddle patches on the flat top.
+          roughnessFactor = mix(roughnessFactor, 0.35, kyWet); roughnessFactor = mix(roughnessFactor, 0.15, kyPud);`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
           totalEmissiveRadiance += diffuseColor.rgb * vGlow * uGlow;
+          { // W2 weather light (after the work-cell mask kyFree): motes and bubble glints sparkle; snow is lit
+            // by the sky; wet tops get a faint sheen and puddles a faint sky-colored one; fireflies make grass
+            // and leaves glow at night; embers make lava and magma pulse brighter.
+            totalEmissiveRadiance += vec3(0.5, 0.35, 0.95) * kyMote * (0.5 + 0.5 * uNight) + vec3(0.1, 0.11, 0.13) * kySnow * vAO;
+            float kySky = 0.6 + 0.4 * h21(floor(kyE * vec2(2.0, 8.0)) + vSeed * 7.0);           // streaky sheen
+            totalEmissiveRadiance += vec3(0.012, 0.015, 0.02) * (kyWet - kyPud) * kySky * (1.0 - 0.6 * uNight) + vec3(0.07, 0.09, 0.12) * kyPud * (1.0 - 0.6 * uNight);
+            float kyFF = kyFx * step(abs(kyFk - 6.0), 0.5) * uNight * (step(abs(vPat - 1.0), 0.5) + step(abs(vPat - 7.0), 0.5));
+            totalEmissiveRadiance += vec3(0.1, 0.14, 0.025) * kyFF * (0.35 + 4.0 * step(0.92, h21(floor(kyE * 8.0) + vSeed * 23.0)));
+            totalEmissiveRadiance += diffuseColor.rgb * vGlow * max(uGlow, 0.6) * kyFx * step(abs(kyFk - 4.0), 0.5) * (0.9 + 0.5 * sin(uWxClock * 2.5 + vSeed * 6.28));
+          }
           if (uWarm.w > 0.0) { // X3: a campfire's warm glow on the blocks around it
             float kyW = 1.0 - smoothstep(0.0, uWarm.w, length(vKyP - uWarm.xyz));
             totalEmissiveRadiance += (diffuseColor.rgb * 0.9 + vec3(0.5, 0.2, 0.04)) * vec3(1.0, 0.55, 0.22) * kyW * kyW;
@@ -407,7 +482,12 @@ export class Renderer {
     this.half = w.G / 2;
     this.nC = Math.ceil(w.G / CHUNK);
     for (let cz = 0; cz < this.nC; cz++) for (let cy = 0; cy < this.nC; cy++) for (let cx = 0; cx < this.nC; cx++) this.dirtyChunks.add(cx + this.nC * (cy + this.nC * cz));
+    // W2: which tops are open to the sky (3 bits per cell: one per axis), and the stamp of each top
+    // exposed since the world was shown (key cell * 3 + axis). The first build marks every top old.
+    this.wxOpen = new Uint8Array(w.N); this.wxStamp = new Map(); this._wxFirst = true;
+    this.cover.update(state, this.ambient ? this.ambient.weatherOverride : null);
     this.rebuild(Infinity);
+    this._wxFirst = false;
     this.clearWork(); // marks belong to the old world
     const fam = w.family;
     // S1: the sky from the planet's own blocks; SKIES stays as the fallback (no biome id).
@@ -487,7 +567,53 @@ export class Renderer {
       if (cx < 0 || cy < 0 || cz < 0 || cx >= this.nC || cy >= this.nC || cz >= this.nC) continue;
       this.dirtyChunks.add(cx + this.nC * (cy + this.nC * cz));
     }
+    // W2: the first block under this cell (inward on each of its up axes) may open to the sky or
+    // lose it: rebuild its chunk too, so its top starts bare or loses its cover.
+    const c = [x, y, z], up = this._ups(x, y, z);
+    for (let a = 0; a < 3; a++) {
+      if (!(up & (3 << (a * 2)))) continue;
+      const s = up & (1 << (a * 2)) ? 1 : -1, q = [x, y, z];
+      for (let k = 0; k < G; k++) {
+        q[a] -= s;
+        if (q[a] < 0 || q[a] >= G) break;
+        const j = q[0] + G * (q[1] + G * q[2]);
+        if (this.w.type[j] === 0 && !(this.w.cave[j] && !this.w.reach[j])) continue;
+        if (Math.abs(q[a] - c[a]) > 1) this.dirtyChunks.add(Math.floor(q[0] / CHUNK) + this.nC * (Math.floor(q[1] / CHUNK) + this.nC * Math.floor(q[2] / CHUNK)));
+        break;
+      }
+    }
     this.shadowDirty = true;
+  }
+
+  // W2: a cell's up directions: the axes where its center is farthest from the planet center
+  // (ties on the planet's edges and corners give two or three). Bits per axis a: 1 << 2a for +,
+  // 2 << 2a for -.
+  _ups(x, y, z) {
+    const h = this.half, c0 = x + 0.5 - h, c1 = y + 0.5 - h, c2 = z + 0.5 - h;
+    const m = Math.max(Math.abs(c0), Math.abs(c1), Math.abs(c2));
+    let r = 0;
+    if (Math.abs(c0) === m) r |= c0 > 0 ? 1 : 2;
+    if (Math.abs(c1) === m) r |= c1 > 0 ? 4 : 8;
+    if (Math.abs(c2) === m) r |= c2 > 0 ? 16 : 32;
+    return r;
+  }
+  // W2: the cover cap stamp of the top of cell i on axis a (aWx): open tops seen since the first
+  // build carry the face's weather seconds at the moment they opened; old open tops -1e9 (no cap);
+  // tops that are not open to the sky 1e9 (no cover).
+  _wxTop(i, x, y, z, a, s) {
+    const w = this.w, G = w.G, bit = 1 << a, q = [x, y, z]; // (a, s) is an up face of the cell: the caller checks
+    let open = true; // open to the sky: only outside air (no block, liquid or hidden cave) above it
+    for (q[a] += s; q[a] >= 0 && q[a] < G; q[a] += s) {
+      const j = q[0] + G * (q[1] + G * q[2]);
+      if (w.type[j] !== 0 || (w.cave[j] && !w.reach[j])) { open = false; break; }
+    }
+    const key = i * 3 + a;
+    if (!open) { this.wxOpen[i] &= ~bit; this.wxStamp.delete(key); return null; }
+    if (!(this.wxOpen[i] & bit)) {
+      this.wxOpen[i] |= bit;
+      if (!this._wxFirst) { const f = a * 2 + (s > 0 ? 1 : 0), A = this.cover.acc; this.wxStamp.set(key, [A[f * 3], A[f * 3 + 1], A[f * 3 + 2]]); }
+    }
+    return this.wxStamp.get(key) || WX_OLD;
   }
 
   rebuild(maxChunks = 6) {
@@ -512,13 +638,14 @@ export class Renderer {
       if (t === 0) return cave[i] && !reach[i];
       return !MATERIALS[t].liquid;
     };
-    const solidB = { pos: [], nor: [], col: [], acc: [], edge: [], ao: [], seed: [], kind: [], glow: [], pat: [], idx: [] };
+    const solidB = { pos: [], nor: [], col: [], acc: [], edge: [], ao: [], seed: [], kind: [], glow: [], pat: [], idx: [], wx: [] };
     const liqB = { pos: [], nor: [], col: [], acc: [], edge: [], ao: [], seed: [], kind: [], glow: [], pat: [], idx: [] };
     const h = this.half;
     for (let z = cz * CHUNK; z < Math.min(G, cz * CHUNK + CHUNK); z++)
       for (let y = cy * CHUNK; y < Math.min(G, cy * CHUNK + CHUNK); y++)
         for (let x = cx * CHUNK; x < Math.min(G, cx * CHUNK + CHUNK); x++) {
           const i = at(x, y, z), t = type[i];
+          if (t === 0 || MATERIALS[t].liquid) { if (this.wxOpen[i]) { this.wxOpen[i] = 0; for (let a = 0; a < 3; a++) this.wxStamp.delete(i * 3 + a); } }
           if (t === 0) continue;
           const m = MATERIALS[t];
           const liquid = !!m.liquid;
@@ -529,17 +656,20 @@ export class Renderer {
           const kind = m.ore || m.gem ? 2 : 1;
           const glow = MAT_GLOW[m.name] || 0;
           const pat = PATTERN[m.name] ?? 0;
+          const ups = liquid ? 0 : this._ups(x, y, z);
           for (let a = 0; a < 3; a++) for (const s of [-1, 1]) {
+            const isUp = ups & ((s > 0 ? 1 : 2) << (a * 2));
             const p = [x, y, z]; p[a] += s;
             if (liquid) {
               if (!inG(p[0], p[1], p[2])) continue;
               const nt = type[at(p[0], p[1], p[2])];
               if (nt !== 0 || opaque(p[0], p[1], p[2])) continue;
-            } else if (opaque(p[0], p[1], p[2])) continue;
+            } else if (opaque(p[0], p[1], p[2])) { if (isUp && this.wxOpen[i] & (1 << a)) this._wxTop(i, x, y, z, a, s); continue; }
             else if (inG(p[0], p[1], p[2])) {
               const nt = type[at(p[0], p[1], p[2])];
-              if (nt !== 0 && !MATERIALS[nt].liquid) continue;
+              if (nt !== 0 && !MATERIALS[nt].liquid) { if (isUp && this.wxOpen[i] & (1 << a)) this._wxTop(i, x, y, z, a, s); continue; }
             }
+            const wx = liquid ? null : isUp ? this._wxTop(i, x, y, z, a, s) || WX_NONE : WX_NONE;
             const u = (a + 1) % 3, v = (a + 2) % 3;
             const corners = s > 0 ? [[0, 0], [1, 0], [1, 1], [0, 1]] : [[0, 0], [0, 1], [1, 1], [1, 0]];
             const base = B.pos.length / 3;
@@ -563,6 +693,7 @@ export class Renderer {
               B.acc.push(c1.r, c1.g, c1.b);
               B.edge.push(cu, cv);
               B.seed.push(seed); B.kind.push(kind); B.glow.push(glow); B.pat.push(pat);
+              if (wx) B.wx.push(wx[0], wx[1], wx[2]);
             }
             // Flip the diagonal to follow the occlusion, so dark corners do not streak.
             if (aos[0] + aos[2] > aos[1] + aos[3]) B.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
@@ -590,6 +721,7 @@ export class Renderer {
         g.setAttribute('aKind', new THREE.Float32BufferAttribute(B.kind, 1));
         g.setAttribute('aGlow', new THREE.Float32BufferAttribute(B.glow, 1));
         g.setAttribute('aPat', new THREE.Float32BufferAttribute(B.pat, 1));
+        if (B.wx) g.setAttribute('aWx', new THREE.Float32BufferAttribute(B.wx, 3));
         g.setIndex(B.idx);
         g.computeBoundingSphere();
       }
@@ -1063,15 +1195,36 @@ export class Renderer {
     this.weather = kind;
   }
 
+  // W2: the weather cover per face, from the sim's weather and level.time (weatherfx.js), into the
+  // block uniforms. Not motion, so it runs with reduce motion too. No allocation.
+  _stepCover() {
+    if (!this.state) return;
+    const C = this.cover.update(this.state, this.ambient ? this.ambient.weatherOverride : null), U = this.uniforms;
+    for (let f = 0; f < 6; f++) {
+      U.uCover.value[f].fromArray(C.v, f * 4);
+      U.uWxAcc.value[f].fromArray(C.acc, f * 3);
+    }
+  }
+  // W2 (tests, dev): the cover on the top of cell i facing axis a, sign s, as the shader draws it.
+  topCover(i, a, s) {
+    const G = this.w.G, x = i % G, y = ((i / G) | 0) % G, z = (i / (G * G)) | 0;
+    const f = a * 2 + (s > 0 ? 1 : 0), C = this.cover, key = i * 3 + a;
+    const open = (this.wxOpen[i] & (1 << a)) && (this._ups(x, y, z) & ((s > 0 ? 1 : 2) << (a * 2)));
+    const st = open ? this.wxStamp.get(key) || WX_OLD : WX_NONE;
+    return [0, 1, 2].map((c) => Math.min(C.v[f * 4 + c], Math.min(1, Math.max(0, (C.acc[f * 3 + c] - st[c]) / COVER_RISE[c]))));
+  }
+
   frame(dt) {
     this.time += dt;
     this.uniforms.uTime.value = this.time;
     this.rebuild(this.quality === 'low' ? 2 : 6);
     if (this.ambient) this.ambient.update(dt, this.night);
+    this._stepCover();
     this._stepPops(dt);
     // Reduce motion: the sky holds still (its clock, the stars, the dust; no meteors).
     const still = typeof document !== 'undefined' && document.body.classList.contains('reduce-motion');
     if (!still) this.skyMat.uniforms.uTime.value = this.time;
+    if (!still) this.uniforms.uWxClock.value += dt; // W2 pulse, shimmer and glints: hold still with reduce motion
     this._stepSkyExtras(dt, still);
     if (!still) this.stars.rotation.y += dt * 0.004;
     this.planet.updateMatrixWorld();
@@ -1100,3 +1253,4 @@ export class Renderer {
 const _axisY = new THREE.Vector3(0, 1, 0);
 const _haloC = new THREE.Color();
 const _tmpV = new THREE.Vector3();
+const WX_OLD = [-1e9, -1e9, -1e9], WX_NONE = [1e9, 1e9, 1e9]; // W2 aWx: open since the world was shown; not an open top
