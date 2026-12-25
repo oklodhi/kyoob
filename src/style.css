@@ -215,6 +215,8 @@ body.ambient #ambient { opacity: 1; }
 .got { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; font-size: 13px; color: var(--text-2); }
 .got svg { width: 14px; height: 14px; }
 .btn.claim { background: linear-gradient(135deg, #f5b83a, #ffd45a); color: #4a2a00; animation: claimPulse 1.6s ease-in-out infinite; }
+.btn.claimall[hidden] { display: none; }
+.btn.claimall { display: flex; width: calc(100% - 12px); min-height: 44px; margin: 4px 6px 2px; font-size: 15px; }
 @keyframes claimPulse { 50% { box-shadow: 0 0 0 6px rgba(245, 184, 58, 0.28); } }
 .card.unknown { opacity: 0.6; }
 .card.special { background: linear-gradient(160deg, rgba(255, 122, 176, 0.22), rgba(138, 122, 255, 0.18)); }

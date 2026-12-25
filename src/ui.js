@@ -553,9 +553,14 @@ export class UI {
   // No dates. An earned one keeps its gems until the player taps to claim them.
   achHTML(s) {
     const P = s.persist;
-    const got = S.ACHIEVEMENTS.filter((x) => P.ach[x.id]).sort((x, y) => (P.ach[y.id] - P.ach[x.id]) || x.name.localeCompare(y.name));
+    const got = S.earnedOrder(s);
     const locked = S.ACHIEVEMENTS.filter((x) => !P.ach[x.id]);
-    let h = `<h3>${got.length} of ${S.ACHIEVEMENTS.length}</h3>`;
+    // Claim all (Q1): one button at the top while any earned one waits; hidden when none does.
+    // Always rendered (hidden, not removed), so morph keeps every node below it in place and
+    // keyboard focus on a row or the heading is not moved to another node when it shows or hides.
+    const open = got.filter((x) => !P.claimed[x.id]), sum = open.reduce((t, x) => t + x.gems, 0);
+    let h = `<button class="btn claim claimall" data-act="claimall"${open.length ? '' : ' hidden'} aria-label="Claim all ${open.length} achievements, ${sum} gems">Claim all · ${GEM_SVG}${sum}</button>`;
+    h += `<h3 id="achCount" tabindex="-1">${got.length} of ${S.ACHIEVEMENTS.length}</h3>`;
     h += got.map((x) => {
       const btn = P.claimed[x.id] ? `<span class="got">${GEM_SVG}${x.gems}</span>` : `<button class="btn gem claim" data-act="claim" data-k="${x.id}">Claim ${GEM_SVG}${x.gems}</button>`;
       return `<div class="row ach"><div class="ic">${achievementIcon(x.id, 44)}</div><div class="tx"><b>${esc(x.name)}</b><span>${esc(x.desc)}</span></div>${btn}</div>`;
@@ -682,6 +687,11 @@ export class UI {
       case 'place': this.h.placeMode('crew', Number(k)); break;
       case 'tool': this.h.buyTool(Number(b.dataset.c)); this.renderSheet(); break;
       case 'claim': { const r = this.h.claim(k); if (r && r.ok) this.flyGems(b, r.gems); this.renderSheet(); break; }
+      case 'claimall': { // the button hides, so keyboard focus moves on purpose to the list heading
+        const r = this.h.claimAll(); if (r && r.ok) this.flyGems(b, r.gems); this.renderSheet();
+        if ((b.hidden && document.activeElement === b) || document.activeElement === document.body) this.$('sheetBody').querySelector('#achCount')?.focus({ preventScroll: true });
+        break;
+      }
       case 'missed': { // go to a notice kept in Discovery; it leaves the list
         const m = this.missed && this.missed[Number(k)];
         if (!m) break;

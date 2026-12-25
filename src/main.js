@@ -87,6 +87,18 @@ const ui = new UI(document.body, {
   unlock(sp) { const r = S.unlockCompanion(state, sp); audio.ui(r.ok ? 'reward' : 'deny'); if (r.ok) requestSave(); if (r.ok) ui.toast(`${COMPANIONS[sp].name} joined your friends`, 'Tap Bring to visit a planet', companionIcon(sp, 32)); drain(); },
   setting(k, v) { applySetting(k, v); },
   claim(id) { const r = S.claimAchievement(state, id); if (r.ok) { audio.ui('claim'); haptic(14); requestSave(); } drain(); return r; },
+  // Q1: one summary toast. The level-ups these claims earned fold into it ("· Level 7"), and so do
+  // the gem and level tiers they earned (claimed in the same tap), so no separate toasts queue up.
+  claimAll() {
+    const from = state.events.length, r = S.claimAll(state, Date.now());
+    const folded = (e) => e.kind === 'levelUp' || (e.kind === 'achievement' && state.persist.claimed[e.id]);
+    const ups = state.events.splice(from).filter((e) => { if (folded(e)) return e.kind === 'levelUp'; state.events.push(e); return false; });
+    if (r.ok) {
+      audio.ui(ups.length ? 'achievement' : 'claim'); haptic(14); requestSave();
+      ui.toast(`+💎${r.gems} · ${r.k} claimed${ups.length ? ` · Level ${ups[ups.length - 1].level}` : ''}`, '', '', { important: true });
+    }
+    drain(); return r;
+  },
   press() { audio.ui('press'); },
   exportSave() {
     const text = S.serialize(state);

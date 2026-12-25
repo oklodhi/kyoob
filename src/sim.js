@@ -2043,6 +2043,26 @@ export function claimAchievement(state, id) {
   return { ok: true, gems: a.gems };
 }
 export function unclaimed(state) { return Object.keys(state.persist.ach).filter((id) => !state.persist.claimed[id]).length; }
+// Earned achievements in the Discovery list order: newest first, then by name.
+export function earnedOrder(state) {
+  const P = state.persist;
+  return ACHIEVEMENTS.filter((x) => P.ach[x.id]).sort((x, y) => (P.ach[y.id] - P.ach[x.id]) || x.name.localeCompare(y.name));
+}
+// Claim all (QoL Q1): every unclaimed one in list order, each through claimAchievement, so the
+// gems and level-ups are the same as tapping each Claim button in turn. The claimed gems can earn
+// gem and level tiers, so it checks again and claims those too until none is left (at most
+// CLAIM_ALL_PASSES rounds; the tiers are finite, the cap only guards against a loop).
+export const CLAIM_ALL_PASSES = 32;
+export function claimAll(state, now) {
+  let gems = 0, k = 0;
+  for (let pass = 0; pass < CLAIM_ALL_PASSES; pass++) {
+    if (pass) checkAchievements(state, now);
+    let n = 0;
+    for (const a of earnedOrder(state)) { const r = claimAchievement(state, a.id); if (r.ok) { gems += r.gems; k++; n++; } }
+    if (!n) break;
+  }
+  return { ok: k > 0, gems, k };
+}
 
 function popcount(m) { let c = 0; while (m) { c += m & 1; m >>>= 1; } return c; }
 function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
