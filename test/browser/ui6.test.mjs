@@ -128,8 +128,11 @@ for (const [dname, dev, gap] of [['phone', PHONE, 6], ['desktop', DESKTOP, 12]])
     });
     for (const b of r) {
       assert(b.dis === (b.cost > 115000), `enabled state wrong: ${JSON.stringify(b)}`);
-      const n = parseFloat(b.txt) * ({ K: 1e3, M: 1e6, B: 1e9 }[b.txt.replace(/[\d.]/g, '')[0]] || 1);
-      assert(Math.abs(n - b.cost) / b.cost < 0.01, `shown ${b.txt} for ${b.cost}`);
+      // Q18: a price out of reach shows the gap: "Need 💠X more", X = price − shards.
+      const m = b.txt.match(/([\d.]+)([KMB]?)/), n = parseFloat(m[1]) * ({ K: 1e3, M: 1e6, B: 1e9 }[m[2]] || 1);
+      const want = b.dis ? b.cost - 115000 : b.cost;
+      assert(!b.dis || /^Need.*more$/.test(b.txt), `need text: ${b.txt}`);
+      assert(Math.abs(n - want) / want < 0.01, `shown ${b.txt} for ${want}`);
     }
     await page.screenshot({ path: `${OUT}/${dname}-crew.png` });
   });

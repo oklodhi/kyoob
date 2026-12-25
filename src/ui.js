@@ -640,8 +640,13 @@ export class UI {
     let h = '';
     CREW.types.forEach((c, k) => {
       const n = L.bought[k], cost = S.crewCost(s, k);
-      const sub = `${n} on this planet · ${c.hitsPerSec} hit${c.hitsPerSec > 1 ? 's' : ''} a second`;
-      const btn = `<button class="btn" data-act="place" data-k="${k}" ${P.shards < cost ? 'disabled' : ''}>${SHARD_SVG}${fmt(cost)}</button>`;
+      // Q18: a short subtitle (2 lines at most on the phone), and a price out of reach says what is
+      // missing: "Need 💠X more" (crew is bought with shards).
+      const sub = `${n} on planet · ${c.hitsPerSec} hit${c.hitsPerSec > 1 ? 's' : ''}/sec`;
+      const need = cost - P.shards;
+      const btn = need > 0
+        ? `<button class="btn need" data-act="place" data-k="${k}" disabled aria-label="Costs ${fmt(cost)} shards, need ${fmt(Math.ceil(need))} more"><span>Need</span><span>${SHARD_SVG}${fmt(Math.ceil(need))} more</span></button>`
+        : `<button class="btn" data-act="place" data-k="${k}">${SHARD_SVG}${fmt(cost)}</button>`;
       h += `<div class="row"><div class="ic model">${this.model(() => this.h.icons.crew(k), crewIcon(k, 44))}</div><div class="tx"><b>${esc(c.name)}</b><span>${sub}</span></div>${btn}</div>`;
     });
     return h;
