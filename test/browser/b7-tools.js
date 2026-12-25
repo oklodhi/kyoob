@@ -27,6 +27,13 @@ try {
   const words = ['soil', 'rock', 'wood'], groups = ['Soft', 'Rock', 'Wood'];
   for (let c = 0; c < 3; c++) {
     const row = page.locator(`#sheetBody .row.tool[data-tool="${c}"]`);
+    if (r0[c].cost.blocks === 0) { // Q6: no block line and no block price for a tier that costs no blocks
+      assert.equal(await row.locator('.tprog').count(), 0, 'no block line at 0 blocks');
+      assert.equal(await row.locator('[data-act="tool"] > span').count(), 1, 'gem price only');
+      assert.ok(await row.locator('.gi svg').count() === 1, 'gem icon in the button');
+      assert.equal(await row.locator('[data-act="tool"]').isDisabled(), r0[c].gems < r0[c].cost.gems);
+      continue;
+    }
     const prog = await row.locator('.tprog .tval').innerText();
     const m = prog.match(/^(\w+) ([\d,]+) \/ ([\d,]+)$/);
     assert.ok(m, `progress text: ${prog}`);

@@ -566,10 +566,12 @@ export class UI {
         const gemsTxt = `${fmt(needG)} more gem${needG === 1 ? '' : 's'}`;
         const need = hint ? (needB ? `Dig ${fmt(needB)} more ${TOOL_WORD[ci]} · ${hint}` : hint)
           : needB ? `Dig ${fmt(needB)} more ${TOOL_WORD[ci]}${needG ? ` · ${gemsTxt}` : ''}` : needG ? `Need ${gemsTxt}` : '';
-        mid = `<span class="tprog${needB ? '' : ' met'}"><span class="tval">${TOOL_GROUP[ci]} ${fmt(have)} / ${fmt(cost.blocks)}</span><i><u style="width:${pct.toFixed(1)}%"></u></i></span>`
+        // Q6: a tier that costs no blocks shows no block line and no block price ("/ 0").
+        const noB = cost.blocks === 0;
+        mid = (noB ? '' : `<span class="tprog${needB ? '' : ' met'}"><span class="tval">${TOOL_GROUP[ci]} ${fmt(have)} / ${fmt(cost.blocks)}</span><i><u style="width:${pct.toFixed(1)}%"></u></i></span>`)
           + `<span class="tneed${need ? '' : ' ok'}">${need || 'Ready to upgrade'}</span>`
           + `<span class="next">Next: ${esc(TOOLS.tierNames[next])} ${CLASS_NAMES[ci]} ×${TOOLS.mult[next]}</span>`;
-        btn = `<button class="btn gem tbuy" data-act="tool" data-c="${ci}" ${needB || needG ? 'disabled' : ''}><span class="${needG ? 'short' : ''}"><i class="gi">${GEM_SVG}</i>${fmt(cost.gems)}</span><span class="${needB ? 'short' : ''}">${TOOL_GROUP[ci]} ${fmt(cost.blocks)}</span></button>`;
+        btn = `<button class="btn gem tbuy" data-act="tool" data-c="${ci}" ${needB || needG ? 'disabled' : ''}><span class="${needG ? 'short' : ''}"><i class="gi">${GEM_SVG}</i>${fmt(cost.gems)}</span>${noB ? '' : `<span class="${needB ? 'short' : ''}">${TOOL_GROUP[ci]} ${fmt(cost.blocks)}</span>`}</button>`;
       }
       h += `<div class="row tool" data-tool="${ci}"><div class="ic">${badge(['shovel', 'pick', 'axe'][ci], ['#c79b63', '#8f949c', '#8a6440'][ci], 40, { tier: t })}</div><div class="tx"><b>${esc(name)} <em>×${TOOLS.mult[t]}</em></b><span>Yours · on ${what}</span>${mid}</div>${btn}</div>`;
     });
