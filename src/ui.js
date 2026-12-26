@@ -889,7 +889,7 @@ export class UI {
       + row('Export', '<button class="btn soft" data-act="export">Copy</button>', 'Copies your save as text')
       + row('Import', '<button class="btn soft" data-act="import">Paste</button>', 'Loads a save from text')
       + row('New run', '<button class="btn soft" data-act="newrun">Start</button>', 'Starts again from world 1')
-      + `<div class="empty" id="version" style="font-size:12px">Kyoob ${VERSION} · offline · no tracking</div>`;
+      + `<div class="empty" id="version">Kyoob ${VERSION} · offline · no tracking</div>`;
   }
 
   statsHTML(s) {
