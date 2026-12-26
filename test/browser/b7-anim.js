@@ -11,8 +11,8 @@
 //  - the fx points are in the one ambient Points buffer, and the model pool draw calls do not grow.
 // The render loop is paused and the life layer is stepped by hand inside one evaluate (the sim does
 // not move meanwhile), so the numbers do not depend on the slow software renderer. The sim runs on
-// between evaluates: a unit caught between two targets then gets a block next to it as its target
-// (test fixture, as the sim would pick), so each check sees both units working.
+// between evaluates: the units are held there (fixtures.js hold), so each check sees both units
+// working at their cells.
 // Screenshot (both figures mid-work, taken right after placement): /tmp/engB/b7-anim.png.
 // Usage: node test/browser/b7-anim.js
 import fs from 'node:fs';
@@ -87,17 +87,19 @@ try {
       return out;
     };
     T.unit = unit;
-    // Inside one evaluate the sim stands still. A unit between two targets (walking, or its block
-    // just broke) gets a diggable block next to it as its target (fixture). Then the camera turns on
-    // both and the view is stepped until both figures stand at their cell, working.
+    // Inside one evaluate the sim stands still; between evaluates the units are held (fixtures.js
+    // hold). A unit whose block is gone (a lightning strike, W3) gets a diggable block next to it as
+    // its target (fixture). Then the camera turns on both and the view is stepped until both
+    // figures stand at their cell, working.
     T.settle = () => {
       const w = K.state._w, G = w.G;
       const us = [unit(T.ids.goalem), unit(T.ids.drill)];
       for (const u of us) {
-        if (u.target >= 0 && w.type[u.target] && u.travel <= 0) continue;
+        window.__fixture.hold(u);
+        if (u.target >= 0 && w.type[u.target]) continue;
         const near = [1, -1, G, -G, G * G, -G * G].map((k) => u.pos + k).filter((c) => w.type[c] && !M[w.type[c]].liquid);
         if (!near.length) throw new Error(`unit ${u.id} has no block next to it`);
-        u.target = near[0]; u.travel = 0;
+        u.target = near[0];
       }
       T.focus();
       for (let i = 0; i < 100 && !us.every((u) => { const v = life.units.get(u.id); return v && v.t >= v.dur && v.drop === undefined; }); i++) T.step(1, 0.02);
@@ -132,6 +134,7 @@ try {
     if (!g.ok || !d.ok) return { err: `placeCrew ${g.reason} ${d.reason}` };
     K.drain();
     g.unit.target = pair[0]; d.unit.target = pair[1];
+    window.__fixture.hold(g.unit); window.__fixture.hold(d.unit); // the sim runs on between evaluates
     T.ids = { goalem: g.unit.id, drill: d.unit.id };
     K.pauseRender(true);
     T.px = 84; T.tilt = 0.15; // nearly straight down: one figure does not hide the other

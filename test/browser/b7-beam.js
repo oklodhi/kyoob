@@ -97,14 +97,15 @@ try {
       }
       return out;
     };
-    // A unit between targets gets the closest block as its target (fixture); then
-    // step until each stands at its cell, working.
+    // The units are held in the sim (fixtures.js hold: the sim runs on between evaluates and would
+    // move them). A unit whose block is gone (a lightning strike, W3) gets the closest block within 2
+    // as its target (fixture); then step until each stands at its cell, working.
     T.settle = (ids) => {
       const w = K.state._w, G = w.G;
       const us = ids.map(unit);
       for (const u of us) {
-        if (u.target >= 0 && w.type[u.target] && u.travel <= 0) continue;
-        // The sim runs between evaluates and digs around the units: take the closest block within 2.
+        window.__fixture.hold(u);
+        if (u.target >= 0 && w.type[u.target]) continue;
         let best = -1, bd = Infinity;
         const x0 = u.pos % G, y0 = ((u.pos / G) | 0) % G, z0 = (u.pos / (G * G)) | 0;
         for (let dz = -2; dz <= 2; dz++) for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
@@ -114,7 +115,7 @@ try {
           if (w.type[c] && !M[w.type[c]].liquid) { best = c; bd = d; }
         }
         if (best < 0) throw new Error(`unit ${u.id} has no block near it`);
-        u.target = best; u.travel = 0;
+        u.target = best;
       }
       for (let i = 0; i < 100 && !us.every((u) => { const v = life.units.get(u.id); return v && v.t >= v.dur && v.drop === undefined; }); i++) T.step(1, 0.02);
       T.step(30, 0.02); // pose.work eases in
@@ -145,6 +146,7 @@ try {
     if (!b.ok || !c.ok) return { err: `placeCrew ${b.reason} ${c.reason}` };
     K.drain();
     b.unit.target = pair[0]; c.unit.target = pair[1];
+    window.__fixture.hold(b.unit); window.__fixture.hold(c.unit); // the sim runs on between evaluates
     T.beeken = b.unit.id; T.sculk = c.unit.id; T.pair = pair;
     K.pauseRender(true);
     // Baseline glow instances per push (no aim): read from a rest pose.
@@ -311,7 +313,7 @@ try {
     for (const c of spots) {
       s.persist.shards = Math.max(s.persist.shards, K.S.crewCost(s, BEEKEN) * 2); // fixture: the cost grows with each one
       const r = K.S.placeCrew(s, BEEKEN, above(c));
-      if (r.ok) { r.unit.target = c; ids.push(r.unit.id); } else why[r.reason] = (why[r.reason] || 0) + 1;
+      if (r.ok) { r.unit.target = c; window.__fixture.hold(r.unit); ids.push(r.unit.id); } else why[r.reason] = (why[r.reason] || 0) + 1;
     }
     K.drain();
     T.focus(spots.slice(0, 20), 18, 0.2);

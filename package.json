@@ -1,6 +1,6 @@
 {
   "name": "kyoob",
-  "version": "0.6.64",
+  "version": "0.6.65",
   "description": "Kyoob: a calm idle game on a voxel cube planet (three.js web app)",
   "main": "index.js",
   "scripts": {
