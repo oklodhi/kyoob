@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.71](docs/releases/v0.6.71.md) | 2026-12-27 | On iPhone, the home screen app now fills the whole screen. The dark strip at the bottom is gone, and the dock sits on the home bar area. |
 | [v0.6.70](docs/releases/v0.6.70.md) | 2026-12-26 | Tool gem prices now follow one smooth curve, so no world is much slower than the world before or after it. |
 | [v0.6.69](docs/releases/v0.6.69.md) | 2026-12-26 | Bug fix: a single tap can no longer place crew on a found chest or a doorway. |
 | [v0.6.68](docs/releases/v0.6.68.md) | 2026-12-26 | You can now place 5 or 10 crew with one tap, for the sum of their normal prices. There is no discount. |

@@ -211,6 +211,10 @@ function updateSky(force) {
   }
   // Dark skies (night, or a planet whose seas glow: Nethr, Ashlands, End, Void; sky.js) use the dark UI.
   document.body.classList.toggle('night', n || !!(renderer.skyCols ? renderer.skyCols.dark : state._w.family >= 5));
+  // The page behind the canvas wears the sky's lower color, so any strip the canvas cannot reach
+  // (the iOS home screen app's short layout; style.css --fill-h) is sky, never a dark band.
+  const edge = renderer.skyEdge && renderer.skyEdge();
+  if (edge) document.documentElement.style.backgroundColor = edge;
 }
 
 // L4: a soft block broke. Points only (the ambient fx ring, capped); none with reduce motion, like

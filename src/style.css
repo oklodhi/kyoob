@@ -30,7 +30,7 @@
 html, body { margin: 0; height: 100%; overflow: hidden; background: #050614; overscroll-behavior: none; }
 body { position: fixed; inset: 0; }
 body { font: calc(15px * var(--fs)) / 1.35 -apple-system, BlinkMacSystemFont, "SF Pro Rounded", "SF Pro Text", "Segoe UI", Roboto, system-ui, sans-serif; color: var(--text); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-/* The canvas fills the whole screen: inset 0, no viewport units (iOS sizes 100vh short in home screen apps). */
+/* The canvas fills the whole screen: inset 0, and in the home screen app the full 100vh (see --fill-h). */
 canvas#view { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; outline: none; }
 button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; padding: 0; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -292,7 +292,18 @@ button:active { transform: scale(0.94); filter: brightness(1.08); }
    indicator. Phone browser: the browser's own bars hold the edges. Desktop: a simple margin. */
 :root { --dock-gap: calc(var(--sab) + 8px); --top-gap: calc(var(--sat) + 8px); }
 /* Home screen app: the top bar sits right under the status bar; the dock sits on the home indicator area. */
-body.standalone { --dock-gap: max(6px, calc(var(--sab) - 16px)); --top-gap: max(6px, var(--sat)); }
+body.standalone { --dock-gap: calc(max(6px, var(--sab)) + var(--lift)); --top-gap: max(6px, var(--sat)); }
+/* Full screen in the iOS home screen app. With viewport-fit=cover WebKit lays out a standalone page
+   SHORT of the physical screen: 100%, inset 0 and innerHeight end one status bar (about 60 pt)
+   above the real bottom edge, and the strip below shows only the html background. 100vh there is
+   the full screen (WebKit bugs 254868, 313800). So the full-screen layers take max(100%, 100vh),
+   and every bottom-anchored layer drops by the shortfall (--lift, 0 or less; in `bottom` and
+   `max-height` a % is the containing block's height). Where 100% already is the screen (Android,
+   desktop, a fixed iOS) both are no-ops. Safari tabs never get .standalone: 100vh there includes the
+   hidden toolbar, so this must not apply. */
+:root { --fill-h: 100%; --lift: 0px; }
+body.standalone { --fill-h: max(100%, 100vh); --lift: min(0px, 100% - 100vh); }
+body.standalone, body.standalone :is(canvas#view, #fly, #rareGlow, #skyFlash, #modal, #ambient) { bottom: auto; height: var(--fill-h); }
 /* Phone and tablet browser tabs: the browser bars hold the edges. */
 body.browser.phone, body.browser.tablet { --dock-gap: calc(var(--sab) + 6px); --top-gap: calc(var(--sat) + 6px); }
 body.desktop { --dock-gap: 12px; --top-gap: 12px; }

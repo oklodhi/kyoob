@@ -25,7 +25,8 @@ export class FlyLayer {
     const d = Math.min(3, window.devicePixelRatio || 1);
     this.d = d;
     this.c.width = Math.round(innerWidth * d);
-    this.c.height = Math.round(innerHeight * d);
+    // Its own box: in the home screen app it is taller than innerHeight (style.css --fill-h).
+    this.c.height = Math.round((this.c.getBoundingClientRect().height || innerHeight) * d);
   }
 
   // n shards from screen point (x, y). Crew shards are fewer and dimmer.

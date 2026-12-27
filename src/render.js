@@ -525,6 +525,8 @@ export class Renderer {
 
   // X3: the rare scenes' light on the blocks (see uShadow, uWarm). life.js sets both every frame.
   setRareLight(shadow, warm) { this.uniforms.uShadow.value.copy(shadow); this.uniforms.uWarm.value.copy(warm); }
+  // The sky's lower color as CSS (main.js paints the page behind the canvas with it).
+  skyEdge() { return '#' + this.skyMat.uniforms.bottom.value.getHexString(); }
   setNight(n) { if (n !== this.night) { this.night = n; this.applySky(); } }
   // X2 Lantern Night: warm the sky (k 0..1; life.js sets it every frame). The stars come out too.
   setSkyTint(k) {
