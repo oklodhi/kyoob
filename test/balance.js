@@ -5,11 +5,11 @@
 // player: every 5 s when present, every 10 min when away; and at world end.
 // Gems and blocks: tools first (pick, then shovel; the shovel is skipped when its group has < 1000
 // blocks on this planet; the axe only on a forest planet, after the pick is maxed, with gems above
-// the ladder reserve). The bot deploys owned companions, and unlocks new
-// ones only with gems above a reserve that pays the rest of the pick and shovel ladder.
+// the ladder reserve). The bot places found companions (owned at once since R1) by the R1 policy
+// (buyCompanions), only with gems above a reserve for this planet's and the next planet's tools.
 import * as S from '../src/sim.js';
 import { CREW, TOOLS, BUFFS } from '../src/content.js';
-import { COMPANIONS, MATERIALS } from '../src/data.js';
+import { COMPANIONS, MATERIALS, BIOMES } from '../src/data.js';
 import { makeRng } from '../src/rng.js';
 import { coords } from '../src/world.js';
 import { writeFileSync } from 'node:fs';
@@ -60,7 +60,7 @@ export function runBot(seed, opts = {}) {
       shards: P.shards, gems: P.gems, tools: Math.max(...L().tools), toolTiers: [...L().tools], maxTier: TOOLS.maxTier(state._w.family),
       types: L().bought.filter((b) => b > 0).length, present,
       gemsStart: gems0, gemsIn: P.lifetimeGems - life0, spentTools: ctx.spent.tools, spentCompanions: ctx.spent.companions,
-      claimedLive: ctx.claimedLive, spentBlocks: ctx.spent.blocks, wallet: [0, 1, 2].map((c) => S.groupBalance(state, c)), blockWaits: ctx.blockWaits, waitCls: ctx.waitCls, blockStart: { ...L().blockStart }, toolBuys: ctx.buys, caveEvents, caves: w().caves.length });
+      claimedLive: ctx.claimedLive, spentBlocks: ctx.spent.blocks, wallet: [0, 1, 2].map((c) => S.groupBalance(state, c)), blockWaits: ctx.blockWaits, waitCls: ctx.waitCls, blockStart: { ...L().blockStart }, toolBuys: ctx.buys, compPlaced: Object.keys(L().deployed).length, compFirst: ctx.compFirst ?? -1, caveEvents, caves: w().caves.length });
     if (!L().endOffered) break;
     for (const id of Object.keys(state.persist.ach)) S.claimAchievement(state, id);
     // A collector takes the convert reward on every third world, else an unlock.
@@ -139,38 +139,57 @@ function ladderReserve(state, ctx) {
   return reserve;
 }
 
+// Gems for the pick and shovel ladder of the next planet (tier 1 to its max tier, next world's prices).
+function nextLadder(state) {
+  const b = BIOMES[state.order[state.world % S.RUN_LENGTH]];
+  if (!b) return 0;
+  let g = 0;
+  for (let t = 1; t <= TOOLS.maxTier(b.family); t++) g += 2 * TOOLS.cost(t, state.world + 1);
+  return g;
+}
+
 // opts.companions: 'crew' (default: where the most crew stand), 'random' (a random stand spot), 'none'.
+// R1 policy (Product, models a real player): placing costs a per-planet fee, so the bot places a
+// companion only where >= MIN_NEAR crew units stand inside its radius ('crew' mode), and places at
+// most min(owned, 1 + floor(crew / CREW_PER_COMPANION)) companions per planet, best buff first.
+const MIN_NEAR = 3;
+const CREW_PER_COMPANION = 25;
 function buyCompanions(state, rng, ctx) {
   if (ctx.companions === 'none') return;
-  const P = state.persist, L = state.level, w = state._w;
-  // Gems kept for the rest of the pick and shovel ladder; only gems above it unlock new companions.
-  // Deploying an owned companion is cheap and never waits for the reserve.
-  const reserve = ladderReserve(state, ctx);
-  const value = (sp) => { const b = S.companionBuff(sp); return b ? b.pct : 0; };
+  const P = state.persist, L = state.level;
+  // Gems kept for tools: the rest of the pick and shovel ladder here and the whole pick and shovel
+  // ladder of the next planet. Only gems above it place companions. R1: the fee is back
+  // and is paid on every planet, so a player buys tools first (tools reset each world too).
+  const reserve = ladderReserve(state, ctx) + nextLadder(state);
   for (let guard = 0; guard < 50; guard++) {
+    const placed = Object.keys(L.deployed).length;
+    if (placed >= 1 + Math.floor(L.units.length / CREW_PER_COMPANION)) break;
     const buffs = S.companionBuffs(state);
-    let best = -1, score = 0, unlock = false;
+    let best = -1, bestPct = 0, bestCost = Infinity;
     for (let sp = 0; sp < COMPANIONS.length; sp++) {
-      if (!P.discovered[sp] || L.deployed[sp]) continue;
+      if (!P.discovered[sp] || L.deployed[sp]) continue; // R1: found = owned (no unlock price)
       const b = S.companionBuff(sp);
       if (!b || buffs[b.type] >= BUFFS.capPerType) continue;
-      const owned = !!P.unlocked[sp];
-      const cost = S.companionDeployCost(sp) + (owned ? 0 : S.companionUnlockCost(sp));
-      if (P.gems < cost + (owned ? 0 : reserve)) continue;
-      const sc = value(sp) / cost;
-      if (sc > score) { score = sc; best = sp; unlock = !owned; }
+      const cost = S.companionDeployCost(sp, state.world);
+      if (P.gems < cost + reserve) continue;
+      if (b.pct > bestPct || (b.pct === bestPct && cost < bestCost)) { bestPct = b.pct; bestCost = cost; best = sp; }
     }
     if (best < 0) break;
-    if (unlock) { if (!S.unlockCompanion(state, best).ok) break; ctx.spent.companions += S.companionUnlockCost(best); }
-    const spot = ctx.companions === 'random' ? randomStand(state, rng) : crewStand(state, rng);
-    if (spot < 0 || !S.deployCompanion(state, best, spot).ok) break;
-    ctx.spent.companions += S.companionDeployCost(best);
+    let spot;
+    if (ctx.companions === 'random') spot = randomStand(state, rng);
+    else { const c = crewStand(state); if (c.n < MIN_NEAR) break; spot = c.cell; }
+    if (spot < 0) break;
+    const fee = S.companionDeployCost(best, state.world);
+    if (!S.deployCompanion(state, best, spot).ok) break;
+    ctx.spent.companions += fee;
+    if (ctx.compFirst === undefined) ctx.compFirst = ctx.t;
   }
 }
 
 // Design-r7 item 6: the bot deploys a companion where the most crew stand within BUFFS.radius
 // (a player puts the pet by the crew). Candidates: the cells the crew stand on.
-function crewStand(state, rng) {
+// Returns { cell, n }: the best cell and the crew units within the radius of it.
+function crewStand(state) {
   const w = state._w, units = state.level.units, r2 = BUFFS.radius * BUFFS.radius;
   const pts = units.map((u) => coords(w, u.pos));
   let best = -1, bn = 0;
@@ -182,7 +201,7 @@ function crewStand(state, rng) {
     for (const [a, b, d] of pts) if ((a - x) ** 2 + (b - y) ** 2 + (d - z) ** 2 <= r2) n++;
     if (n > bn) { bn = n; best = c; }
   }
-  return best >= 0 ? best : randomStand(state, rng);
+  return { cell: best, n: bn };
 }
 
 function randomStand(state, rng) {

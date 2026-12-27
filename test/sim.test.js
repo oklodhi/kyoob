@@ -353,14 +353,15 @@ test('pair event: a kuchu and a puchu move into a hollow home; crew leaves it fo
   assert.ok(S.tap(s, exposed).ok);
 });
 
-test('companions: discover, unlock with gems, deploy 1 per kind with a random owned look', () => {
+test('companions: discover owns at once (R1), deploy 1 per kind with a random owned look', () => {
   const s = S.newRun('cp');
   assert.equal(S.unlockCompanion(s, 0).reason, 'undiscovered');
+  s.persist.gems = 1000;
+  assert.equal(S.deployCompanion(s, 0, 0).reason, 'locked', 'not found: cannot place');
   S.discover(s, 0, 2);
   S.discover(s, 0, 4);
-  assert.equal(S.unlockCompanion(s, 0).reason, 'gems');
-  s.persist.gems = 1000;
-  assert.ok(S.unlockCompanion(s, 0).ok);
+  assert.ok(s.persist.unlocked[0], 'found = owned');
+  assert.equal(S.unlockCompanion(s, 0).reason, 'owned');
   const spot = airNextTo(s, s._w.frontier.values().next().value);
   const r = S.deployCompanion(s, 0, spot);
   assert.ok(r.ok);

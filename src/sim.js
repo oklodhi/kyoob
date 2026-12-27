@@ -83,6 +83,8 @@ function startLevel(state, worldObj = null) {
     eventsDone: {},
     deployed: {},         // species -> { variant, cell }
     endOffered: false,
+    gifted: false,        // R1: companion gifts paid at this planet's gate (exactly once)
+    companionGift: 0,     // R1: the gems those gifts paid (world-end summary)
     offer: null,
     rewardTaken: null,
     lastTap: -1e9,
@@ -1075,13 +1077,18 @@ export function discover(state, species, variant) {
   const isNew = !(d[species] & bit);
   if (!d[species]) state.persist.discoveredAt[species] = state.now || 1;
   d[species] = (d[species] || 0) | bit;
+  state.persist.unlocked[species] = true; // R1: a found companion is owned at once (no unlock price)
   if (isNew) state.events.push({ kind: 'discover', species, variant });
   return { ok: true, isNew };
 }
 
 export function companionUnlockCost(species) { return ECONOMY.companionUnlock[COMPANIONS[species].rarity]; }
-export function companionDeployCost(species) { return ECONOMY.companionDeploy[COMPANIONS[species].rarity]; }
+// R1: gems to place an owned companion on world `world` (paid once per species per planet).
+export function companionDeployCost(species, world = 1) {
+  return Math.max(1, Math.round(ECONOMY.companionDeploy[COMPANIONS[species].rarity] * (1 + ECONOMY.deployGrowth * (world - 1))));
+}
 
+// R1: unlocks are free and automatic (discover owns the companion). Kept for old callers.
 export function unlockCompanion(state, species) {
   const p = state.persist;
   if (!p.discovered[species]) return { ok: false, reason: 'undiscovered' };
@@ -1095,19 +1102,32 @@ export function unlockCompanion(state, species) {
 
 export function deployCompanion(state, species, airCell) {
   const p = state.persist, L = state.level, w = state._w;
-  if (!p.unlocked[species]) return { ok: false, reason: 'locked' };
+  if (!p.discovered[species]) return { ok: false, reason: 'locked' }; // R1: found = owned
   if (L.deployed[species]) return { ok: false, reason: 'active' };
   if (airCell < 0 || airCell >= w.N || w.type[airCell] !== 0 || !w.reach[airCell]) return { ok: false, reason: 'bad-spot' };
-  const cost = companionDeployCost(species);
+  const cost = companionDeployCost(species, state.world);
   if (p.gems < cost) return { ok: false, reason: 'gems' };
   p.gems -= cost;
   const mask = p.discovered[species];
   const owned = VARIANTS.map((_, v) => v).filter((v) => mask & (1 << v));
   const variant = owned[Math.floor(state._rng() * owned.length)];
-  L.deployed[species] = { variant, cell: airCell };
+  // fee: paid here; at: dig progress when placed (a gift needs at < giftBefore, see companionGiftGems).
+  L.deployed[species] = { variant, cell: airCell, fee: cost, at: progress(state) };
   p.stats.deploys++;
   state.events.push({ kind: 'deploy', species, variant, cell: airCell });
   return { ok: true, variant };
+}
+
+// R1: move a companion already placed on this planet to another air cell. Free: its fee was paid
+// when it was placed (once per species per planet). Same spot rule as deployCompanion.
+export function moveCompanion(state, species, airCell) {
+  const L = state.level, w = state._w;
+  const d = L.deployed[species];
+  if (!d) return { ok: false, reason: 'not-placed' };
+  if (airCell < 0 || airCell >= w.N || w.type[airCell] !== 0 || !w.reach[airCell]) return { ok: false, reason: 'bad-spot' };
+  d.cell = airCell;
+  state.events.push({ kind: 'moveCompanion', species, cell: airCell });
+  return { ok: true };
 }
 
 // The Kuchu Puchu pair: after the pair event, the player can bring them to any planet.
@@ -1731,8 +1751,35 @@ function checkGate(state) {
   L.endOffered = true;
   releasePending(state, true); // the world ended early: nothing is lost
   payStar(state, true);        // a star nobody tapped pays at the world end (X2)
+  payCompanionGifts(state);    // R1: placed companions give their fee back with a bonus
   L.offer = buildOffer(state);
   state.events.push({ kind: 'worldEnd' });
+}
+
+// R1 option (b): at the gate, each companion still placed gives back ceil(1.5 × the fee it paid),
+// if it was placed before the planet reached ECONOMY.giftBefore (75%) dug (QA: no farm by placing
+// every companion just before the gate). Placed companions cannot leave, so placed before 75% and
+// on the planet at 90% is the whole rule. Exactly once per planet: level.gifted is saved, so a
+// reload, a catch-up or a gate offered again (validate drops a bad offer) never pays twice.
+// Placements without a saved fee and progress (older saves) give nothing back; nor does the pair.
+export function giftEligible(v) {
+  return !!v && v.fee > 0 && Number.isFinite(v.at) && v.at >= 0 && v.at < ECONOMY.giftBefore;
+}
+export function companionGiftGems(state) {
+  let n = 0;
+  for (const v of Object.values(state.level.deployed || {})) if (giftEligible(v)) n += Math.ceil(ECONOMY.companionGift * v.fee);
+  return n;
+}
+// True while a companion placed now would still earn its gift on this planet.
+export function giftOpen(state) { return progress(state) < ECONOMY.giftBefore; }
+function payCompanionGifts(state) {
+  const L = state.level;
+  if (L.gifted) return 0;
+  const n = companionGiftGems(state);
+  L.gifted = true;
+  L.companionGift = n;
+  if (n > 0) { addGems(state, n); state.events.push({ kind: 'companionGift', gems: n }); }
+  return n;
 }
 
 function buildOffer(state) {
@@ -2227,10 +2274,14 @@ function validate(d) {
   for (const [k, v] of Object.entries(obj(L.deployed))) {
     if (!COMPANIONS[Number(k)] || !v || !Number.isInteger(v.variant)) continue;
     if (!Number.isInteger(v.cell) || v.cell < 0 || v.cell >= w.N) v.cell = -1; // placed below, once reach is rebuilt
+    if (v.fee !== undefined && !(Number.isInteger(v.fee) && v.fee > 0 && v.fee <= 1000)) delete v.fee; // R1: a bad fee gives no gift
+    if (v.at !== undefined && !(Number.isFinite(v.at) && v.at >= 0 && v.at <= 1)) delete v.at; // QA: no valid progress, no gift
     lv.deployed[k] = v;
   }
   lv.eventsDone = obj(L.eventsDone);
   lv.endOffered = L.endOffered === true;
+  lv.gifted = L.gifted === true; // R1: old saves have none: a gate still to come pays the gifts
+  lv.companionGift = lv.gifted ? Math.max(0, Math.floor(num(L.companionGift))) : 0;
   const offerOk = Array.isArray(L.offer) && L.offer.length > 0 && L.offer.every((r) => r && typeof r.kind === 'string');
   if (!offerOk) { lv.offer = null; lv.endOffered = false; } // the gate offers the rewards again
   lv.rewardTaken = L.rewardTaken && typeof L.rewardTaken === 'object' ? L.rewardTaken : null;

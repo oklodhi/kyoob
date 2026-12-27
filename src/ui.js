@@ -817,7 +817,7 @@ export class UI {
     h += `<div class="buffs">${parts.length ? `Crew now: ${parts.join(' · ')} within ${BUFF_R} blocks · ${WALK}` : 'Place a friend on the planet: each one helps your crew.'}</div><div class="grid">`;
     if (P.special.pair) {
       const pairBtn = L.pair && !L.pair.homeless ? '<button class="btn soft" disabled>On planet</button>'
-        : '<button class="btn" data-act="pair">Place</button>'; // Q17: placing is free (B1): no price
+        : '<button class="btn" data-act="pair">Place</button>'; // Q17: the pair has no fee (R1): no price
       h += `<div class="card special${this.isFresh('pair') ? ' new' : ''}">${this.isFresh('pair') ? '<i class="newdot" aria-label="New"></i>' : ''}<div class="model big pair">${this.model(() => this.h.icons.crew(0), '', 52)}${this.model(() => this.h.icons.crew(0, true), '', 52)}</div><b>Kuchu Puchu</b><span class="rar">One pair per planet</span>${C.BUFFS && C.BUFFS.pair ? `<span class="buff bt-${C.BUFFS.pair[0]}">${buffText({ type: C.BUFFS.pair[0], pct: C.BUFFS.pair[1] })}${reach(PAIR_R)}</span><span class="buff">${WALK}</span>` : ''}${pairBtn}</div>`;
     }
     for (const i of known) {
@@ -832,11 +832,19 @@ export class UI {
       const bf = buffOf(c), capped = bf && tot.capped[bf.type] && !L.deployed[i];
       const bline = bf ? `<span class="buff ${capped ? 'max' : `bt-${bf.type}`}">${buffText(bf)}${capped ? ' · max reached' : reach(BUFF_R)}</span><span class="buff">${WALK}</span>` : '';
       const bsmall = bf ? `<small>${esc(buffText(bf).split(' ')[0])}</small>` : '';
-      // Q17: one verb per state: Found (not yours yet) → Unlock 💎N → Place (free since B1, no price).
+      // Q17 / R1: Found → Place 💎N. A found companion is owned at once (no unlock step); Place shows
+      // the per-planet fee (paid once per species per planet) and is disabled when the gems are short.
       let btn;
-      if (!P.unlocked[i]) btn = `<span class="cstate">Found</span><button class="btn gem" data-act="unlock" data-k="${i}" ${P.gems < S.companionUnlockCost(i) ? 'disabled' : ''}>Unlock ${GEM_SVG}${S.companionUnlockCost(i)}</button>`;
-      else if (L.deployed[i]) btn = '<button class="btn soft" disabled>On planet</button>';
-      else btn = `<button class="btn" data-act="deploy" data-k="${i}">Place${bsmall}</button>`;
+      // On the planet: Move (free, the fee was paid once for this planet).
+      if (L.deployed[i]) btn = `<span class="cstate">On planet</span><button class="btn soft" data-act="move" data-k="${i}" aria-label="Move ${esc(c.name)}, free">Move</button>`;
+      else {
+        const fee = S.companionDeployCost(i, s.world), short = fee - P.gems;
+        btn = short > 0
+          ? `<button class="btn" data-act="deploy" data-k="${i}" disabled aria-label="Place costs ${fee} gems, need ${short} more" title="Need ${short} more gems">Place ${GEM_SVG}${fee}${bsmall}</button>`
+          : `<button class="btn" data-act="deploy" data-k="${i}" aria-label="Place for ${fee} gems">Place ${GEM_SVG}${fee}${bsmall}</button>`;
+        // QA: from 75% dug a companion placed now earns no gift at the world end; say so.
+        if (!S.giftOpen(s)) btn += '<span class="cstate nogift">No gift this planet</span>';
+      }
       const isNew = VARIANTS.some((v, k) => this.isFresh(`${i}:${k}`));
       h += `<div class="card${isNew ? ' new' : ''}" data-sp="${i}">${isNew ? '<i class="newdot" aria-label="New"></i>' : ''}<div class="model big">${this.model(() => this.h.icons.companion(i, first), companionIcon(i, 56), 64)}</div><b>${esc(c.name)}</b><span class="rar">${RARITY.names[c.rarity]} · ${nLooks} of 6 looks</span>${bline}<div class="looks">${looks}</div>${btn}</div>`;
     }
@@ -939,8 +947,8 @@ export class UI {
         break;
       }
       case 'tab': if (this.tab !== k) { this.freshView = null; this.fresh = null; } this.tab = k; this.renderSheet(); this.$('sheetBody').scrollTop = 0; break;
-      case 'unlock': this.h.unlock(Number(k)); this.renderSheet(); break;
       case 'deploy': this.h.placeMode('companion', Number(k)); break;
+      case 'move': this.h.placeMode('move', Number(k)); break;
       case 'pair': this.h.placeMode('pair', 0); break;
       case 'set': this.h.setting(k, b.dataset.v); this.renderSheet(); break;
       case 'toggle': this.h.setting(k, !this.state.meta.settings[k]); this.renderSheet(); break;
@@ -1027,7 +1035,7 @@ export class UI {
       return `<button class="reward ${this.pick === i ? 'on' : ''}" data-act="pick" data-k="${i}" ${taken ? 'disabled' : ''}>${icon}<div><b>${esc(title)}</b><span>${esc(sub)}</span></div></button>`;
     };
     this.$('modalBox').innerHTML = `<h2>World ${s.world} complete</h2><p>${taken ? 'Reward taken. Ready when you are.' : 'Pick one reward.'} The rest of this planet stays behind.</p>
-      <div class="rewards">${L.offer.map(card).join('')}</div>
+      ${L.companionGift > 0 ? `<p class="gift">Companion gifts +${GEM_SVG}${L.companionGift}</p>` : ''}<div class="rewards">${L.offer.map(card).join('')}</div>
       <div class="actions"><button class="btn soft" data-act="stay">Keep digging</button><button class="btn" data-act="go" id="goNext"${!taken && this.pick < 0 ? ' disabled' : ''}>${taken ? 'Next world' : 'Take and go'}</button></div>`;
   }
 

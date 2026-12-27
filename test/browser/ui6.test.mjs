@@ -198,6 +198,7 @@ for (const [dname, dev, gap] of [['phone', PHONE, 6], ['desktop', DESKTOP, 12]])
       for (let i = 0; i < 50 && !unit; i++) { const c = k.life.surfaceSpot(); if (c >= 0 && k.S.placeCrew(s, 0, c).ok) unit = s.level.units[s.level.units.length - 1]; }
       if (!unit) return 'no crew spot';
       P.discovered[sp] = P.discovered[sp] || 1; P.unlocked[sp] = true; delete s.level.deployed[sp];
+      P.gems += k.S.companionDeployCost(sp, s.world); // R1: placing costs its gem fee
       const x0 = unit.pos % G, y0 = ((unit.pos / G) | 0) % G, z0 = (unit.pos / (G * G)) | 0;
       let cell = -1;
       for (let d = 1; d <= 3 && cell < 0; d++) for (let dz = -d; dz <= d && cell < 0; dz++) for (let dy = -d; dy <= d && cell < 0; dy++) for (let dx = -d; dx <= d && cell < 0; dx++) {
@@ -247,13 +248,14 @@ for (const [dname, dev, gap] of [['phone', PHONE, 6], ['desktop', DESKTOP, 12]])
     await page.evaluate(() => window.__kyoob.ui.h.setting('sky', 'auto'));
     assert(night || !/255, 255, 255/.test(col), `day % color ${col}`);
   });
-  await t(`${dname}: new world banner; unlock verb; hint wording`, async () => {
+  await t(`${dname}: new world banner; place verb; hint wording`, async () => {
     const r = await page.evaluate(() => { const k = window.__kyoob, s = k.state; const w = s.world; s.world = w + 1; k.ui.update(s); const b = document.getElementById('banner'); const out = { vis: !b.hidden, txt: b.textContent, pe: getComputedStyle(b).pointerEvents }; s.world = w; k.ui.update(s); return out; });
     assert(r.vis && /World \d+/.test(r.txt) && r.pe === 'none', JSON.stringify(r));
     const hint = await page.evaluate(() => document.getElementById('hint').textContent);
     assert(hint.startsWith(dname === 'desktop' ? 'Click' : 'Tap'), hint);
-    const u = await page.evaluate(() => { const k = window.__kyoob, P = k.state.persist; P.discovered[7] = 1; delete P.unlocked[7]; k.ui.openSheet('disc'); k.ui.tab = 'comp'; k.ui.renderSheet(); const b = document.querySelector('#sheetBody [data-act="unlock"]'); const t = b && b.textContent; k.ui.closeSheet(); return t; });
-    assert(u && /^Unlock/.test(u), String(u));
+    // R1: a found companion is owned at once: its verb is Place 💎N (no Unlock step).
+    const u = await page.evaluate(() => { const k = window.__kyoob, P = k.state.persist; P.discovered[7] = 1; delete P.unlocked[7]; delete k.state.level.deployed[7]; k.ui.openSheet('disc'); k.ui.tab = 'comp'; k.ui.renderSheet(); const b = document.querySelector('#sheetBody [data-act="deploy"][data-k="7"]'); const t = b && b.textContent; k.ui.closeSheet(); return t; });
+    assert(u && /^Place \d+/.test(u), String(u));
   });
   await t(`${dname}: ambient clock near the top, bar near the bottom`, async () => {
     await page.evaluate(() => window.__kyoob.setAmbient(true));

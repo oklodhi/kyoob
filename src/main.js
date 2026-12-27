@@ -80,12 +80,11 @@ const ui = new UI(document.body, {
     placing = { kind, id };
     ui.closeSheet();
     const name = kind === 'crew' ? CREW.types[id].name : kind === 'pair' ? 'Kuchu Puchu' : COMPANIONS[id].name;
-    ui.setPlacing(kind === 'crew' ? `${tapWord()} the planet to place a ${name}` : `${tapWord()} the planet to place ${name}`);
+    ui.setPlacing(kind === 'crew' ? `${tapWord()} the planet to place a ${name}` : kind === 'move' ? `${tapWord()} the planet to move ${name} (free)` : `${tapWord()} the planet to place ${name}`);
   },
   cancelPlace() { placing = null; ui.setPlacing(null); },
   buyTool(cls) { const r = S.buyTool(state, cls); audio.ui(r.ok ? 'upgrade' : 'deny'); drain(); },
   buyToolMax(cls) { const r = S.buyToolMax(state, cls); audio.ui(r.ok ? 'upgrade' : 'deny'); drain(); }, // Q11: one Q10 toast, first to last
-  unlock(sp) { const r = S.unlockCompanion(state, sp); audio.ui(r.ok ? 'reward' : 'deny'); if (r.ok) requestSave(); if (r.ok) ui.toast(`${COMPANIONS[sp].name} joined your friends`, `${tapWord()} Place to add them to the planet`, companionIcon(sp, 32)); drain(); },
   setting(k, v) { applySetting(k, v); },
   claim(id) { const r = S.claimAchievement(state, id); if (r.ok) { audio.ui('claim'); haptic(14); requestSave(); } drain(); return r; },
   // Q1: one summary toast. The level-ups these claims earned fold into it ("· Level 7"), and so do
@@ -239,7 +238,7 @@ function lightning(ev) {
 }
 
 // ---------- Events from the sim ----------
-const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'deployPair', 'chest', 'chestFound', 'rare', 'tool', 'levelUp', 'special', 'blockFound', 'discover', 'star']);
+const SAVE_ON = new Set(['crewPlaced', 'worldEnd', 'newWorld', 'deploy', 'moveCompanion', 'deployPair', 'chest', 'chestFound', 'rare', 'tool', 'levelUp', 'special', 'blockFound', 'discover', 'star']);
 function drain() {
   const evs = state.events.splice(0);
   if (evs.some((e) => SAVE_ON.has(e.kind))) requestSave();
@@ -368,6 +367,7 @@ function drain() {
         break;
       }
       case 'deploy': audio.ui('drop'); break;
+      case 'moveCompanion': audio.ui('drop'); break;
       // Platform events (saves and offline time). The UI may show them its own way.
       case 'away':
         window.__lastAway = ev;
@@ -444,7 +444,8 @@ function onTap(x, y, hold) {
   if (!placing) life.tapNear(p.cell);
   if (placing) {
     const spot = p.air;
-    const r = placing.kind === 'crew' ? S.placeCrew(state, placing.id, spot) : placing.kind === 'pair' ? S.deployPair(state, spot) : S.deployCompanion(state, placing.id, spot);
+    const r = placing.kind === 'crew' ? S.placeCrew(state, placing.id, spot) : placing.kind === 'pair' ? S.deployPair(state, spot)
+      : placing.kind === 'move' ? S.moveCompanion(state, placing.id, spot) : S.deployCompanion(state, placing.id, spot);
     // P2: ease toward the landing spot, hold while placements keep coming, then back. Not with
     // reduce motion (ring only) and never in ambient mode.
     if (r.ok && !ambient && !settings.reduceMotion) renderer.placeZoom(renderer.cellPos(spot));

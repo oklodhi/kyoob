@@ -45,9 +45,16 @@ export const ECONOMY = {
   convertShare: 0.5,                         // share of banked shards that the convert reward uses
   shardsPerGem: (w) => Math.round(400 * Math.pow(1.13, w - 1)),
   levelGems: (n) => Math.round(25 * Math.pow(n, 1.6)), // lifetime gems needed for level n
-  companionUnlock: [3, 8, 18, 40, 100],       // gems by rarity rank (B1, Product: ÷4 so companions pay back their price)
-  companionDeploy: [0, 0, 0, 0, 0],          // B1 (Product): bringing an owned companion is free; unlocking is the price
-  pairDeploy: 0,                             // free like any owned companion (B1)
+  companionUnlock: [0, 0, 0, 0, 0],          // R1 (Lead): unlocks are free; a found companion is owned at once
+  // R1 (owner, spec-v1 M7): placing an owned companion costs gems, once per species per planet;
+  // moving a placed one is free. fee(r, w) = max(1, round(companionDeploy[r] × (1 + deployGrowth × (w − 1)))).
+  companionDeploy: [1, 2, 3, 5, 8],          // by rarity rank (old fee was [2, 4, 8, 16, 32])
+  deployGrowth: 0.01,                        // matches the tool price growth (1% per world)
+  pairDeploy: 0,                             // the Kuchu Puchu pair has no fee (R1)
+  // R1 option (b), Product: each companion still placed at the 90% gate gives back
+  // ceil(companionGift × the fee it paid) gems, once per planet. The pair gives nothing back.
+  companionGift: 1.5,
+  giftBefore: 0.75,                          // QA: only a companion placed before 75% dug earns its gift
   // X2 (design-r7 item 14): Star Shower's star block pays these gems on a tap (S.claimStar), or at the
   // world end if nobody taps it. Set when the event fires and saved in level.star.
   starGems: (w) => 5 + w,
@@ -72,7 +79,8 @@ export const TOOLS = {
   carryKeep: 1,
   // E2.2: Product's 0.9·B0 + 0.01·G never made the bot wait (0% of worlds) and ran 117–126 h; with the
   // whole carry and a smaller dig part the wait is only for the first few rock of the world (≤ 9%).
-  digShare: 0.0025,
+  // R1: companion gifts leave more gems, so tools wait on blocks more; 0.0025 → 0.0008 keeps waits ≤ 2%.
+  digShare: 0.0008,
   rampWorlds: 6,
   blockMin: 10,
   // B1 (Product): tier 1 costs at most tier1Cap × B0, so the first upgrade of each world is instant.

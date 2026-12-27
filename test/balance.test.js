@@ -67,7 +67,7 @@ test('balance: neighbor worlds differ by 2.5× in time (4 of 5 seeds), 3.7× at 
 // E2.2: block waiting is at most 10% of each world (the dig part of the ladder is small, so the
 // crew only waits for the first rock of a soil-heavy world).
 // Product (L3): the deterministic sim amplifies small world changes in single worlds, so one
-// world per seed may wait up to 12%; a trend guard keeps each seed's mean wait over w7–66 ≤ 2% (E2.4: digShare 0.0025).
+// world per seed may wait up to 12%; a trend guard keeps each seed's mean wait over w7–66 ≤ 2% (E2.4: digShare 0.0025; R1: 0.0008).
 // If two releases in a row use the 12% allowance, cut the dig term to 0.0025·G in its own release.
 test('balance: block waiting ≤ 10% of each world (one world per seed ≤ 12%), mean ≤ 2% from w7', (t) => {
   for (const seed of SEEDS) {

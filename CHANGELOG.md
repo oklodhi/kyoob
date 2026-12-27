@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.67](docs/releases/v0.6.67.md) | 2026-12-26 | Placing a companion costs gems again, as in the original design. Companions you keep in place pay their fee back with a bonus when the planet is nearly done. |
 | [v0.6.66](docs/releases/v0.6.66.md) | 2026-12-26 | The text size setting now makes all text bigger, and nothing clips or overlaps at the largest size. |
 | [v0.6.65](docs/releases/v0.6.65.md) | 2026-12-25 | The last unreliable browser test is fixed at its root cause. The game did not change. |
 | [v0.6.64](docs/releases/v0.6.64.md) | 2026-12-25 | The project now has one command that runs every test, and the README explains how to build and test the game. |
