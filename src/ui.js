@@ -112,7 +112,7 @@ export class UI {
       <div id="boltChip" aria-hidden="true"></div>
       <div id="toasts" aria-live="polite"></div>
       <div id="effects"></div>
-      <div id="placing" class="glass" hidden><span id="placeText"></span><button id="placeCancel">Done</button></div>
+      <div id="placing" class="glass" hidden><span id="placeText"></span><div id="placeN" class="seg" role="group" aria-label="How many to place" hidden>${[1, 5, 10].map((n) => `<button data-n="${n}" aria-pressed="false"><span class="pn">×${n}</span><span class="pneed" hidden></span></button>`).join('')}</div><button id="placeCancel">Done</button></div>
       <nav id="dock" class="glass">
         <div class="dprog" aria-label="World progress"><i><b id="dBar"></b><u style="left:${GAME.gate * 100}%"></u></i><span id="dPct">0%</span><em id="dGoal" hidden></em></div>
         <button id="dCrew">${badge('crew', '#4a8ef0', 26)}<span>Crew</span></button>
@@ -138,6 +138,7 @@ export class UI {
     };
     $('sheetClose').onclick = () => this.closeSheet();
     $('placeCancel').onclick = () => this.h.cancelPlace();
+    $('placeN').onclick = (e) => { const b = e.target.closest('button[data-n]'); if (b && !b.disabled) { this.h.press(); this.h.placeSize(Number(b.dataset.n)); } };
     // Each counter shows at most 3 digits. A tap shows what it is and the full number.
     const value = { cBlocks: () => this.state.persist.stats.blocks, cShards: () => this.state.persist.shards, cGems: () => this.state.persist.gems };
     for (const id of ['cBlocks', 'cShards', 'cGems']) {
@@ -596,9 +597,32 @@ export class UI {
     return best ? best.html : '';
   }
 
-  setPlacing(text) {
-    this.$('placing').hidden = !text;
-    if (text) this.$('placeText').textContent = text;
+  // batch (R3, crew only): { name, n, cost, need, placed, shards, sizes: [{ n, cost, ok, on }] }. The bar
+  // reads "Tap the planet · Villager ×5 · 🔷48K · 12 placed", or "Need 🔷N more" when the shards
+  // cannot pay the chosen size (its button is then disabled, as is every size they cannot pay).
+  setPlacing(text, batch = null) {
+    const bar = this.$('placing'), seg = this.$('placeN');
+    bar.hidden = !text;
+    bar.classList.toggle('batch', !!batch);
+    seg.hidden = !batch;
+    if (!text) return;
+    if (!batch) { this.$('placeText').textContent = text; return; }
+    const price = batch.need > 0 ? `Need ${SHARD_SVG}${fmt(Math.ceil(batch.need))} more` : `${SHARD_SVG}${fmt(batch.cost)}`;
+    const html = `${esc(text)} · <b>${esc(batch.name)} ×${batch.n}</b> · <span class="pcost${batch.need > 0 ? ' need' : ''}">${price}</span>${batch.placed ? ` · ${batch.placed} placed` : ''}`;
+    if (this.$('placeText').innerHTML !== html) this.$('placeText').innerHTML = html;
+    for (const b of seg.children) {
+      const z = batch.sizes.find((x) => x.n === Number(b.dataset.n));
+      b.classList.toggle('on', z.on);
+      b.setAttribute('aria-pressed', String(z.on));
+      b.disabled = !z.ok;
+      // Every size the shards cannot pay shows its own shortfall under its label.
+      const need = z.ok ? 0 : Math.ceil(z.cost - batch.shards), sub = b.lastElementChild;
+      sub.hidden = z.ok;
+      const subHTML = z.ok ? '' : `need ${SHARD_SVG}${fmt(need)}`;
+      if (sub.innerHTML !== subHTML) sub.innerHTML = subHTML;
+      b.setAttribute('aria-label', `Place ${z.n}, ${fmt(z.cost)} shards${z.ok ? '' : `, need ${fmt(need)} more`}`);
+      b.title = z.ok ? `${fmt(z.cost)} shards` : `Need ${fmt(need)} more shards`;
+    }
   }
 
   // ---------- Sheets ----------

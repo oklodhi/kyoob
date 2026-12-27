@@ -77,11 +77,12 @@ const ui = new UI(document.body, {
   icons: studio,
   sheetChanged(open) { sheetOpen = open; if (open) audio.ui('open'); },
   placeMode(kind, id) {
-    placing = { kind, id };
+    placing = { kind, id, placed: 0 };
     ui.closeSheet();
-    const name = kind === 'crew' ? CREW.types[id].name : kind === 'pair' ? 'Kuchu Puchu' : COMPANIONS[id].name;
-    ui.setPlacing(kind === 'crew' ? `${tapWord()} the planet to place a ${name}` : kind === 'move' ? `${tapWord()} the planet to move ${name} (free)` : `${tapWord()} the planet to place ${name}`);
+    placeBar();
   },
+  // R3: ×1/×5/×10 for crew, saved with the device settings (meta.settings.placeN).
+  placeSize(n) { if (PLACE_SIZES.includes(n)) { settings.placeN = n; requestSave(); placeBar(); } },
   cancelPlace() { placing = null; ui.setPlacing(null); },
   buyTool(cls) { const r = S.buyTool(state, cls); audio.ui(r.ok ? 'upgrade' : 'deny'); drain(); },
   buyToolMax(cls) { const r = S.buyToolMax(state, cls); audio.ui(r.ok ? 'upgrade' : 'deny'); drain(); }, // Q11: one Q10 toast, first to last
@@ -151,6 +152,23 @@ const ui = new UI(document.body, {
 });
 life.onRareEnd = (fx) => ui.endNotice(fx);
 const fly = new FlyLayer(ui.$('cShards'), ui.$('cShards').querySelector('.gauge'));
+
+// R3: the place bar. Crew get the size toggle and the exact price of the next N (S.crewBatchCost).
+const PLACE_SIZES = [1, 5, 10];
+const placeSize = () => (PLACE_SIZES.includes(Number(settings.placeN)) ? Number(settings.placeN) : 1);
+function placeBar() {
+  if (!placing) { ui.setPlacing(null); return; }
+  const { kind, id } = placing;
+  if (kind !== 'crew') {
+    const name = kind === 'pair' ? 'Kuchu Puchu' : COMPANIONS[id].name;
+    ui.setPlacing(kind === 'move' ? `${tapWord()} the planet to move ${name} (free)` : `${tapWord()} the planet to place ${name}`);
+    return;
+  }
+  const n = placeSize(), shards = state.persist.shards;
+  const sizes = PLACE_SIZES.map((k) => { const cost = S.crewBatchCost(state, id, k); return { n: k, cost, ok: shards >= cost, on: k === n }; });
+  const cur = sizes.find((z) => z.on);
+  ui.setPlacing(`${tapWord()} the planet`, { name: CREW.types[id].name, n, cost: cur.cost, need: cur.ok ? 0 : cur.cost - shards, placed: placing.placed, shards, sizes });
+}
 
 function applySetting(k, v) {
   if (k === 'textSize') v = String(v);
@@ -443,22 +461,38 @@ function onTap(x, y, hold) {
   if (!p) { if (placing) placeFail(-1, false); return; }
   if (!placing) life.tapNear(p.cell);
   if (placing) {
-    const spot = p.air;
-    const r = placing.kind === 'crew' ? S.placeCrew(state, placing.id, spot) : placing.kind === 'pair' ? S.deployPair(state, spot)
+    const spot = p.air, n = placing.kind === 'crew' ? placeSize() : 1;
+    // R3: ×N crew go through S.placeCrewBatch: N single placeCrew calls on the N nearest free stands.
+    const r = placing.kind === 'crew' ? S.placeCrewBatch(state, placing.id, spot, n) : placing.kind === 'pair' ? S.deployPair(state, spot)
       : placing.kind === 'move' ? S.moveCompanion(state, placing.id, spot) : S.deployCompanion(state, placing.id, spot);
     // P2: ease toward the landing spot, hold while placements keep coming, then back. Not with
     // reduce motion (ring only) and never in ambient mode.
     if (r.ok && !ambient && !settings.reduceMotion) renderer.placeZoom(renderer.cellPos(spot));
     if (!r.ok) {
       if (r.reason === 'bad-spot') placeFail(p.cell, true);
-      else {
+      else if (r.reason === 'room') { // R3: ×N needs N free stands near the tap; nothing placed or paid
+        audio.ui('deny'); life.landRing(p.cell, false, false);
+        ui.toast(`Room for ${r.fit} here, not ${n}`, `${tapWord()} a more open spot or pick a smaller size`);
+      }
+      else if (r.reason === 'shards' && n > 1 && state.persist.shards >= S.crewCost(state, placing.id)) {
+        // ×N it cannot pay: nothing placed, placing stays open (×1 still works); the bar says the same.
+        audio.ui('deny');
+        ui.toast(`Need ${fmt(Math.ceil(r.need))} more shards for ×${n}`);
+        placeBar();
+      } else {
         audio.ui('deny');
         const why = { shards: 'Not enough shards', gems: 'Not enough gems', limit: 'This crew is full', active: 'Already on the planet', locked: 'Not open yet' }[r.reason] || 'Not here';
         ui.toast(why);
         placing = null; ui.setPlacing(null);
       }
     } else if (placing.kind !== 'crew') { placing = null; ui.setPlacing(null); }
-    else if (!S.crewUnlocked(state, placing.id) || state.level.bought[placing.id] >= S.crewLimit(state, placing.id) || state.persist.shards < S.crewCost(state, placing.id)) { placing = null; ui.setPlacing(null); }
+    else {
+      placing.placed += r.placed;
+      // One toast for the whole batch (none for ×1, as before).
+      if (n > 1) ui.toast(`${r.placed} ${CREW.types[placing.id].name} placed`, `${fmt(r.spent)} shards`);
+      if (!S.crewUnlocked(state, placing.id) || state.level.bought[placing.id] >= S.crewLimit(state, placing.id) || state.persist.shards < S.crewCost(state, placing.id)) { placing = null; ui.setPlacing(null); }
+      else placeBar();
+    }
     drain();
     return;
   }
@@ -738,7 +772,7 @@ function loop(t) {
   if (ambient) fly.clear();
   fly.step(dt);
   uiAcc += dt;
-  if (uiAcc > 0.25) { uiAcc = 0; ui.update(state); chestArrow(); }
+  if (uiAcc > 0.25) { uiAcc = 0; ui.update(state); chestArrow(); if (placing && placing.kind === 'crew') placeBar(); } // R3: sizes open up as shards come in
   fpsCount++;
   if (t - fpsT > 1000) { fps = fpsCount; fpsCount = 0; fpsT = t; if (fpsEl) fpsEl.textContent = `${fps} fps · cap ${cap} · ${displayHz} Hz`; }
 }

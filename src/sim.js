@@ -195,15 +195,20 @@ function strikeGuard(state) {
   for (const st of w.structures) if (st.door >= 0) busy.add(st.door);
   return busy;
 }
+// The pair's home structure id, or -1.
+function pairHome(state) { const p = state.level.pair; return p && !p.homeless && p.structure >= 0 ? p.structure : -1; }
+// One cell of the W3 list: in busy (strikeGuard) or a room cell of the pair's home. Lightning must
+// not hit or touch one; R3's batch fill never stands a unit in one.
+function guardedCell(state, j, busy, home = pairHome(state)) {
+  return busy.has(j) || (home >= 0 && state._w.struct[j] === home);
+}
 export function strikeAllowed(state, cell, busy = strikeGuard(state)) {
-  const w = state._w, G = w.G, p = state.level.pair;
-  const home = p && !p.homeless && p.structure >= 0 ? p.structure : -1;
+  const w = state._w, G = w.G, home = pairHome(state);
   const [x, y, z] = coords(w, cell);
   for (let dz = -1; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
     const nx = x + dx, ny = y + dy, nz = z + dz;
     if (nx < 0 || ny < 0 || nz < 0 || nx >= G || ny >= G || nz >= G) continue;
-    const j = nx + G * (ny + G * nz);
-    if (busy.has(j) || (home >= 0 && w.struct[j] === home)) return false;
+    if (guardedCell(state, nx + G * (ny + G * nz), busy, home)) return false;
   }
   return true;
 }
@@ -983,6 +988,59 @@ export function placeCrew(state, type, airCell) {
   st.crewByType[type]++;
   state.events.push({ kind: 'crewPlaced', unit: unit.id, type, gender: unit.gender });
   return { ok: true, unit };
+}
+
+// R3: place ×N. The price of the next n units is the exact sum of their single prices (the
+// costGrowth ladder, each rounded as crewCost rounds it; no discount).
+export function crewBatchCost(state, type, n) {
+  const b = state.level.bought[type], base = CREW.types[type].cost;
+  let sum = 0;
+  for (let k = 0; k < n; k++) sum += Math.round(base * Math.pow(CREW.costGrowth, b + k));
+  return sum;
+}
+// The n nearest free stands to airCell: reachable air cells with a solid face neighbor that are not
+// on the W3 protected list (guardedCell: crew, companions, closed chests, the pair, the guard,
+// doors, the pair's home rooms), sorted by distance (squared, in cells), ties by cell index. A
+// cube of radius r holds every cell within distance r, so the search grows r until n cells fit.
+const BATCH_REACH = 8;
+export function crewBatchSpots(state, airCell, n) {
+  const w = state._w, G = w.G;
+  if (airCell < 0 || airCell >= w.N || n <= 0) return [];
+  const [x0, y0, z0] = coords(w, airCell);
+  const busy = strikeGuard(state), home = pairHome(state);
+  const stand = (i) => {
+    if (w.type[i] !== 0 || !w.reach[i] || guardedCell(state, i, busy, home)) return false;
+    for (const m of neighbors(w, i)) { const t = w.type[m]; if (t !== 0 && !MATERIALS[t].liquid) return true; }
+    return false;
+  };
+  for (let r = 1; ; r++) {
+    const out = [];
+    for (let z = Math.max(0, z0 - r); z <= Math.min(G - 1, z0 + r); z++)
+      for (let y = Math.max(0, y0 - r); y <= Math.min(G - 1, y0 + r); y++)
+        for (let x = Math.max(0, x0 - r); x <= Math.min(G - 1, x0 + r); x++) {
+          const d = (x - x0) ** 2 + (y - y0) ** 2 + (z - z0) ** 2, i = x + G * (y + G * z);
+          if (d <= r * r && stand(i)) out.push([d, i]);
+        }
+    if (out.length >= n || r >= BATCH_REACH) return out.sort((a, b) => a[0] - b[0] || a[1] - b[1]).slice(0, n).map((e) => e[1]);
+  }
+}
+// One tap with ×n: n single placeCrew calls on crewBatchSpots, in order (same prices, same RNG
+// draws, same events as n single taps on those cells). The tap does exactly what the bar shows
+// (n units for crewBatchCost(n)) or nothing: shards short → reason 'shards' (the bar says "Need N
+// more"); fewer than n free stands near the tap → reason 'room' with fit (nothing placed, nothing
+// paid; the player taps a roomier spot or a smaller size).
+export function placeCrewBatch(state, type, airCell, n) {
+  if (n <= 1) { const c = crewCost(state, type), r = placeCrew(state, type, airCell); return r.ok ? { ok: true, placed: 1, spent: c, units: [r.unit], spots: [airCell] } : r; }
+  if (!crewUnlocked(state, type)) return { ok: false, reason: 'locked' };
+  const w = state._w;
+  if (airCell < 0 || airCell >= w.N || w.type[airCell] !== 0 || !w.reach[airCell]) return { ok: false, reason: 'bad-spot' };
+  const cost = crewBatchCost(state, type, n);
+  if (state.persist.shards < cost) return { ok: false, reason: 'shards', need: cost - state.persist.shards };
+  const spots = crewBatchSpots(state, airCell, n);
+  if (spots.length < n) return { ok: false, reason: 'room', fit: spots.length };
+  const units = [];
+  for (const c of spots) units.push(placeCrew(state, type, c).unit);
+  return { ok: true, placed: units.length, spent: cost, units, spots };
 }
 
 // Block wallet (see persist.blockSpent). mat: material name or index. toolClass: 'shovel' | 'pick'

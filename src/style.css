@@ -99,6 +99,19 @@ body.reduce-motion #boltChip.on { animation-name: boltChipStill; }
 #placing { position: fixed; bottom: calc(var(--dock-gap) + var(--dock-h) + 12px); left: 50%; transform: translateX(-50%); z-index: 7; display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 22px; font-weight: 600; white-space: nowrap; width: max-content; max-width: calc(100vw - 16px - var(--sal) - var(--sar)); }
 #placing button { flex: none; padding: 8px 14px; border-radius: 16px; background: rgba(120, 110, 180, 0.18); }
 #placing > span { min-width: 0; white-space: normal; } /* R2: a long line wraps at A++ on a narrow phone */
+/* R3: crew placing adds the x1/x5/x10 toggle; the text takes the first row, toggle and Done the second. */
+#placing.batch { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; border-radius: 18px; padding: 8px 8px 6px 14px; }
+#placing.batch > span { flex: 1 0 100%; }
+#placing .pcost svg { width: 1em; height: 1em; vertical-align: -0.12em; margin-right: 2px; }
+#placing .pcost.need { color: var(--warn, #c0563a); }
+#placeN { padding: 2px; margin-right: auto; }
+#placeN button { min-width: 44px; padding: 8px 10px; background: none; }
+#placeN button.on { background: var(--glass-strong); }
+#placeN button { display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
+#placeN button:disabled .pn { opacity: 0.4; }
+#placeN .pneed { font-size: calc(10px * var(--fs)); font-weight: 600; color: var(--warn, #c0563a); white-space: nowrap; }
+#placeN .pneed[hidden] { display: none; }
+#placeN .pneed svg { width: 0.9em; height: 0.9em; vertical-align: -0.1em; }
 
 /* Dock */
 /* R2: max-content, so the columns are as wide as their labels at A++ too (left: 50% would cap the
