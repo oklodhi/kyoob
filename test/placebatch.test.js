@@ -139,3 +139,32 @@ test('R3: ×1 is the single place, bad spots refused', () => {
   assert.deepEqual(view(a), view(b));
   assert.equal(S.placeCrewBatch(a, 0, -1, 5).reason, 'bad-spot');
 });
+
+// R3.1: the tap's ×1 (placeCrewBatch with n = 1) refuses the W3 kept cells; placeCrew is unchanged.
+test('R3.1: ×1 never places on a found closed chest, a doorway or a pair-home room', () => {
+  const s = setup(), w = s._w;
+  const st = w.structures.find((x) => x.door >= 0 && w.reach[x.door] && x.room.length > 1);
+  assert.ok(st, 'a hollow structure with a reachable door');
+  let chest = null;
+  for (const c of w.chests) { if (c.cave !== undefined) continue; S.devBreak(s, c.cell); if (w.type[c.cell] === 0 && w.reach[c.cell]) { chest = c; break; } }
+  assert.ok(chest && chest.found && !chest.opened, 'a found, closed chest in open air');
+  s.events.length = 0;
+  const room = st.room.find((c) => c !== st.door && w.type[c] === 0 && w.reach[c]);
+  assert.ok(room !== undefined, 'an open room cell');
+  const cases = { door: st.door, chest: chest.cell };
+  const before = view(s, false);
+  for (const [k, c] of Object.entries(cases)) assert.deepEqual(S.placeCrewBatch(s, 0, c, 1), { ok: false, reason: 'bad-spot' }, k);
+  // The pair at home in that structure: its rooms are kept too.
+  s.level.pair = { structure: st.id, cell: st.room[0], scene: 0, deployed: true };
+  assert.deepEqual(S.placeCrewBatch(s, 0, room, 1), { ok: false, reason: 'bad-spot' }, 'home room');
+  for (const c of S.crewBatchSpots(s, st.door, 10)) assert.ok(!st.room.includes(c) && c !== chest.cell, `batch fill on kept cell ${c}`);
+  s.level.pair = null;
+  assert.deepEqual(view(s, false), before, 'nothing placed, nothing paid');
+  // Without the pair a room is a normal stand; a cell with a crew unit can still take another.
+  assert.equal(S.placeCrewBatch(s, 0, room, 1).ok, true, 'room without the pair');
+  const at = spot(s);
+  assert.equal(S.placeCrewBatch(s, 0, at, 1).ok, true);
+  assert.equal(S.placeCrewBatch(s, 0, at, 1).ok, true, 'stacking on crew stays allowed');
+  // placeCrew itself is unchanged (the balance bot places through it).
+  assert.equal(S.placeCrew(s, 0, st.door).ok, true);
+});

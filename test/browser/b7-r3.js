@@ -6,6 +6,7 @@
 // short of ×5 (but enough for ×1): the bar says "Need N more", ×5 is disabled, a planet tap places
 // nothing. Desktop: the toggle works with the keyboard (Tab focus + Enter), the bar says Click,
 // Space on the planet places ×10, and the size is saved (a reload keeps ×10).
+// R3.1: a ×1 tap on a found closed chest or a doorway places nothing ("Can't place here").
 // Usage: node test/browser/b7-r3.js   (screenshots to /tmp/engB/)
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
@@ -178,6 +179,88 @@ try {
     await tap(spot2.x, spot2.y);
     await page.waitForTimeout(200);
     assert.equal(await page.evaluate(() => window.__kyoob.state.level.units.length), n0 + 1, '×1 places one');
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+
+  // ---------------- R3.1: ×1 on a kept cell, through the real tap ----------------
+  // A found closed chest (its block broken) and a doorway: the planet turns to each, a screen point
+  // whose pick lands on that air cell is found, and a real touch tap with Villager ×1 places
+  // nothing and says "Can't place here"; placing stays open.
+  {
+    const { page, errors, ctx } = await open(browser, url + '/', PHONE);
+    const cdp = await ctx.newCDPSession(page);
+    const tap = async (x, y) => {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 0 }] });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    };
+    out.kept = await page.evaluate(() => {
+      const K = window.__kyoob, s = K.state, w = s._w;
+      s.persist.shards = 1e9;
+      // The shallowest surface chest: break the straight shaft above it (outside in), then its block.
+      const G = w.G, h = G / 2, at = (i) => [i % G, ((i / G) | 0) % G, (i / (G * G)) | 0];
+      const shaftOf = (cell) => {
+        const p = at(cell), q = p.map((x) => x - h + 0.5), ax = [0, 1, 2].reduce((a, b) => (Math.abs(q[b]) > Math.abs(q[a]) ? b : a), 0), sg = Math.sign(q[ax]), out = [];
+        for (const r = p.slice(); ;) {
+          r[ax] += sg;
+          if (r[ax] < 0 || r[ax] >= G) return out;
+          const j = r[0] + G * (r[1] + G * r[2]);
+          if (w.type[j] === 0 && w.reach[j]) return out;
+          const m = K.MATERIALS[w.type[j]];
+          if (w.type[j] === 0 || m.liquid || m.core || w.struct[j] >= 0) return null;
+          out.push(j);
+        }
+      };
+      let chest = -1;
+      const cand = w.chests.filter((c) => c.cave === undefined && !c.opened).map((c) => ({ c, sh: shaftOf(c.cell) })).filter((x) => x.sh).sort((a, b) => a.sh.length - b.sh.length);
+      for (const { c, sh } of cand) {
+        for (const j of sh.reverse()) K.S.devBreak(s, j);
+        K.S.devBreak(s, c.cell);
+        if (w.type[c.cell] === 0 && w.reach[c.cell] && c.found) { chest = c.cell; break; }
+      }
+      K.drain();
+      const st = w.structures.find((x) => x.door >= 0 && w.reach[x.door]);
+      return { chest, door: st ? st.door : -1 };
+    });
+    assert.ok(out.kept.chest >= 0 && out.kept.door >= 0, `kept cells: ${JSON.stringify(out.kept)}`);
+    await openPlace(page);
+    await page.evaluate(() => window.__kyoob.ui.h.placeSize(1));
+    out.keptTaps = {};
+    for (const [name, cell] of Object.entries(out.kept)) {
+      // Turn the planet to the cell, then find a canvas point whose pick's air is that cell.
+      // A doorway sits under its wall: from straight above no ray reaches it, so tilt the view.
+      let pt = null;
+      for (const [tx, ty] of [[0, 0], [0, 0.3], [0, -0.3], [0.3, 0], [-0.3, 0], [0.3, 0.3], [-0.3, -0.3], [0.3, -0.3], [-0.3, 0.3]]) {
+      await page.evaluate(([cell, tx, ty]) => { const K = window.__kyoob, R = K.renderer; R.focusOn(R.cellPos(cell), { up: K.life.upFor(cell), instant: true }); R.rotateBy(tx, ty); for (const c of R.ambient.clouds || []) c.gone = 999; }, [cell, tx, ty]);
+      await page.waitForTimeout(400);
+      pt = await page.evaluate((cell) => {
+        const K = window.__kyoob, R = K.renderer;
+        const onCanvas = (x, y) => { const e = document.elementFromPoint(x, y); return e && e.tagName === 'CANVAS'; };
+        // The middle of the hits (a 3 px grid over the screen), so the finger is well inside.
+        const hits = [];
+        for (let y = 80; y < innerHeight - 80; y += 3) for (let x = 0; x < innerWidth; x += 3) { const p = R.pick(x, y); if (p && p.air === cell && onCanvas(x, y)) hits.push({ x, y }); }
+        if (!hits.length) return null;
+        const mx = hits.reduce((a, h) => a + h.x, 0) / hits.length, my = hits.reduce((a, h) => a + h.y, 0) / hits.length;
+        return hits.reduce((b, h) => ((h.x - mx) ** 2 + (h.y - my) ** 2 < (b.x - mx) ** 2 + (b.y - my) ** 2 ? h : b));
+      }, cell);
+      if (pt) break;
+      }
+      assert.ok(pt, `a screen point that picks the ${name} cell`);
+      const n0 = await page.evaluate(() => window.__kyoob.state.level.units.length);
+      await arm(page);
+      await page.evaluate(() => { window.__ring = null; const L = window.__kyoob.life, f = L.landRing; L.landRing = function (cell, ok, solid) { window.__ring = { cell, ok }; return f.call(this, cell, ok, solid); }; });
+      await tap(pt.x, pt.y);
+      await page.waitForFunction(() => window.__ring, null, { timeout: 3000 }).catch(() => {});
+      const ring = await page.evaluate(() => (window.__ring ? window.__ring.ok : null));
+      await page.waitForTimeout(400);
+      const r = await page.evaluate(() => ({ n: window.__kyoob.state.level.units.length, toasts: window.__toasts, placing: !document.getElementById('placing').hidden }));
+      r.ring = ring;
+      out.keptTaps[name] = r;
+      assert.equal(r.n, n0, `nothing placed on the ${name}`);
+      assert.ok(r.toasts.some((t) => /Can't place here/.test(t)), `${name}: ${JSON.stringify(r.toasts)}`);
+      assert.ok(r.placing, 'placing stays open');
+      assert.equal(r.ring, false, 'red ring');
+    }
     assert.deepEqual(errors, []);
     await ctx.close();
   }

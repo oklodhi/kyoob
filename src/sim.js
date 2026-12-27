@@ -190,10 +190,31 @@ function strikesIn(state, t0, t1) {
 // Cells a strike must not hit or touch: crew, companions, closed chests, the pair, the guard and
 // every structure's door. The pair's home cells are checked by structure id.
 function strikeGuard(state) {
-  const busy = busyCells(state), w = state._w, L = state.level;
-  if (L.guard) busy.add(L.guard.x + w.G * (L.guard.y + w.G * L.guard.z));
-  for (const st of w.structures) if (st.door >= 0) busy.add(st.door);
+  const busy = w3Kept(state), L = state.level;
+  for (const u of L.units) busy.add(u.pos);
+  for (const v of Object.values(L.deployed)) if (v && v.cell >= 0) busy.add(v.cell);
   return busy;
+}
+// The W3 cells that are not crew or companions: closed chests, the pair, the guard and every door
+// (guardedCell adds the pair's home walls).
+function w3Kept(state) {
+  const w = state._w, L = state.level, kept = new Set();
+  for (const c of w.chests) if (!c.opened) kept.add(c.cell);
+  if (L.pair && L.pair.cell >= 0) kept.add(L.pair.cell);
+  if (L.guard && L.guard.cell >= 0) kept.add(L.guard.cell);
+  if (L.guard) kept.add(L.guard.x + w.G * (L.guard.y + w.G * L.guard.z));
+  for (const st of w.structures) if (st.door >= 0) kept.add(st.door);
+  return kept;
+}
+// R3.1: a single crew placement (the player's tap) may not use a W3 kept cell. Crew and companions
+// may still share a stand with a new unit, as before. placeCrewBatch (the tap's path) checks it;
+// placeCrew stays as it is (the balance bot and older tests place through it).
+// The pair's home rooms are air (only walls carry the structure id), so they are added here.
+export function placeProtected(state, cell) {
+  if (cell < 0 || cell >= state._w.N) return false;
+  const home = pairHome(state);
+  if (home >= 0 && state._w.structures.some((st) => st.id === home && st.room.includes(cell))) return true;
+  return guardedCell(state, cell, w3Kept(state), home);
 }
 // The pair's home structure id, or -1.
 function pairHome(state) { const p = state.level.pair; return p && !p.homeless && p.structure >= 0 ? p.structure : -1; }
@@ -1000,7 +1021,7 @@ export function crewBatchCost(state, type, n) {
 }
 // The n nearest free stands to airCell: reachable air cells with a solid face neighbor that are not
 // on the W3 protected list (guardedCell: crew, companions, closed chests, the pair, the guard,
-// doors, the pair's home rooms), sorted by distance (squared, in cells), ties by cell index. A
+// doors, the pair's home walls) or a room of the pair's home, sorted by distance (squared, in cells), ties by cell index. A
 // cube of radius r holds every cell within distance r, so the search grows r until n cells fit.
 const BATCH_REACH = 8;
 export function crewBatchSpots(state, airCell, n) {
@@ -1008,8 +1029,9 @@ export function crewBatchSpots(state, airCell, n) {
   if (airCell < 0 || airCell >= w.N || n <= 0) return [];
   const [x0, y0, z0] = coords(w, airCell);
   const busy = strikeGuard(state), home = pairHome(state);
+  const rooms = new Set(home >= 0 ? (w.structures.find((st) => st.id === home) || { room: [] }).room : []); // air: no struct id
   const stand = (i) => {
-    if (w.type[i] !== 0 || !w.reach[i] || guardedCell(state, i, busy, home)) return false;
+    if (w.type[i] !== 0 || !w.reach[i] || guardedCell(state, i, busy, home) || rooms.has(i)) return false;
     for (const m of neighbors(w, i)) { const t = w.type[m]; if (t !== 0 && !MATERIALS[t].liquid) return true; }
     return false;
   };
@@ -1030,7 +1052,9 @@ export function crewBatchSpots(state, airCell, n) {
 // more"); fewer than n free stands near the tap → reason 'room' with fit (nothing placed, nothing
 // paid; the player taps a roomier spot or a smaller size).
 export function placeCrewBatch(state, type, airCell, n) {
-  if (n <= 1) { const c = crewCost(state, type), r = placeCrew(state, type, airCell); return r.ok ? { ok: true, placed: 1, spent: c, units: [r.unit], spots: [airCell] } : r; }
+  if (n <= 1) {
+    if (placeProtected(state, airCell)) return { ok: false, reason: 'bad-spot' }; // R3.1: the tap's ×1
+    const c = crewCost(state, type), r = placeCrew(state, type, airCell); return r.ok ? { ok: true, placed: 1, spent: c, units: [r.unit], spots: [airCell] } : r; }
   if (!crewUnlocked(state, type)) return { ok: false, reason: 'locked' };
   const w = state._w;
   if (airCell < 0 || airCell >= w.N || w.type[airCell] !== 0 || !w.reach[airCell]) return { ok: false, reason: 'bad-spot' };
