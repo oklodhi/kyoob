@@ -135,11 +135,12 @@ function buyAll(state, rng, ctx) {
 function ladderReserve(state, ctx) {
   const max = TOOLS.maxTier(state._w.family);
   let reserve = 0;
-  for (const cls of ladder(ctx)) for (let t = state.level.tools[cls] + 1; t <= max; t++) reserve += TOOLS.cost(t, state.world);
+  for (const cls of ladder(ctx)) for (let t = state.level.tools[cls] + 1; t <= max; t++) reserve += TOOLS.cost(t, state.world, S.toolShare(state, cls));
   return reserve;
 }
 
-// Gems for the pick and shovel ladder of the next planet (tier 1 to its max tier, next world's prices).
+// Gems for the pick and shovel ladder of the next planet (tier 1 to its max tier, next world's prices;
+// its shares are not known yet, so the full price: an upper bound since E2.3).
 function nextLadder(state) {
   const b = BIOMES[state.order[state.world % S.RUN_LENGTH]];
   if (!b) return 0;

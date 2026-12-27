@@ -4,6 +4,7 @@ Each release ships one change or one small group of changes. Each one passes the
 
 | Version | Date | TL;DR |
 | --- | --- | --- |
+| [v0.6.70](docs/releases/v0.6.70.md) | 2026-12-26 | Tool gem prices now follow one smooth curve, so no world is much slower than the world before or after it. |
 | [v0.6.69](docs/releases/v0.6.69.md) | 2026-12-26 | Bug fix: a single tap can no longer place crew on a found chest or a doorway. |
 | [v0.6.68](docs/releases/v0.6.68.md) | 2026-12-26 | You can now place 5 or 10 crew with one tap, for the sum of their normal prices. There is no discount. |
 | [v0.6.67](docs/releases/v0.6.67.md) | 2026-12-26 | Placing a companion costs gems again, as in the original design. Companions you keep in place pay their fee back with a bonus when the planet is nearly done. |

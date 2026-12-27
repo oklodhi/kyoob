@@ -66,8 +66,15 @@ export const TOOLS = {
   classes: ['shovel', 'pick', 'axe'],
   tierNames: ['Wud', 'Stoan', 'Copr', 'Ironn', 'Goald', 'Dimond', 'Netheright', 'Glimmersteel', 'Voidheart'],
   mult: [1, 1.4, 1.8, 2.3, 2.9, 3.6, 4.4, 5.3, 6.4], // tiers are bought every world, so each step is small
-  // Gem cost of tier t. One tool set serves the player and every crew type.
-  cost: (t, world = 1) => Math.round((1 + 2 * t) * (1 + 0.01 * (world - 1))), // grows a little with the world
+  // Gem cost of tier t. One tool set serves the player and every crew type. It grows a little with
+  // the world (1%/world). E2.3: it also follows the tool's share of the planet, share = the tool
+  // group's non-liquid blocks / all non-liquid blocks of the pristine planet: a share of shareFull
+  // or more pays the full price (usually the pick), a small group as little as shareMin of it.
+  // Minimum 1 gem. Without a share the price is full.
+  shareFull: 0.7,
+  shareMin: 0.25,
+  cost: (t, world = 1, share = TOOLS.shareFull) => Math.max(1, Math.round((1 + 2 * t) * (1 + 0.01 * (world - 1))
+    * Math.min(1, Math.max(TOOLS.shareMin, share / TOOLS.shareFull)))),
   // Block cost of tier t (owner decision, design-r7 item 1; carry drain from Product's E2 review):
   // blocks are a wallet that upgrades spend. The whole ladder of one tool, tier 1 to this planet's
   // max tier m, costs ramp × (carryKeep × B0 + digShare × G): B0 is the group's wallet at world start

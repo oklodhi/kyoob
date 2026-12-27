@@ -1,7 +1,7 @@
 // E3 (Engineer B): the Tools sheet shows clear costs. Fresh run at a 360 px phone: each tool row
 // shows the block wallet toward the price ("Soft 0 / 10" + bar) and "Dig N more soil"; the buy
 // button is disabled. Then the player gets enough blocks (debug dig) and gems; the button enables,
-// a tap buys (tier up, wallet and gems down).
+// a tap buys (tier up, wallet and gems down by the price read at buy time).
 // Usage: node test/browser/b7-tools.js   (screenshot to /tmp/engB/b7-tools.png)
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
@@ -73,16 +73,35 @@ try {
   const btn = row0.locator('[data-act="tool"]');
   assert.ok(await btn.isEnabled(), 'buy enabled when both prices are met');
   await page.screenshot({ path: `${OUT}/b7-tools.png` });
+  // The game runs while the test waits: a lightning strike (rain on a storm family) or a crumble can
+  // add blocks, and a star can add gems, between two reads. So the price and the wallet are read at
+  // buy time, inside the button's own handler, with no game step between "before" and "after".
+  // E2.3: the gem price follows the shovel's share of this (random) planet, so it is never assumed.
+  await page.evaluate(() => {
+    const K = window.__kyoob, S = K.S, h = K.ui.h, buy = h.buyTool;
+    const snap = (c) => { const s = K.state; return { have: S.groupBalance(s, c), gems: s.persist.gems, tier: s.level.tools[c] }; };
+    h.buyTool = function (c) {
+      const s = K.state, pre = { ...snap(c), cost: S.toolCost(s, c) };
+      buy.call(this, c);
+      window.__buy = { cls: c, pre, post: snap(c) };
+    };
+  });
+  const shown = (await btn.innerText()).replace(/\s+/g, ' ').trim(); // the price on the button just before the tap
   await btn.tap();
   await page.waitForTimeout(300);
+  const b = await page.evaluate(() => window.__buy);
+  assert.ok(b && b.cls === 0, `the tap bought through the shovel button: ${JSON.stringify(b)}`);
+  const { pre, post } = b;
+  assert.equal(shown.split(' ')[0], pre.cost.gems.toLocaleString('en-US'), `button showed ${shown}, the buy priced ${pre.cost.gems} gems`);
+  assert.equal(post.tier, pre.tier + 1, 'tier went up');
+  assert.equal(pre.have - post.have, pre.cost.blocks, 'wallet went down by the block price');
+  assert.equal(pre.gems - post.gems, pre.cost.gems, 'gems went down by the gem price');
   const r2 = await page.evaluate(() => { const K = window.__kyoob, s = K.state; return { have: K.S.groupBalance(s, 0), gems: s.persist.gems, tier: s.level.tools[0] }; });
-  assert.equal(r2.tier, r1.tier + 1, 'tier went up');
-  assert.equal(r1.have - r2.have, r1.cost.blocks, 'wallet went down by the block price');
-  assert.ok(r1.gems - r2.gems === r1.cost.gems, 'gems went down by the gem price');
+  assert.equal(r2.tier, r1.tier + 1, 'still one tier up after the wait');
   const name = await row0.locator('.tx b').innerText();
   assert.ok(!/^Wud/.test(name), `row shows the new tool: ${name}`);
   assert.equal(errors.length, 0, `console errors: ${errors.join(' | ')}`);
-  console.log('ok   b7-tools', JSON.stringify({ before: r0[0], after: r2 }));
+  console.log('ok   b7-tools', JSON.stringify({ before: r0[0], buy: b, after: r2 }));
 } catch (e) { fail = e; console.log('FAIL b7-tools:', e.message); }
 await browser.close();
 server.close();

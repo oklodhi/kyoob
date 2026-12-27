@@ -17,7 +17,7 @@ test('economy: toolCost gives gems, blocks and the group; blocks follow the plan
   TOOLS.classes.forEach((g, cls) => {
     const c = S.toolCost(s, cls);
     assert.equal(c.group, g);
-    assert.equal(c.gems, TOOLS.cost(1, 1));
+    assert.equal(c.gems, TOOLS.cost(1, 1, S.toolShare(s, cls)));
     assert.equal(c.blocks, TOOLS.blocks(1, gc[g], m, 1, s.level.blockStart[g]));
     assert.ok(c.blocks <= Math.floor(TOOLS.tier1Cap * s.level.blockStart[g]), 'B1: tier 1 costs at most half the wallet at world start');
   });
@@ -113,6 +113,29 @@ test('economy: design-r7 item 10 numbers', () => {
   for (let t = 1; t < TOOLS.mult.length; t++) assert.ok(TOOLS.mult[t] > TOOLS.mult[t - 1]);
   assert.equal(GAME.worldGrowth, undefined);
   assert.equal(TOOLS.cost(1, 1), 3);
+});
+
+// E2.3: the gem price follows the tool group's share of the pristine planet's non-liquid blocks.
+test('economy: E2.3 tool gem price by the tool\'s share of the planet', () => {
+  const base = (t, w) => Math.round((1 + 2 * t) * (1 + 0.01 * (w - 1)));
+  for (const w of [1, 20, 66]) for (let t = 1; t <= 8; t++) {
+    assert.equal(TOOLS.cost(t, w), base(t, w), 'no share: full price');
+    assert.equal(TOOLS.cost(t, w, 0.9), base(t, w), 'share ≥ 0.7: full price');
+    assert.equal(TOOLS.cost(t, w, 0.7), base(t, w));
+    assert.equal(TOOLS.cost(t, w, 0.35), Math.max(1, Math.round((1 + 2 * t) * (1 + 0.01 * (w - 1)) * 0.5)));
+    assert.equal(TOOLS.cost(t, w, 0), Math.max(1, Math.round((1 + 2 * t) * (1 + 0.01 * (w - 1)) * 0.25)), 'floor: a quarter');
+    assert.ok(TOOLS.cost(t, w, 0) >= 1, 'minimum 1 gem');
+  }
+  const s = S.newRun('e23-share');
+  const gc = S.groupCounts(s._w.orig.type), all = gc.shovel + gc.pick + gc.axe;
+  let sum = 0;
+  TOOLS.classes.forEach((g, cls) => {
+    const share = S.toolShare(s, cls);
+    assert.equal(share, gc[g] / all);
+    sum += share;
+    assert.equal(S.toolCost(s, cls).gems, TOOLS.cost(1, s.world, share));
+  });
+  assert.ok(Math.abs(sum - 1) < 1e-9, 'the shares add up to 1');
 });
 
 test('economy: an old save mid-world keeps its block scale and totalHp', () => {

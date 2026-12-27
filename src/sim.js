@@ -1091,6 +1091,14 @@ export function groupCounts(type) {
   return n;
 }
 
+// E2.3: the tool group's share of the pristine planet's non-liquid blocks (0..1); prices gems.
+export function toolShare(state, cls) {
+  const w = state._w;
+  const gc = w.groupCount || (w.groupCount = groupCounts(w.orig ? w.orig.type : w.type));
+  const all = gc.shovel + gc.pick + gc.axe;
+  return all > 0 ? gc[TOOLS.classes[cls]] / all : 1;
+}
+
 // Price of the next tier of tool class cls: gems AND blocks from the wallet of the tool's group
 // (shovel: Soft, pick: Rock, axe: Wood). Callers check the family's max tier themselves.
 export function toolCost(state, cls) { return toolCostAt(state, cls, state.level.tools[cls] + 1); }
@@ -1100,7 +1108,7 @@ function toolCostAt(state, cls, next) {
   const w = state._w;
   const gc = w.groupCount || (w.groupCount = groupCounts(w.orig ? w.orig.type : w.type));
   const b0 = (state.level.blockStart || {})[group] || 0;
-  return { gems: TOOLS.cost(next, state.world), blocks: TOOLS.blocks(next, gc[group], TOOLS.maxTier(state._w.family), state.world, b0), group };
+  return { gems: TOOLS.cost(next, state.world, toolShare(state, cls)), blocks: TOOLS.blocks(next, gc[group], TOOLS.maxTier(state._w.family), state.world, b0), group };
 }
 export function buyTool(state, cls) {
   const L = state.level, P = state.persist;

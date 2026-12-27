@@ -49,19 +49,14 @@ test('balance: rare events over 5 seeds', () => {
   }
 });
 
-// E2.1 gem lumps: reward gems are paid over the next world. Product's E2.1 decision: neighbor
-// worlds differ by 2.5× at most on at least 4 of 5 seeds, and 3.7× in the worst case (s5 w14→w15
-// is a separate gem shortage on a tough world, no worse than production's 3.6×).
-// TODO(E2.3): tool gem price by the tool's share of the planet, then all 5 seeds ≤ 2.5×.
-test('balance: neighbor worlds differ by 2.5× in time (4 of 5 seeds), 3.7× at worst', () => {
-  let ok = 0;
+// E2.1 gem lumps spread reward gems over the next world; E2.3 prices a tool's gems by its share
+// of the planet. Product's rule: neighbor worlds differ by 2.5× at most, on all 5 seeds.
+test('balance: neighbor worlds differ by 2.5× in time on all 5 seeds', () => {
   for (const seed of SEEDS) {
     assert.ok(runs[seed], `seed ${seed} ran`);
     const q = neighborMax(runs[seed]);
-    assert.ok(q <= 3.7, `seed ${seed}: neighbor ${q.toFixed(2)}× (worst case 3.7×)`);
-    if (q <= 2.5) ok++;
+    assert.ok(q <= 2.5, `seed ${seed}: neighbor ${q.toFixed(2)}× (max 2.5×)`);
   }
-  assert.ok(ok >= 4, `${ok} of 5 seeds within 2.5×`);
 });
 
 // E2.2: block waiting is at most 10% of each world (the dig part of the ladder is small, so the
