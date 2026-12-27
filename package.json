@@ -4,6 +4,7 @@
   "description": "Kyoob: a calm idle game on a voxel cube planet (three.js web app)",
   "main": "index.js",
   "scripts": {
+    "pretest": "node build.js",
     "test": "node --test test/*.test.js",
     "gate": "node tools/gate.mjs",
     "balance": "node --test test/balance.test.js",
