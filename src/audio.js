@@ -164,6 +164,7 @@ export class Audio {
     else if (kind === 'claim') [659, 880, 1175, 1568].forEach((f, i) => this._tone(t + i * 0.05, 0.25, f, f, 0.08));
     else if (kind === 'found') [523, 784, 1047].forEach((f, i) => this._tone(t + i * 0.06, 0.3, f, f, 0.08, 'triangle'));
     else if (kind === 'splash') { this._noise(t, 0.28, 1800, 0.8, 0.14, 'bandpass'); this._tone(t, 0.14, 520, 260, 0.05); this._tone(t + 0.08, 0.1, 900, 1300, 0.03); }
+    else if (kind === 'slosh') { this._noise(t, 0.45, 900, 0.7, 0.2, 'lowpass'); this._tone(t, 0.22, 330, 140, 0.08); this._noise(t + 0.1, 0.3, 2200, 0.8, 0.08, 'bandpass'); } // R9-L: a liquid cell scooped away
     else if (kind === 'clink') {
       // L4: a glass block shatters. A short, quiet high ring; at most one per 0.12 s.
       if (t - (this.lastClink || 0) < 0.12) return;

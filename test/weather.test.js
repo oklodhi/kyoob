@@ -118,7 +118,10 @@ test('weather: an old save without weather fields loads and picks up the weather
 
 test('weather: sim outcomes (crew hits, drops, chest and event rolls, level rng) equal the pre-W1 golden values', () => {
   // test/golden/w1.json was recorded from the pre-W1 build (test/golden/record-w1.mjs): the weather
-  // must not move any other rng stream nor change any rule result.
+  // must not move any other rng stream nor change any rule result. Re-recorded at R9-L (0.6.72), a
+  // rule change: crew now dig liquids and a liquid in a cut-off piece crumbles (shards, Dug) instead
+  // of spilling. With those two rules switched off, the 0.6.72 build matched the old w1.json and
+  // w3.json exactly; the first changed minute is minute 3 (t = 238 s: water cell 38957 crumbles).
   const golden = JSON.parse(readFileSync(new URL('./golden/w1.json', import.meta.url), 'utf8'));
   const now = scenario(S, Wd, cyrb53);
   assert.deepEqual(now.steps.minutes, golden.steps.minutes, 'events per minute over 10 min of 1 s steps');

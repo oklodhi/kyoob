@@ -1,7 +1,7 @@
-// L1 (design-r7 item 4): liquids are not dug. Turns the view to a pond, finds a water cell on
-// screen through the real pick, taps it with a real touch, and checks: the cell is still water
-// with the same hit points, no progress, no shards, no dig tap, and a splash effect (the pooled
-// 'splashRing' at that cell, droplets in the ambient debris).
+// L1 (design-r7 item 4) + R9-L: liquids can be broken. Turns the view to a pond, finds a water cell
+// on screen through the real pick, taps it with a real touch, and checks: one tap scoops the water
+// in world 1 (it breaks: Dug +1, a dig tap, progress and shards +2 × scale), and every hit still
+// splashes (the pooled 'splashRing' at that cell, droplets in the ambient debris).
 // Usage: node test/browser/b7-liquid.js   (screenshot to /tmp/engB/b7-liquid.png)
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
@@ -55,7 +55,7 @@ try {
   await page.evaluate(() => window.__kyoob.setLastInput(performance.now()));
   const before = await page.evaluate(() => {
     const K = window.__kyoob, s = K.state;
-    return { dealt: s.level.dealt, shards: s.persist.shards, taps: s.persist.stats.taps, blocks: s.persist.stats.blocks, splashes: K.life.splashes || 0, chips: K.renderer.ambient.chipList.length };
+    return { dealt: s.level.dealt, shards: s.persist.shards, taps: s.persist.stats.taps, blocks: s.persist.stats.blocks, water: s.persist.stats.matBlocks.water || 0, splashes: K.life.splashes || 0, chips: K.renderer.ambient.chipList.length, scale: s._w.scale, units: s.level.units.length };
   });
   // Watch the splash ring from before the tap, every frame.
   const watch = page.evaluate(() => new Promise((ok) => {
@@ -70,36 +70,24 @@ try {
   await tap(found.x, found.y);
   const after = await page.evaluate((cell) => {
     const K = window.__kyoob, s = K.state, w = s._w;
-    return { type: w.type[cell], hp: w.hp[cell], dealt: s.level.dealt, shards: s.persist.shards, taps: s.persist.stats.taps, blocks: s.persist.stats.blocks, splashes: K.life.splashes || 0, chips: K.renderer.ambient.chipList.length, hurt: !!s.level.hurt[cell] };
+    return { type: w.type[cell], hp: w.hp[cell], dealt: s.level.dealt, shards: s.persist.shards, taps: s.persist.stats.taps, blocks: s.persist.stats.blocks, water: s.persist.stats.matBlocks.water || 0, splashes: K.life.splashes || 0, chips: K.renderer.ambient.chipList.length };
   }, found.cell);
   const samples = await watch;
   const shown = samples.filter((x) => x.vis);
-  assert.equal(after.type, found.type, 'the water cell is still water');
-  assert.equal(after.hp, found.hp, 'no damage to the water');
-  assert.equal(after.hurt, false, 'no hurt record');
-  assert.equal(after.dealt, before.dealt, 'no progress from a splash');
-  assert.ok(after.shards <= before.shards + 1e-9, 'no shards from a splash');
-  assert.equal(after.taps, before.taps, 'a splash is not a dig tap');
-  assert.equal(after.blocks, before.blocks, 'nothing broke');
-  assert.equal(after.splashes, before.splashes + 1, 'one splash effect');
+  const hp = 2 * before.scale; // water hp 2 × the world's block scale; one tap (5 hits) scoops it
+  assert.equal(before.units, 0, 'no crew yet (shards come from the tap only)');
+  assert.equal(after.water, before.water + 1, 'the water broke: Dug water +1');
+  assert.equal(after.blocks, before.blocks + 1, 'one block dug');
+  assert.equal(after.taps, before.taps + 1, 'a dig tap');
+  assert.ok(Math.abs(after.dealt - before.dealt - hp) < 1e-6, `progress +${after.dealt - before.dealt} = 2 × scale`);
+  assert.ok(Math.abs(after.shards - before.shards - hp) < 1e-6, `shards +${after.shards - before.shards} = 2 × scale`);
+  assert.ok(after.type === 0 || after.hp > hp - 1e-6, 'the cell is air (or full water that flowed in)');
+  assert.ok(after.splashes >= before.splashes + 2, 'the hit splashes and the break splashes again (bigger)');
   assert.ok(after.chips > before.chips || shown.length > 0, 'droplets or ring shown');
   assert.ok(shown.length > 0, `splash ring became visible (${samples.length} frames)`);
   assert.equal(shown[0].cell, found.cell, 'splash ring at the tapped cell');
-  // Screenshot: a second tap, ring held at mid-life while the slow software screenshot runs.
-  const hold = page.evaluate(() => new Promise((ok) => {
-    const L = window.__kyoob.life, n0 = L.splashes, t0 = performance.now();
-    const f = () => {
-      if (L.splashes > n0 && L.splashFx) { Object.defineProperty(L.splashFx, 't0', { get: () => performance.now() - 200 }); ok(true); }
-      else if (performance.now() - t0 > 3000) ok(false); else requestAnimationFrame(f);
-    };
-    f();
-  }));
-  await tap(found.x, found.y);
-  assert.ok(await hold, 'second splash shows');
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(150);
   await page.screenshot({ path: `${OUT}/b7-liquid.png` });
-  const final = await page.evaluate((cell) => { const w = window.__kyoob.state._w; return { type: w.type[cell], hp: w.hp[cell] }; }, found.cell);
-  assert.deepEqual(final, { type: found.type, hp: found.hp }, 'still untouched after a second tap');
   assert.equal(errors.length, 0, `console errors: ${errors.join(' | ')}`);
   console.log('ok   b7-liquid', JSON.stringify({ found, before, after, ring: { frames: shown.length, first: shown[0] } }));
 } catch (e) { fail = e; console.log('FAIL b7-liquid:', e.message); }

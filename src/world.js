@@ -21,11 +21,12 @@ export function blockScale(worldNumber, meanBaseHp = GAME.refHp, family = 0) {
     * Math.pow(TOOLS.mult[TOOLS.maxTier(family)] / TOOLS.mult[GAME.toolRefTier], GAME.toolKeep);
 }
 
-// Liquids (water, lava, toxic) are not dug (L1): a tap splashes, crew never target them, and
-// they are not part of a world's totals.
+// R9-L: every block is dug, liquids (water, lava, toxic) too: they take hits with their data.js hp
+// and each break removes one cell of liquid volume. A new world counts its liquids in its totals
+// (w.liquidsCount); a world from an older save (snapshot without liquidsCount) keeps its old totals.
 export function isDiggable(t) {
   const m = MATERIALS[t];
-  return !m.air && !m.core && !m.liquid;
+  return !m.air && !m.core;
 }
 // Any block, liquid or not (no air, no core). The block scale keeps its pre-L1 mean over these,
 // so block hardness (balance) does not move when liquids left the totals.
@@ -354,7 +355,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
     const t = type[i];
     if (!isDiggable(t)) continue;
     hp[i] = MATERIALS[t].hp * scale;
-    totalHp += hp[i];
+    totalHp += hp[i];               // R9-L: liquids too (a new world has liquidsCount)
     blockCount++;
   }
 
@@ -368,7 +369,7 @@ export function generateWorld(seed, worldNumber, biomeId) {
     if (type[i] === 0 && !reach[i]) { reach[i] = 1; queue[qt++] = i; }
   }
   const world = { seed, worldNumber, biomeId, family: biome.family, P, m, G, N, type, hp, cave, struct, reach,
-    structures, chests, totalHp, blockCount, scale, heights };
+    structures, chests, totalHp, blockCount, scale, heights, liquidsCount: true };
   floodReach(world, queue, qh, qt);
   labelCaves(world);
   placeCaveChests(world, makeRng(`${seed}:caves:${worldNumber}`));
@@ -537,6 +538,7 @@ export function snapshotWorld(w) {
   for (let i = 0; i < w.N; i++) struct8[i] = w.struct[i] + 1;
   return {
     G: w.G, P: w.P, m: w.m, N: w.N, family: w.family, biomeId: w.biomeId, worldNumber: w.worldNumber, scale: w.scale,
+    liquidsCount: !!w.liquidsCount, // R9-L: liquids are part of this world's totals (old snapshots: absent = false)
     orig: rle(w.orig ? w.orig.type : w.type), cave: rle(w.cave), struct: rle(struct8),
     heights: w.heights.map((h) => toB64(new Uint8Array(h.buffer.slice(0)))),
     structures: w.structures.map((s) => ({ ...s, cells: undefined, damaged: !!s.damaged })),
@@ -557,14 +559,16 @@ export function worldFromSnapshot(snap, seed) {
   for (let i = 0; i < N; i++) if (struct[i] >= 0 && structures[struct[i]]) structures[struct[i]].cells.push(i);
   const hp = new Float32Array(N);
   let totalHp = 0, blockCount = 0;
+  const liquidsCount = snap.liquidsCount === true;
   for (let i = 0; i < N; i++) {
     if (!isDiggable(type[i])) continue;
-    hp[i] = MATERIALS[type[i]].hp * snap.scale;
+    hp[i] = MATERIALS[type[i]].hp * snap.scale; // liquids take hits in every world (R9-L)
+    if (!liquidsCount && MATERIALS[type[i]].liquid) continue; // an older world keeps its old totals
     totalHp += hp[i]; blockCount++;
   }
   const heights = (snap.heights || []).map((b) => new Int8Array(fromB64(b).buffer));
   const world = { seed, worldNumber: snap.worldNumber, biomeId: snap.biomeId, family: snap.family, P: snap.P, m: snap.m, G, N, type, hp, cave, struct,
-    reach: new Uint8Array(N), structures, chests: (snap.chests || []).map((c) => ({ ...c, found: !!c.found })), totalHp, blockCount, scale: snap.scale, heights };
+    reach: new Uint8Array(N), structures, chests: (snap.chests || []).map((c) => ({ ...c, found: !!c.found })), totalHp, blockCount, scale: snap.scale, heights, liquidsCount };
   labelCaves(world);
   return world;
 }

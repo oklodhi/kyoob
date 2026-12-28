@@ -11,7 +11,7 @@ import { FlyLayer } from './fly.js';
 import { Input } from './input.js';
 import { createSaves, createTabLock } from './saves.js';
 import { GAME, CREW, VARIANTS } from './content.js';
-import { COMPANIONS, WEATHER, MATERIALS, FAMILIES, MAT_COLORS } from './data.js';
+import { COMPANIONS, WEATHER, MATERIALS, MAT, FAMILIES, MAT_COLORS } from './data.js';
 import { RARE_EVENTS, POTIONS } from './content.js';
 import { achievementIcon, crewIcon, companionIcon, badge } from './art.js';
 
@@ -275,7 +275,16 @@ function drain() {
       case 'break': {
         renderer.markCell(ev.cell);
         const soft = softFxOf(ev.mat); // L4: leaves, glass and snow break with their own look
-        if (ev.source === 'player') audio.hit(ev.mat, { brk: true });
+        const liq = MATERIALS[MAT[ev.mat]] && MATERIALS[MAT[ev.mat]].liquid;
+        if (liq) { // R9-L: the last scoop: a bigger splash (the one pooled ring) and a slosh. A crew
+          // scoop throws a few droplets sometimes (the ambient points, as crew chips); loose pieces nothing.
+          const up = life.upFor(ev.cell), col = (MAT_COLORS[ev.mat] || ['#5ab0ff'])[0];
+          if (ev.source === 'player') {
+            life.splash(ev.cell, col);
+            if (!settings.reduceMotion) ambientFx.chips(renderer.cellPos(ev.cell).addScaledVector(up, 0.5), up, col, 18, 2.2, 0.14);
+            audio.ui('slosh');
+          } else if (ev.source === 'crew' && !settings.reduceMotion && Math.random() < 0.25) ambientFx.chips(renderer.cellPos(ev.cell).addScaledVector(up, 0.5), up, col, 6, 2.2, 0.14);
+        } else if (ev.source === 'player') audio.hit(ev.mat, { brk: true });
         // A4: a Void Engine's block goes into its core (life.onEvent: inward chips), never outward.
         else if (ev.source === 'crew') { audio.hit(ev.mat, { brk: true, crew: true }); if (!soft && life.swallowed !== ev.cell && Math.random() < 0.5) ambientFx.blockChips(ev.cell, life.upFor(ev.cell), ev.mat, false); }
         if (soft && softN < 4 && life.swallowed !== ev.cell && softBreak(ev)) softN++; // a crumbling canopy: at most 4 bursts per drain
@@ -504,7 +513,7 @@ function onTap(x, y, hold) {
   const matName = MATERIALS[state._w.type[p.cell]].name;
   const r = S.tap(state, p.cell, p.air);
   if (r.ok && r.knock) { drain(); return; } // the knock event gives its own cue
-  if (r.ok && r.splash) { haptic(6); drain(); return; } // L1: liquids splash (the splash event gives the ring and sound)
+  if (r.ok && r.splash) { haptic(r.broke ? 12 : 6); drain(); return; } // L1/R9-L: liquids splash on every hit (the splash and break events give the ring and sound)
   if (r.ok) {
     lastTapCell = p.cell;
     flyFrom(p.cell, Math.max(1, Math.min(6, Math.round(r.dealt || GAME.playerHitsPerTap))), false);
@@ -750,8 +759,10 @@ function loop(t) {
 
   // Cracks on blocks that are under work.
   const w = state._w, cr = [];
-  for (const u of state.level.units) if (u.target >= 0 && w.type[u.target]) cr.push({ cell: u.target, stage: 1 - w.hp[u.target] / w.orig.hp[u.target] });
-  if (lastTapCell >= 0 && w.type[lastTapCell] && w.hp[lastTapCell] < w.orig.hp[lastTapCell]) cr.push({ cell: lastTapCell, stage: 1 - w.hp[lastTapCell] / w.orig.hp[lastTapCell] });
+  // R9-L: full hit points from the sim (a moved block or liquid has none in orig); liquids show no cracks.
+  const crack = (c) => { if (!w.type[c] || MATERIALS[w.type[c]].liquid) return; const m = S.blockMaxHp(state, c); if (m > 0 && w.hp[c] < m) cr.push({ cell: c, stage: 1 - w.hp[c] / m }); };
+  for (const u of state.level.units) if (u.target >= 0 && w.type[u.target]) { const m = S.blockMaxHp(state, u.target); if (m > 0 && !MATERIALS[w.type[u.target]].liquid) cr.push({ cell: u.target, stage: 1 - w.hp[u.target] / m }); }
+  if (lastTapCell >= 0) crack(lastTapCell);
   renderer.setCracks(cr);
 
   // P1: a crew unit or companion lands: landing ring + dust puff, a soft thud, a light buzz.

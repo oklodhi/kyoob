@@ -1,6 +1,7 @@
 // L2 (design-r7 item 4): liquids flow. When a cell next to a liquid becomes air, the liquid moves
 // down (face gravity) first, else sideways onto a solid floor; volume kept; ≤ 64 moves a second;
 // lava next to water turns into obsidian (a normal diggable block in the totals).
+// R9-L: liquids have hit points and are in a new world's totals; a moved liquid keeps its hit points.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as S from '../src/sim.js';
@@ -31,7 +32,7 @@ function stoneBox(s, F, r = 7, dz = 4) {
 // Make the crafted cells part of the generated planet (so saves and totals treat them as pristine).
 function seal(s) {
   const w = s._w;
-  for (let i = 0; i < w.N; i++) if (MATERIALS[w.type[i]].liquid) w.hp[i] = 0;
+  for (let i = 0; i < w.N; i++) if (MATERIALS[w.type[i]].liquid) w.hp[i] = MATERIALS[w.type[i]].hp * w.scale; // R9-L
   w.orig = { type: w.type.slice(), hp: w.hp.slice() };
   let t = 0, n = 0;
   for (let i = 0; i < w.N; i++) if (w.hp[i] > 0) { t += w.hp[i]; n++; }
@@ -146,14 +147,15 @@ test('L2: lava meets water → obsidian (diggable, in the totals)', () => {
   w.type[Lv] = MAT.lava; w.hp[Lv] = 0;
   seal(s);
   S.devBreak(s, H);
-  const lava0 = count(w, MAT.lava), total0 = w.totalHp, n0 = w.blockCount, p0 = S.progress(s);
+  const lava0 = count(w, MAT.lava), total0 = w.totalHp, n0 = w.blockCount, p0 = S.progress(s), lavaHp = w.hp[Lv];
   S.step(s, 1, ON);
   assert.equal(w.type[H], MAT.water, 'water fell next to the lava');
   assert.equal(w.type[Lv], MAT.obsidian, 'the lava cell is obsidian');
   assert.equal(count(w, MAT.lava), lava0 - 1, 'lava −1');
   const ohp = MATERIALS[MAT.obsidian].hp * w.scale;
-  assert.ok(Math.abs(w.totalHp - total0 - ohp) < 1e-6, 'obsidian joins totalHp');
-  assert.equal(w.blockCount, n0 + 1);
+  // R9-L: the lava cell's hit points leave the totals and the obsidian's join them (100% stays reachable).
+  assert.ok(Math.abs(w.totalHp - total0 - (ohp - lavaHp)) < 1e-3, 'obsidian replaces the lava in totalHp');
+  assert.equal(w.blockCount, n0, 'one block for one block');
   assert.ok(S.progress(s) <= p0 + 1e-9, 'progress does not jump');
   // Save and load keep the obsidian and the water; progress is the same.
   const back = S.deserialize(S.serialize(s));
@@ -167,6 +169,30 @@ test('L2: lava meets water → obsidian (diggable, in the totals)', () => {
   S.devBreak(s, Lv);
   assert.equal(w.type[Lv], 0);
   assert.equal(s.persist.stats.blocks, b0 + 1);
+});
+
+test('R9-L: breaking water next to lava makes no obsidian; only a move does', () => {
+  const s = run('r9l-obs'), w = s._w, F = frame(w, '+y');
+  stoneBox(s, F);
+  const W = F.cell(0, 0, 1), Lv = F.cell(1, 0, 1);  // water and lava side by side, both resting
+  w.type[W] = MAT.water; w.type[Lv] = MAT.lava;
+  seal(s);
+  const obs0 = count(w, MAT.obsidian);
+  S.devBreak(s, W);                                    // scoop the water (crafted: at rest beside lava)
+  assert.equal(count(w, MAT.obsidian), obs0, 'the break itself makes none');
+  for (let k = 0; k < 5; k++) S.step(s, 1, ON);
+  assert.equal(count(w, MAT.obsidian), obs0, 'no obsidian from a break');
+  assert.equal(w.type[W], 0, 'the scooped cell stays a dent (no sideways inflow)');
+  assert.equal(w.type[Lv], MAT.lava, 'the lava stays');
+  // Lava does not touch water any more: a later water move next to it makes obsidian.
+  const s2 = run('r9l-obs2'), w2 = s2._w, F2 = frame(w2, '+y');
+  stoneBox(s2, F2);
+  const A = F2.cell(0, 0, 0), H = F2.cell(0, 0, 1), L2 = F2.cell(1, 0, 1);
+  w2.type[A] = MAT.water; w2.type[L2] = MAT.lava;
+  seal(s2);
+  S.devBreak(s2, H);
+  S.step(s2, 1, ON);
+  assert.ok(w2.type[L2] === MAT.obsidian || w2.type[H] === MAT.obsidian, 'a flow that brings water and lava together makes obsidian');
 });
 
 test('L2: save and load mid-flow continues the same flow; old saves load', () => {

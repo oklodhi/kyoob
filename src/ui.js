@@ -894,7 +894,10 @@ export class UI {
       h += `<div class="bgroup" data-g="${key}"><b>${name}</b>${tool ? `<span>${tool}</span>` : ''}${tot}</div><div class="grid blocks">`;
       for (const m of got) {
         const bal = S.blockBalance(s, m.name), life = S.blockLifetime(s, m.name);
-        h += `<div class="card${this.isFresh(m.name) ? ' new' : ''}" data-b="${esc(m.name)}" title="Dug ${full(life)} in total">${this.isFresh(m.name) ? '<i class="newdot" aria-label="New"></i>' : ''}${blockIcon(m.name, 52)}<b>${esc(cap(m.name))}</b><span class="bal" aria-label="${full(bal)} blocks">${fmt(bal)}</span><span class="rar">blocks · dug ${fmt(life)}</span></div>`;
+        // R9-L: a liquid is dug but never spent (no wallet, no tool): its tile shows "Dug N" only.
+        const num = m.liquid ? `<span class="bal" aria-label="Dug ${full(life)}">${fmt(life)}</span><span class="rar">dug</span>`
+          : `<span class="bal" aria-label="${full(bal)} blocks">${fmt(bal)}</span><span class="rar">blocks · dug ${fmt(life)}</span>`;
+        h += `<div class="card${this.isFresh(m.name) ? ' new' : ''}" data-b="${esc(m.name)}" title="Dug ${full(life)} in total">${this.isFresh(m.name) ? '<i class="newdot" aria-label="New"></i>' : ''}${blockIcon(m.name, 52)}<b>${esc(cap(m.name))}</b>${num}</div>`;
       }
       for (const m of rest) h += `<div class="card unknown">${blockIcon(m.name, 52, true)}<b>???</b></div>`;
       h += '</div>';

@@ -100,6 +100,7 @@ function startLevel(state, worldObj = null) {
     fallQ: [],            // L3: sand/gravel cells to check for a fall, in order (saved: a load continues mid-fall)
     fallWait: [],         // L3: falling blocks held above crew, chests or companions (re-checked each second)
     fallAcc: 0,           // L3: time toward the next fall tick (FALL.tick)
+    scooped: [],          // R9-L: air cells a liquid was dug out of: no sideways inflow (saved), so a scoop stays a dent
     peakProgress: 0,      // L2: shown progress before obsidian raised the totals (the bar never goes down)
     rng: makeRng(`${state.seed}:level:${state.world}`).state(),
   };
@@ -248,7 +249,7 @@ function strikeCandidates(state, f, a, b, n) {
   if (!w.cellFace) { w.cellFace = new Int8Array(w.N); for (let i = 0; i < w.N; i++) w.cellFace[i] = faceOfCell(w, i); } // derived, never saved
   const pa = a * h, pb = b * h, cf = w.cellFace, c = _sc;
   for (const i of w.frontier) {
-    if (cf[i] !== f) continue;
+    if (cf[i] !== f || isLiquid(w.type[i])) continue; // R9-L: lightning strikes solid blocks only
     c[0] = i % G; c[1] = ((i / G) | 0) % G; c[2] = (i / (G * G)) | 0;
     const du = c[F.u] - h + 0.5 - pa, dv = c[F.v] - h + 0.5 - pb;
     const d = du * du + dv * dv, ht = (c[F.axis] - h + 0.5) * F.sign;
@@ -506,7 +507,7 @@ function applyDamage(state, cell, amount, source, crewShards = 1, heals = true) 
   const before = w.hp[cell];
   const dealt = Math.min(amount, before);
   w.hp[cell] = before - dealt;
-  L.dealt += dealt;
+  if (inTotals(w, w.type[cell])) L.dealt += dealt; // R9-L: an older world's liquids are not in its totals
   if (source === 'player' || source === 'crew') {
     const h = heals ? L.hurt[cell] || (L.hurt[cell] = [0, 0, 0, 0]) : null;
     if (source === 'player') { if (h) { h[0] += dealt; h[1] = L.time; } } else {
@@ -529,6 +530,10 @@ function applyDamage(state, cell, amount, source, crewShards = 1, heals = true) 
   return false;
 }
 
+// R9-L: a block counts toward the world's progress (totalHp) unless it is a liquid in a world
+// from an older save (w.liquidsCount false): that world keeps its saved totals.
+function inTotals(w, t) { return w.liquidsCount || !MATERIALS[t].liquid; }
+
 function breakBlock(state, cell, source) {
   const w = state._w, L = state.level, st = state.persist.stats;
   const t = w.type[cell];
@@ -542,13 +547,15 @@ function breakBlock(state, cell, source) {
     state.persist.blocksFound[name] = state.now || 1;
     state.events.push({ kind: 'blockFound', mat: name });
   }
-  if (!MATERIALS[t].liquid) { // a spilled liquid (L1) is not a dug block
-    st.blocks++;
-    L.blocks = (L.blocks || 0) + 1;
-    st.matBlocks[name] = (st.matBlocks[name] || 0) + 1;
-  }
+  // R9-L: a liquid is dug like any block (Dug, achievements). Its volume is gone: flow never
+  // creates volume, so every body of liquid empties after as many breaks as it has cells.
+  st.blocks++;
+  L.blocks = (L.blocks || 0) + 1;
+  st.matBlocks[name] = (st.matBlocks[name] || 0) + 1;
+  if (MATERIALS[t].liquid) scoopMark(state, cell, true);
   state.events.push({ kind: 'break', cell, mat: name, source });
   if (L.flowSide && L.flowSide[cell] !== undefined) delete L.flowSide[cell];
+  if (w._blastHurt) w._blastHurt.delete(cell);
 
   openAir(state, cell);
   // L2: liquid next to the new air may flow into it (checked by stepFlow, in queue order).
@@ -562,7 +569,7 @@ function breakBlock(state, cell, source) {
   if (idx >= 0) { w.chests[idx].found = true; state.events.push({ kind: 'chestFound', cell, idx }); }
 
   // Loose blocks: a piece that lost its last link to the planet crumbles (see settle).
-  if (source !== 'crumble' && source !== 'spill') settle(state, cell);
+  if (source !== 'crumble') settle(state, cell);
 
   structCheck(state, cell);
 }
@@ -703,23 +710,63 @@ function flowCell(state, c, busy) {
   let to = -1, side = false;
   if (free(d)) to = d;
   else if ((L.flowSide[c] || 0) < FLOW.side) {
-    for (const s of sideOf(w, c)) if (free(s) && solidAt(w, downOf(w, s))) { to = s; side = true; break; }
+    // R9-L: never sideways into a scooped cell: a tap on a pond leaves a dent where it hit, instead
+    // of the pond sliding over and the dent showing up at its far edge.
+    for (const s of sideOf(w, c)) if (free(s) && !scooped(state, s) && solidAt(w, downOf(w, s))) { to = s; side = true; break; }
   }
   if (to < 0) return moves;
   const used = side ? (L.flowSide[c] || 0) + 1 : 0;
   delete L.flowSide[c];
   if (used) L.flowSide[to] = used;
-  w.type[to] = t; w.hp[to] = 0; w.reach[to] = 0;
+  // R9-L: the liquid keeps its hit points and damage as it moves (like a falling block, L3): a
+  // half-scooped cell stays half-scooped, so a hit can never make or lose volume.
+  w.type[to] = t; w.hp[to] = w.hp[c]; w.reach[to] = 0;
   w.type[c] = 0; w.hp[c] = 0;
+  moveDamage(state, c, to);
+  scoopMark(state, to, false); // filled from above: no longer a dent
+  w.frontier.delete(c);
+  if (w.vibeLeft) {   // live non-air cells per face (faceVibe): a liquid that moves on and is dug later counts once
+    if (w.vibeCell[c] >= 0) w.vibeLeft[w.vibeCell[c]]--;
+    if (w.vibeCell[to] >= 0) w.vibeLeft[w.vibeCell[to]]++;
+  }
   state.events.push({ kind: 'flow', from: c, to, mat: MATERIALS[t].name });
-  // Blocks that only touched the filled cell's air leave the frontier.
+  // Blocks that only touched the filled cell's air leave the frontier; the liquid joins it.
   for (const nb of neighbors(w, to)) if (w.frontier.has(nb) && !touchesReach(w, nb)) w.frontier.delete(nb);
   openAir(state, c);
+  if (touchesReach(w, to)) w.frontier.add(to);
   flowPush(state, to);
   for (const nb of neighbors(w, c)) if (isLiquid(w.type[nb])) flowPush(state, nb);
   pushAbove(state, c); // L3: sand that rested on the liquid's old cell falls
   return moves + 1 + solidify(state, to);
 }
+
+// R9-L: scooped cells (L.scooped, saved; w.scoopIn: derived marks). on: mark, else clear.
+function scooped(state, c) {
+  const w = state._w, L = state.level;
+  if (!L.scooped.length) return false;
+  if (!w.scoopIn) { w.scoopIn = new Uint8Array(w.N); for (const q of L.scooped) w.scoopIn[q] = 1; }
+  return w.scoopIn[c] === 1;
+}
+function scoopMark(state, c, on) {
+  const w = state._w, L = state.level;
+  if (on === scooped(state, c)) return;
+  if (!w.scoopIn) w.scoopIn = new Uint8Array(w.N);
+  w.scoopIn[c] = on ? 1 : 0;
+  if (on) L.scooped.push(c); else L.scooped.splice(L.scooped.indexOf(c), 1);
+}
+// Full hit points of the block in a cell (the view's crack stage). 0 for air.
+export function blockMaxHp(state, cell) { const w = state._w; return w.type[cell] ? maxHp(w, cell) : 0; }
+
+// R9-L: a block's damage (heal record and saved blast damage) moves from cell a to cell b.
+function moveDamage(state, a, b) {
+  const L = state.level, w = state._w;
+  if (L.hurt[a]) { L.hurt[b] = L.hurt[a]; delete L.hurt[a]; } else delete L.hurt[b];
+  if (w._blastHurt) { const had = w._blastHurt.delete(a); if (had) w._blastHurt.add(b); else w._blastHurt.delete(b); }
+}
+// R9-L: crew target liquids like any block, flowing or not. A liquid keeps its damage when it
+// moves (moveDamage), so a unit whose target flowed away only picks again (the cell is air) and no
+// hit is lost or doubled. No flow-queue rule: catch-up defers flow ticks to the end of a coarse
+// step, so a "skip queued liquid" rule would make offline crews dig fewer liquids than online.
 
 // ---------- L3: sand and gravel fall (design-r7 item 4) ----------
 // A block whose material has `falls` (sand, gravel) falls when the cell under it (face gravity,
@@ -791,9 +838,16 @@ function fallCell(state, c, busy) {
   if (busy.has(d)) { fallWait(state, c); return 0; } // never onto crew or a chest
   if (w.chests.some((ch) => ch.cell === c && !ch.opened)) return 0; // a hidden chest holds its block
   const lt = w.type[d];                            // air or the liquid it falls into
+  const lhp = w.hp[d];                             // R9-L: the liquid keeps its hit points and damage
+  const hc = L.hurt[c], hd = L.hurt[d];
+  const bc = w._blastHurt ? w._blastHurt.has(c) : false, bd = w._blastHurt ? w._blastHurt.has(d) : false;
   w.type[d] = t; w.hp[d] = w.hp[c]; w.reach[d] = 0;
-  w.type[c] = lt; w.hp[c] = 0;
-  if (L.hurt[c]) { L.hurt[d] = L.hurt[c]; delete L.hurt[c]; } else delete L.hurt[d];
+  w.type[c] = lt; w.hp[c] = lt ? lhp : 0;
+  scoopMark(state, d, false);                      // R9-L: a block filled the dent
+  delete L.hurt[c]; delete L.hurt[d];
+  if (hc) L.hurt[d] = hc;
+  if (hd && lt) L.hurt[c] = hd;
+  if (w._blastHurt) { w._blastHurt.delete(c); w._blastHurt.delete(d); if (bc) w._blastHurt.add(d); if (bd && lt) w._blastHurt.add(c); }
   if (w.vibeLeft) {                                // live non-air cells per face (faceVibe)
     if (!lt && w.vibeCell[c] >= 0) w.vibeLeft[w.vibeCell[c]]--;
     if (!lt && w.vibeCell[d] >= 0) w.vibeLeft[w.vibeCell[d]]++;
@@ -802,6 +856,7 @@ function fallCell(state, c, busy) {
   if (lt) {
     if (L.flowSide[d] !== undefined) { L.flowSide[c] = L.flowSide[d]; delete L.flowSide[d]; }
     flowPush(state, c);
+    if (touchesReach(w, c)) w.frontier.add(c);     // R9-L: the liquid is a target again
   } else openAir(state, c);
   // Blocks that only touched the filled cell's air leave the frontier; the block joins it.
   for (const nb of neighbors(w, d)) if (w.frontier.has(nb) && !touchesReach(w, nb)) w.frontier.delete(nb);
@@ -867,10 +922,16 @@ function toObsidian(state, i) {
   const w = state._w, L = state.level;
   const hp = MATERIALS[MAT.obsidian].hp * w.scale;
   L.peakProgress = Math.max(L.peakProgress || 0, progress(state)); // the bar holds while the total grows
+  // R9-L: in a world that counts liquids, the lava cell's hit points still to dig leave the totals
+  // (its dug part stays dug), so 100% stays reachable. The obsidian joins them as before.
+  const lavaLeft = inTotals(w, MAT.lava) ? w.hp[i] : 0, lavaN = inTotals(w, MAT.lava) ? 1 : 0;
   w.type[i] = MAT.obsidian; w.hp[i] = hp; w.reach[i] = 0;
-  w.totalHp += hp; w.blockCount++;
+  w.totalHp += hp - lavaLeft; w.blockCount += 1 - lavaN;
   const of = L.obsFormed || (L.obsFormed = { n: 0, hp: 0 });
-  of.n++; of.hp += hp;                 // saved: the totals keep it after the block is dug
+  of.n++; of.hp += hp - lavaLeft;      // saved: the totals keep it after the block is dug
+  if (lavaN) of.lava = (of.lava || 0) + 1;
+  delete L.hurt[i];
+  if (w._blastHurt) w._blastHurt.delete(i);
   delete L.flowSide[i];
   if (touchesReach(w, i)) w.frontier.add(i);
   state.persist.stats.obsidian = (state.persist.stats.obsidian || 0) + 1;
@@ -905,8 +966,7 @@ function settle(state, cell, skip = -1) {
       for (const m of neighbors(w, c)) if (mark[m] !== gen && w.type[m] !== 0) { mark[m] = gen; piece.push(m); }
     }
     if (linked) continue;
-    // L1: liquid in a cut-off piece is not dug; it spills away (no shards, no progress, no block).
-    for (const c of piece) if (w.type[c] !== 0 && MATERIALS[w.type[c]].liquid) breakBlock(state, c, 'spill');
+    // R9-L: liquid in a cut-off piece crumbles with it, like any block (its volume is gone).
     for (const c of piece) if (isDiggable(w.type[c])) { state.persist.stats.crumbled = (state.persist.stats.crumbled || 0) + 1; applyDamage(state, c, w.hp[c] + 1, 'crumble'); }
   }
 }
@@ -920,13 +980,15 @@ export function isLiquid(t) { return t > 0 && t < MATERIALS.length && !!MATERIAL
 
 export function tap(state, cell, air = -1) {
   const w = state._w, L = state.level;
-  // L1: a liquid is not a hit target. The tap splashes: no damage, no shards, no progress.
-  // The first splash in a liquid collects it (Discovery and "Splash Collector").
-  if (cell >= 0 && cell < w.N && w.type[cell] && MATERIALS[w.type[cell]].liquid) {
+  // R9-L: a liquid takes the tap like any block (shovel, its data.js hp), and every hit splashes
+  // (L1 ring). A flowing cell takes hits too: its damage moves with it (flowCell), so no volume is
+  // made or lost. The first splash still collects the liquid (Discovery and "Splash Collector").
+  const liq = cell >= 0 && cell < w.N && isLiquid(w.type[cell]);
+  if (liq) {
     const name = MATERIALS[w.type[cell]].name;
     if (!state.persist.blocksFound[name]) { state.persist.blocksFound[name] = state.now || 1; state.events.push({ kind: 'blockFound', mat: name }); }
     state.events.push({ kind: 'splash', cell, mat: name });
-    return { ok: true, splash: true, broke: false };
+    if (!touchesReach(w, cell)) return { ok: true, splash: true, broke: false };
   }
   if (cell < 0 || cell >= w.N || !isDiggable(w.type[cell])) return { ok: false, reason: 'not-a-block' };
   if (!touchesReach(w, cell)) return { ok: false, reason: 'hidden' };
@@ -942,7 +1004,7 @@ export function tap(state, cell, air = -1) {
   const dmg = GAME.playerHitsPerTap * toolMult(state, 'p', w.type[cell]);
   const broke = applyDamage(state, cell, dmg, 'player');
   checkGate(state);
-  return { ok: true, broke };
+  return liq ? { ok: true, splash: true, broke } : { ok: true, broke };
 }
 
 // Knock on a structure's door by tapping the door itself (its lantern marks it).
@@ -1826,7 +1888,7 @@ function healDamage(state) {
       const max = maxHp(w, cell);
       const real = Math.min(heal, max - w.hp[cell]);
       w.hp[cell] += real;
-      L.dealt = Math.max(0, L.dealt - real);
+      if (inTotals(w, w.type[cell])) L.dealt = Math.max(0, L.dealt - real);
       state.persist.stats.healsSeen = (state.persist.stats.healsSeen || 0) + 1;
       state.events.push({ kind: 'heal', cell });
     }
@@ -2148,10 +2210,10 @@ function buildAchievements() {
   fam('keepsakes', (s) => Object.keys(s.persist.keepsakes).length, (t, n) => `Keep ${t} ${pl(n, 'keepsake', 'keepsakes')}.`);
   fam('level', (s) => playerLevel(s.persist.lifetimeGems), (t) => `Reach level ${t}.`);
   fam('ambientHours', (s) => st(s).ambientSec / 3600, (t, n) => `Watch your planet for ${t} ${pl(n, 'hour', 'hours')}.`);
-  // One per material: break 100 and 5000 of it. Liquids are not dug (L1), so they have none:
-  // they could never be earned and would block Completionist.
+  // One per material: break 100 and 5000 of it. R9-L: liquids are dug, so they have theirs too
+  // (Water, Lava and Toxic Fan/Expert), and Completionist covers them.
   MATERIALS.forEach((m) => {
-    if (m.air || m.core || m.liquid) return;
+    if (m.air || m.core) return;
     ACH_TIERS.materialBlocks.forEach((n, k) =>
       add(`mat-${m.name}-${k}`, `${cap(m.name)} ${k ? 'Expert' : 'Fan'}`, `Break ${fmt(n)} ${m.name} blocks.`,
         (s) => (st(s).matBlocks[m.name] || 0) >= n, tierGems(k + 1)));
@@ -2266,12 +2328,21 @@ export function serialize(state) {
   }
   // A2: TNT blast damage does not heal, so it is saved: cell, hp (plus any damage that would still
   // heal, so that part is not kept for good). Cells that broke or were healed drop out.
+  // R9-L: the heal records (level.hurt) are kept too (hurtKept), so blast cells save their real hp
+  // and other cells under heal-able damage save theirs (hurtHp): a reload continues exactly.
   if (w._blastHurt) for (const c of w._blastHurt) {
-    const max = maxHp(w, c), h = state.level.hurt[c];
-    const hp = w.type[c] ? Math.min(max, w.hp[c] + (h ? h[0] + h[2] : 0)) : max;
+    const max = maxHp(w, c);
+    const hp = w.type[c] ? w.hp[c] : max;
     if (hp < max - 1e-9) damaged.push(c, hp); else w._blastHurt.delete(c);
   }
-  const level = { ...state.level, broken: b64(bits), damaged, moved, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)), chestsFound: w.chests.map((c) => (c.found ? 1 : 0)),
+  const hurtHp = [], hurt = {};
+  for (const k of Object.keys(state.level.hurt)) {
+    const c = Number(k);
+    if (!w.type[c]) continue;
+    hurt[k] = state.level.hurt[k];
+    if (!(w._blastHurt && w._blastHurt.has(c)) && w.hp[c] < maxHp(w, c) - 1e-9) hurtHp.push(c, w.hp[c]);
+  }
+  const level = { ...state.level, hurt, hurtKept: 1, hurtHp, broken: b64(bits), damaged, moved, chestsOpened: w.chests.map((c) => (c.opened ? 1 : 0)), chestsFound: w.chests.map((c) => (c.found ? 1 : 0)),
     structDamaged: w.structures.map((s) => (s.damaged ? 1 : 0)), structCleared: w.structures.map((s) => (s.cleared ? 1 : 0)), snap: worldSnapshot(w) };
   const body = JSON.stringify({ ...state, level });
   return JSON.stringify({ v: SAVE_VERSION, hash: cyrb53(body), body });
@@ -2348,7 +2419,7 @@ function validate(d) {
   state.restoredFrom = 'snapshot';
   const w = state._w;
   // Level: unknown fields pass through (for example knockedHere); known ones keep their type.
-  const SAVE_ONLY = new Set(['broken', 'damaged', 'moved', 'flowQ', 'flowSide', 'fallQ', 'fallWait', 'fallAcc', 'obsFormed', 'peakProgress', 'chestsOpened', 'chestsFound', 'structDamaged', 'structCleared', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart', 'pendingGems', 'pendingTotal', 'rewardPending', 'star']);
+  const SAVE_ONLY = new Set(['broken', 'damaged', 'moved', 'flowQ', 'flowSide', 'fallQ', 'fallWait', 'fallAcc', 'scooped', 'obsFormed', 'peakProgress', 'chestsOpened', 'chestsFound', 'structDamaged', 'structCleared', 'snap', 'units', 'dealt', 'world', 'rng', 'bought', 'tools', 'hurt', 'blockStart', 'hurtKept', 'hurtHp', 'pendingGems', 'pendingTotal', 'rewardPending', 'star']);
   const lv = state.level;
   for (const k of Object.keys(L)) {
     if (SAVE_ONLY.has(k) || L[k] === undefined) continue;
@@ -2401,7 +2472,8 @@ function validate(d) {
   // Obsidian formed in this world joins the totals, whether it still stands or was dug (L2).
   const of = obj(L.obsFormed);
   lv.obsFormed = { n: Number.isInteger(of.n) && of.n > 0 ? of.n : 0, hp: Number.isFinite(of.hp) && of.hp > 0 ? of.hp : 0 };
-  w.totalHp += lv.obsFormed.hp; w.blockCount += lv.obsFormed.n;
+  if (w.liquidsCount && Number.isInteger(of.lava) && of.lava > 0) lv.obsFormed.lava = Math.min(of.lava, lv.obsFormed.n); // R9-L: lava cells that left the totals
+  w.totalHp += lv.obsFormed.hp; w.blockCount += lv.obsFormed.n - (lv.obsFormed.lava || 0);
   lv.peakProgress = Number.isFinite(L.peakProgress) ? Math.min(1, Math.max(0, L.peakProgress)) : 0;
   // L2: the flow queue and sideways counts continue where the save left them. Old saves: empty.
   const fq = [], seenQ = new Set();
@@ -2414,6 +2486,8 @@ function validate(d) {
   const cellList = (x) => { const out = [], seen = new Set(); for (const c of (Array.isArray(x) ? x : [])) if (Number.isInteger(c) && c >= 0 && c < w.N && !seen.has(c)) { seen.add(c); out.push(c); } return out; };
   lv.fallQ = cellList(L.fallQ);
   lv.fallWait = cellList(L.fallWait);
+  lv.scooped = cellList(L.scooped).filter((c) => w.type[c] === 0); // R9-L. Old saves: none
+  w.scoopIn = null;
   lv.fallAcc = Number.isFinite(L.fallAcc) ? Math.min(FALL.tick, Math.max(0, L.fallAcc)) : 0;
   w.fallIn = null;
   const dmg = Array.isArray(L.damaged) ? L.damaged : [];
@@ -2422,6 +2496,18 @@ function validate(d) {
     if (Number.isInteger(i) && i >= 0 && i < w.N && w.type[i] && Number.isFinite(h) && h > 0 && h < w.hp[i]) {
       w.hp[i] = h;
       (w._blastHurt || (w._blastHurt = new Set())).add(i); // A2: only blast damage is saved; keep saving it
+    }
+  }
+  // R9-L: heal records and heal-able damage (saves since 0.6.72). Older saves: the damage healed.
+  if (L.hurtKept === 1) {
+    const hh = Array.isArray(L.hurtHp) ? L.hurtHp : [];
+    for (let k = 0; k + 1 < hh.length; k += 2) {
+      const i = hh[k], h = hh[k + 1];
+      if (Number.isInteger(i) && i >= 0 && i < w.N && w.type[i] && Number.isFinite(h) && h > 0 && h < w.hp[i]) w.hp[i] = h;
+    }
+    for (const [k, h] of Object.entries(obj(L.hurt))) {
+      const c = Number(k);
+      if (Number.isInteger(c) && c >= 0 && c < w.N && w.type[c] && Array.isArray(h) && h.length === 4 && h.every(Number.isFinite)) lv.hurt[c] = h.map((x) => Math.max(-1e12, Math.min(1e12, x)));
     }
   }
   const arr = (x) => (Array.isArray(x) ? x : []);
@@ -2457,7 +2543,9 @@ function validate(d) {
     u && Number.isInteger(u.type) && u.type >= 0 && u.type < CREW.types.length &&
     Number.isInteger(u.pos) && u.pos >= 0 && u.pos < w.N && w.type[u.pos] === 0)
     .map((u) => {
-      const v = { id: u.id, type: u.type, gender: u.gender, pos: u.pos, target: -1, travel: num(u.travel), budget: 0 };
+      // R9-L: the target and hit budget continue (a reload replays exactly); a bad target is dropped.
+      const tg = Number.isInteger(u.target) && u.target >= 0 && u.target < w.N && isDiggable(w.type[u.target]) ? u.target : -1;
+      const v = { id: u.id, type: u.type, gender: u.gender, pos: u.pos, target: tg, travel: num(u.travel), budget: Math.min(64, num(u.budget)) };
       // TNT blasts: the timer and the saved hits continue. Old saves: none (0). Bounded, so an
       // edited save cannot fire a huge blast.
       if (u.type === TNT_TYPE) {
@@ -2474,7 +2562,7 @@ function validate(d) {
   }
   // dealt must match the world. Recount it from hp.
   let left = 0;
-  for (let i = 0; i < w.N; i++) left += w.hp[i];
+  for (let i = 0; i < w.N; i++) if (w.hp[i] && inTotals(w, w.type[i])) left += w.hp[i]; // R9-L: an older world's liquids are not in its totals
   state.level.dealt = Math.max(0, w.totalHp - left);
   return state;
 }
