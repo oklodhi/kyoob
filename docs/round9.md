@@ -50,8 +50,9 @@ QoL: ranked from /tmp/qol9/findings.md (20 findings, user tester, v0.6.71/72). â
 
 ### Crew
 - **All crew types** dig liquids. `isDiggable` is true for liquids.
-- A crew unit targets a liquid cell only when that cell is **not in `w.flowQ`**, so it is still. Units never chase moving water.
-- If a liquid cell moves while it is damaged, its damage resets. The target is then lost, and the unit picks again.
+- Crew target liquid cells like any block, **flowing or not** (no `w.flowQ` rule). Reason: catch-up runs flow ticks at the end of a coarse step, so a "skip queued liquid" rule made offline crews dig about 30% fewer liquid cells than online play.
+- **Damage moves with the liquid.** When a damaged liquid cell flows (or swaps with a falling block), its hit points, heal record and saved blast damage move with it, as with falling sand (L3). A hit can never make or lose volume. A unit whose target flowed away sees air and picks again.
+- The player's tap also hits a flowing cell (Lead change: a tap on any liquid must do something).
 
 ### Shards and drops
 - Shards follow the normal rule: 1 per hit point Ã— value. Value stays 1 for all three liquids.
@@ -62,6 +63,9 @@ QoL: ranked from /tmp/qol9/findings.md (20 findings, user tester, v0.6.71/72). â
 - Flow only moves volume and never creates it. There are no source blocks.
 - Total liquid volume therefore **strictly drops by 1 per break and never rises**. Any body of liquid empties after exactly as many breaks as it has cells, wherever the neighbors flow.
 - The cells next to a broken cell are queued in `w.flowQ` as today, still at â‰¤ 64 moves per second.
+- **A scoop leaves a dent.** A cell that a liquid was dug out of takes no sideways flow (`level.scooped`, saved). Liquid can still fall into it from above. Without this, a 1-deep pond slid sideways into each scooped cell within a second and the hole showed up at the pond's far edge, so taps looked like they did nothing (User tester, v0.6.72 WIP).
+- A liquid in a loose piece that breaks off crumbles with it, like any block (shards, Dug). It no longer "spills" away for nothing.
+- Lava that turns into obsidian leaves the totals with its undug hit points, and the obsidian joins them. 100% stays reachable.
 
 ### Lava and hazards
 - No damage to the crew or the player; Kyoob has no hurt mechanic.
@@ -95,8 +99,8 @@ QoL: ranked from /tmp/qol9/findings.md (20 findings, user tester, v0.6.71/72). â
   - Snapshot: `liquidsCount`.
 - sim.js:
   - `tap` and `breakBlock`: liquids take damage and break, with a `splash` event per hit and `slosh` on the break.
-  - `chooseTarget` skips cells in `w.flowQ`.
-  - `stepFlow` resets the damage of a moved cell.
+  - `chooseTarget` treats liquids like any block (no `w.flowQ` rule).
+  - `flowCell` and `fallCell` move a liquid's hit points and damage with it; `flowCell` never moves sideways into a scooped cell.
   - `groupCounts`, the wallet and the E2.3 share still skip liquids.
 - content.js and achievements: liquid materials get Fan/Expert. Completionist covers every diggable material.
 - ui.js: the Blocks tab shows the liquid tiles with "Dug N" in a 4th group, "Liquid", with no tool line.
@@ -106,7 +110,7 @@ QoL: ranked from /tmp/qol9/findings.md (20 findings, user tester, v0.6.71/72). â
 - node: `devDigTo(1.0)` on 3 seeds, including a lava family, leaves 0 liquid cells, and progress is 100%.
 - node: water flowing onto lava gives obsidian. Breaking water next to lava gives no obsidian.
 - node: `groupCounts` and the tool and block prices are the same before and after R9-L for 5 seeds.
-- node: a crew unit never targets a cell in `w.flowQ`.
+- node: a tap on a flowing cell hits it, and its damage moves with it. A tap on a 1-deep pond leaves a dent that stays.
 - node: determinism. The same seed and actions give an identical `w.type`.
 - save: an old save without `liquidsCount` loads with progress unchanged, and a tap on water breaks it.
 - browser: a tap on water in world 1 breaks it in 1 tap, and the shards rise by 2 Ã— scale.

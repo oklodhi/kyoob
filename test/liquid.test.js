@@ -136,10 +136,16 @@ test('R9-L: lava takes several hits; each hit splashes; the shovel tier helps', 
     while (w.type[cell] === MAT.lava && n < 1000) { S.tap(s, cell); n++; }
     assert.equal(n, need);
     assert.equal(s.events.filter((e) => e.kind === 'splash').length, need, 'one splash per hit');
-    // A better shovel needs fewer taps.
+    // A better shovel needs fewer taps: tap another full lava cell with shovel tier 3 and count.
     s.level.tools[0] = 3;
     const c2 = visibleLiquid(s, MAT.lava);
-    if (c2 >= 0) assert.ok(Math.ceil(w.hp[c2] / (GAME.playerHitsPerTap * TOOLS.mult[3]) - 1e-9) <= need);
+    assert.ok(c2 >= 0, 'a second visible lava cell');
+    assert.ok(Math.abs(w.hp[c2] - hp) < 1e-6, 'a full lava cell like the first');
+    const need3 = Math.ceil(w.hp[c2] / (GAME.playerHitsPerTap * S.toolMult(s, 'p', MAT.lava)) - 1e-9);
+    let n3 = 0;
+    while (w.type[c2] === MAT.lava && n3 < 1000) { S.tap(s, c2); n3++; }
+    assert.equal(n3, need3, `tier 3 shovel: ${n3} taps`);
+    assert.ok(n3 < n, `the better shovel needs fewer taps (${n3} < ${n})`);
     break;
   }
 });

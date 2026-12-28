@@ -52,16 +52,36 @@ try {
     const b = document.getElementById('banner'); if (b) b.hidden = true;
   });
   const objects = () => page.evaluate(() => { let n = 0; window.__kyoob.renderer.scene.traverse(() => n++); return n; });
-  // The next strike on the face that faces the camera whose cell would show on screen: jump to 2 s
-  // before it (strikes off for the jump), then 1 s steps with strikes on across it.
-  const strikeNext = () => page.evaluate(() => {
+  // The next strike on the face that faces the camera whose cell would show on screen. Two phases,
+  // so the "before" pictures (draw calls, pixels) are taken just before the strike, not before a
+  // jump of hours: such a jump can start a rare scene (lanterns, a star: glow parts, +1 draw call)
+  // or change a face's weather, which made the bolt checks fail about 1 run in 4 (also on 0.6.71).
+  // aim(): jump to LEAD s before a strike with no weather change and no other strike on any face
+  // around it (strikes off for the jump). strikeNow(): 1 s steps with strikes on across it.
+  const LEAD = 20;
+  const aim = () => page.evaluate((LEAD) => {
     const K = window.__kyoob, S = K.S, s = K.state, R = K.renderer, L = s.level;
     const cam = R.camera.position.clone().normalize(), n = cam.clone();
     let f = 0, best = -2;
     for (let k = 0; k < 6; k++) { n.set(0, 0, 0).setComponent(k >> 1, k & 1 ? 1 : -1).applyQuaternion(R.planet.quaternion); const d = n.dot(cam); if (d > best) { best = d; f = k; } }
+    // Face k's weather changes at p·W − k·W/6 (sim.js weatherPeriod): none in (t − LEAD − 2, t + 2].
+    // No other strike on any face from LEAD s before to 15 s after: the page's own clock keeps
+    // stepping the sim during the checks, and a second strike moves the chip and the counts.
+    const calmWx = (t) => [0, 1, 2, 3, 4, 5].every((k) => {
+      if (S.weatherPeriod(k, t - LEAD - 2) !== S.weatherPeriod(k, t + 2)) return false;
+      for (let p = S.weatherPeriod(k, t - LEAD - 2); p <= S.weatherPeriod(k, t + 15); p++) { const o = S.strikeOf(s, k, p); if (o && o.t !== t && o.t > t - LEAD - 2 && o.t <= t + 15) return false; }
+      return true;
+    });
     let st = null;
-    for (let p = S.weatherPeriod(f, L.time); !st; p++) { const q = S.strikeOf(s, f, p); if (q && q.t > L.time + 2 && Math.abs(q.a) < 0.45 && Math.abs(q.b) < 0.45) st = q; }
-    S.step(s, st.t - 2 - L.time, { online: true, lightning: false }); s.events.length = 0;
+    for (let p = S.weatherPeriod(f, L.time); !st; p++) { const q = S.strikeOf(s, f, p); if (q && q.t > L.time + LEAD + 2 && Math.abs(q.a) < 0.45 && Math.abs(q.b) < 0.45 && calmWx(q.t)) st = q; }
+    S.step(s, st.t - LEAD - L.time, { online: true, lightning: false }); s.events.length = 0;
+    K.drain();
+    return { f, t: st.t };
+  }, LEAD);
+  const strikeNow = (st) => page.evaluate(({ f, t }) => {
+    const K = window.__kyoob, S = K.S, s = K.state, R = K.renderer, L = s.level;
+    if (L.time > t - 2) return { late: L.time - t }; // the page's own clock passed the strike (a very slow baseline)
+    S.step(s, t - 2 - L.time, { online: true, lightning: false }); s.events.length = 0;
     const camM = R.camera.matrixWorld.toArray();
     const fx0 = { ...K.lightningFx }, bolts0 = R.ambient.boltCount;
     const evs = [];
@@ -74,6 +94,14 @@ try {
         broke = s._w.type[e.cell] === 0 && s.events.some((b) => b.kind === 'break' && b.cell === e.cell && b.source === 'weather');
       }
       K.drain();
+      if (evs.length) {
+        // Hold the sky flash now: its 120 ms animation and 300 ms wall-clock end raced the next
+        // animation frame after this long task (the other flake: "the sky flash runs", ~1 in 4).
+        const fl = document.getElementById('skyFlash');
+        for (const a of fl.getAnimations()) { a.pause(); a.currentTime = 30; }
+        clearTimeout(K.ui.flashTimer);
+        break;
+      }
     }
     // Hold the bolt where it is (view time only) so the checks and the screenshot see it on a slow
     // software renderer; the chip's animation pauses mid-show.
@@ -82,9 +110,10 @@ try {
     for (const a of document.getElementById('boltChip').getAnimations()) { a.pause(); a.currentTime = 500; }
     clearTimeout(K.ui.chipTimer); // its 1.5 s wall-clock end would clear it before a slow screenshot
     const e = evs[0];
-    return { face: f, t: st.t, wx: s.weather[f], wxAt: S.weatherAt(s, f, st.t), ev: e ? { cell: e.cell, t: e.t, shards: e.shards, mat: e.mat } : null,
+    return { face: f, t, wx: s.weather[f], wxAt: S.weatherAt(s, f, t), ev: e ? { cell: e.cell, t: e.t, shards: e.shards, mat: e.mat } : null,
       broke, camM, fx0, bolts0, fx: { ...K.lightningFx, last: { ...K.lightningFx.last } }, bolts: R.ambient.boltCount };
-  });
+  }, st);
+  const strikeNext = async () => { const st = await aim(); const r = await strikeNow(st); assert.ok(r.late === undefined, `the page clock passed the strike by ${r.late} s`); return r; };
   // Right after the strike's frame: what the bolt, the chip and the flash show.
   const look = () => page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => {
     const K = window.__kyoob, R = K.renderer, A = R.ambient;
@@ -105,6 +134,9 @@ try {
     const A = window.__kyoob.renderer.ambient;
     A.boltLife = A._held || 0.24; A.boltT = A.boltLife;
     for (const a of document.getElementById('boltChip').getAnimations()) a.play();
+    const fl = document.getElementById('skyFlash');
+    for (const a of fl.getAnimations()) a.play();
+    window.__kyoob.ui.flashTimer = setTimeout(() => fl.classList.remove('on'), 300);
     window.__kyoob.ui.chipTimer = setTimeout(() => document.getElementById('boltChip').classList.remove('on'), 1000);
   });
   const grab = async () => {
@@ -116,12 +148,13 @@ try {
   const objs0 = await objects();
   // Draw calls of one whole frame (as b7-tnt): every pass, shadows included.
   const calls = () => page.evaluate(() => { const R = window.__kyoob.renderer, i = R.gl.info; R.shadowDirty = true; i.autoReset = false; i.reset(); R.frame(0.0001); const n = i.render.calls; i.autoReset = true; return n; });
+  // ---------- Strike 1: full effects ----------
+  const aim1 = await aim();
   await calm(); await frames(2);
   const calls0 = await calls();
   const before = await grab();
-
-  // ---------- Strike 1: full effects ----------
-  const s1 = await strikeNext();
+  const s1 = await strikeNow(aim1);
+  assert.ok(s1.late === undefined, `the page clock passed the strike by ${s1.late} s`);
   out.s1 = { face: s1.face, t: s1.t, wx: s1.wx, ev: s1.ev, broke: s1.broke };
   assert.equal(s1.wxAt, 'rain', 'a rain storm on the face at the strike');
   assert.ok(s1.ev, 'the strike happened');
@@ -146,7 +179,6 @@ try {
   assert.ok(l1.flash.on && (l1.flash.anims > 0 || l1.flash.opacity > 0), `the sky flash runs: ${JSON.stringify(l1.flash)}`);
   assert.ok(l1.chip.on && new RegExp(`^\\+[\\d.,]+[kKmM]? shards$`).test(l1.chip.text), `the chip: ${JSON.stringify(l1.chip)}`);
   assert.ok(held.chipOpacity > 0.9, `the chip is visible in the screenshot: opacity ${held.chipOpacity}`);
-  assert.ok(held.calls <= calls0, `no new draw calls while the bolt shows: ${calls0} before, ${held.calls} with the bolt`);
   // Bolt pixels: brighter than the same spots before the strike (on screen points only).
   const on = held.pts.filter(([x, y, sz, a]) => sz > 0 && a > 0 && x > 2 && y > 2 && x < 400 && y < 872);
   const gain = on.map(([x, y]) => luma(shot.px(x, y)) - luma(before.px(x, y)));
@@ -159,6 +191,12 @@ try {
   await frames(6);
   const after = await page.evaluate(() => window.__kyoob.renderer.ambient.boltDrawn);
   assert.equal(after, 0, 'the bolt is gone after its life');
+  // The bolt adds no draw call: the frame with the bolt held against the frame right after it ends.
+  // (Not against calls0 alone: in the seconds between, a wild companion or a scene figure can walk
+  // into view and its glow parts add the pooled glow draw, +1, about 1 run in 6.)
+  const callsAfter = await calls();
+  out.l1.calls.push(callsAfter);
+  assert.ok(held.calls <= callsAfter, `no new draw calls while the bolt shows: ${held.calls} with the bolt, ${callsAfter} after it (${calls0} before)`);
 
   // ---------- Strike 2: reduce motion ----------
   await page.evaluate(() => window.__kyoob.ui.h.setting('reduceMotion', true));
